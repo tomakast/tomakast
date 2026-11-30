@@ -467,3 +467,39 @@ fn choosing_a_target_from_the_bar() {
     }
     assert_eq!(h.stored("target").as_deref(), Some("de"));
 }
+
+/// Swap on the empty pad turns the languages round (and stores them); with both automatic it
+/// does nothing. It never says "Still translating": there is nothing to translate.
+#[test]
+fn swap_on_the_empty_pad_turns_the_languages_round() {
+    let (responder, _) = google();
+    let mut h = start(responder);
+    open(&mut h);
+    assert!(
+        choose(&mut h, "swap").is_empty(),
+        "both automatic: nothing to swap"
+    );
+    let pick = ViewEvent::ActionChosen {
+        row_id: "de".into(),
+        action_id: "to-lang".into(),
+    };
+    h.view_event("pad", pick).unwrap();
+    let effects = choose(&mut h, "swap");
+    let [Effect::UpdateView(View::Scratchpad(pad))] = &effects[..] else {
+        panic!("the pad, updated: {effects:?}");
+    };
+    let label = |id: &str| {
+        pad.toolbar
+            .iter()
+            .find(|b| b.id == id)
+            .unwrap()
+            .label
+            .clone()
+    };
+    assert_eq!(
+        (label("from-lang"), label("to-lang")),
+        ("German".into(), "Automatic".into())
+    );
+    assert_eq!(h.stored("source").as_deref(), Some("de"));
+    assert_eq!(h.stored("target"), None);
+}

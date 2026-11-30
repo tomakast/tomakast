@@ -169,8 +169,9 @@ impl Action {
     }
 
     /// A key combination that runs the action while its row is selected, such as
-    /// `ctrl+shift+c`. It must include `ctrl`, `alt` or `super`, and may not take the keys
-    /// the user types and navigates with (see `action` in `plugin.wit`).
+    /// `mod+shift+c`: `mod` is Cmd on macOS and Ctrl elsewhere, `ctrl` is Ctrl everywhere.
+    /// It must include `mod`, `ctrl`, `alt` or `super`, and may not take the keys the user
+    /// types and navigates with (see `action` in `plugin.wit`).
     pub fn shortcut(mut self, shortcut: impl Into<String>) -> Action {
         self.shortcut = Some(shortcut.into());
         self

@@ -52,7 +52,7 @@ const COMMAND: &str = "translator/translate";
 const TARGET_KEY: &str = "target";
 const SOURCE_KEY: &str = "source";
 const STILL_TRANSLATING: &str = "Still translating";
-const PICK_TARGET: &str = "Pick a target language first: Ctrl+P";
+const PICK_TARGET: &str = "Pick a target language first: Cmd+P on macOS, Ctrl+P elsewhere";
 
 /// What a request out was for.
 #[derive(Clone, Debug, PartialEq)]
@@ -406,6 +406,9 @@ fn pad_action(action_id: &str) -> Result<Vec<Effect>, String> {
                 .map(|p| copied(p.text.clone()))
                 .unwrap_or_default()
         })),
+        pad::SWAP if with(|s| s.pad.as_ref().is_some_and(|p| p.text.trim().is_empty())) => {
+            Ok(swap_languages())
+        }
         pad::SWAP => match with(|s| s.pad.as_ref().and_then(Pad::swapped)) {
             Some(swapped) => open_pad(swapped),
             None => Ok(vec![Effect::toast(Toast::success(STILL_TRANSLATING))]),
@@ -449,6 +452,32 @@ fn choose_language(side: Side, option_id: &str) -> Result<Vec<Effect>, String> {
         drive(s, &pair, next);
     });
     Ok(pad_update(&pair))
+}
+
+/// Swap on the empty pad: no translation to turn round, so the languages themselves change
+/// sides and are stored, as if picked from the bar ("Detect language" and "Automatic" too).
+/// Both automatic: nothing to swap.
+fn swap_languages() -> Vec<Effect> {
+    let pair = current_pair();
+    let swapped = with(|s| {
+        let pad = s.pad.as_mut()?;
+        let shown = pad.choice.over(&s.stored);
+        if shown.from.is_none() && shown.to.is_none() {
+            return None;
+        }
+        pad.choice = Choice::default();
+        s.stored = Choice {
+            from: shown.to,
+            to: shown.from,
+        };
+        Some(s.stored.clone())
+    });
+    let Some(stored) = swapped else {
+        return Vec::new();
+    };
+    write(SOURCE_KEY, stored.from.as_deref());
+    write(TARGET_KEY, stored.to.as_deref());
+    pad_update(&pair)
 }
 
 /// Asks for the pad's text: from the cache at once, else from Google.

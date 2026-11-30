@@ -224,13 +224,13 @@ impl Pad {
             .unwrap_or_else(|| picker::AUTO.to_string());
         let from = ToolbarButton::new(Side::Source.button_id(), from_label)?
             .icon(from_icon)
-            .shortcut("ctrl+shift+p")
+            .shortcut("mod+shift+p")
             .options(picker::options(Side::Source, pair)?)
             .selected(from_selected);
-        let swap = ToolbarButton::new(SWAP, "⇄")?.shortcut("ctrl+s");
+        let swap = ToolbarButton::new(SWAP, "⇄")?.shortcut("mod+s");
         let to = ToolbarButton::new(Side::Target.button_id(), to_label)?
             .icon(to_icon)
-            .shortcut("ctrl+p")
+            .shortcut("mod+p")
             .options(picker::options(Side::Target, pair)?)
             .selected(to_selected);
         Ok(pad.button(from).button(swap).button(to))
@@ -277,16 +277,16 @@ fn actions(pad: ScratchpadView) -> Result<ScratchpadView, String> {
     // button's menu for them.
     let pad = pad.action(COPY, "Copy Translation")?;
     Ok(pad
-        .with_action(Action::new(COPY_SOURCE, "Copy Source Text")?.shortcut("ctrl+shift+c"))
-        .with_action(Action::new(SWAP, "Swap Languages")?.shortcut("ctrl+s"))
+        .with_action(Action::new(COPY_SOURCE, "Copy Source Text")?.shortcut("mod+shift+c"))
+        .with_action(Action::new(SWAP, "Swap Languages")?.shortcut("mod+s"))
         .with_action(
-            Action::new(Side::Target.button_id(), "Change Target Language…")?.shortcut("ctrl+p"),
+            Action::new(Side::Target.button_id(), "Change Target Language…")?.shortcut("mod+p"),
         )
         .with_action(
             Action::new(Side::Source.button_id(), "Change Source Language…")?
-                .shortcut("ctrl+shift+p"),
+                .shortcut("mod+shift+p"),
         )
-        .with_action(Action::new(RECENT, "Recent Translations")?.shortcut("ctrl+shift+h")))
+        .with_action(Action::new(RECENT, "Recent Translations")?.shortcut("mod+shift+h")))
 }
 
 #[cfg(test)]
@@ -527,11 +527,11 @@ mod tests {
             keys,
             [
                 None,
-                Some("ctrl+shift+c"),
-                Some("ctrl+s"),
-                Some("ctrl+p"),
-                Some("ctrl+shift+p"),
-                Some("ctrl+shift+h")
+                Some("mod+shift+c"),
+                Some("mod+s"),
+                Some("mod+p"),
+                Some("mod+shift+p"),
+                Some("mod+shift+h")
             ]
         );
         assert_eq!(view.revision, 1);
@@ -599,9 +599,9 @@ mod tests {
         let View::ScratchpadView(view) = pad.view(&ru_en(), &none).unwrap() else {
             panic!();
         };
-        assert_eq!(view.toolbar[2].shortcut.as_deref(), Some("ctrl+p"));
-        assert_eq!(view.toolbar[0].shortcut.as_deref(), Some("ctrl+shift+p"));
-        assert_eq!(view.toolbar[1].shortcut.as_deref(), Some("ctrl+s"));
+        assert_eq!(view.toolbar[2].shortcut.as_deref(), Some("mod+p"));
+        assert_eq!(view.toolbar[0].shortcut.as_deref(), Some("mod+shift+p"));
+        assert_eq!(view.toolbar[1].shortcut.as_deref(), Some("mod+s"));
         assert!(view.toolbar[2].options.len() > 100);
     }
 

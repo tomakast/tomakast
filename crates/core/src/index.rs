@@ -253,9 +253,9 @@ impl Action {
     /// when it does not parse or is refused. A shortcut needs Ctrl, Alt or
     /// Super (Shift alone is not enough), may not use the leader key or a
     /// navigation or editing key (Tab, Backspace, Delete, Home, End, the
-    /// arrows, Enter, Esc, Space) with any modifiers, and may not be Ctrl
-    /// alone with A, C, V, X, Z, Y or K: a module must not take keys the user
-    /// types or navigates with.
+    /// arrows, Enter, Esc, Space) with any modifiers, and may not be Ctrl (or
+    /// Mod) alone with A, C, V, X, Z, Y or K: a module must not take keys the
+    /// user types or navigates with. `Mod` is Cmd on macOS, Ctrl elsewhere.
     pub fn hotkey(&self) -> Option<Result<Hotkey, ShortcutError>> {
         self.shortcut.as_deref().map(parse_shortcut)
     }
@@ -277,7 +277,11 @@ fn parse_shortcut(s: &str) -> Result<Hotkey, ShortcutError> {
         return Err(ShortcutError::UnknownKey(s.to_string()));
     }
     if RESERVED_KEYS.contains(&key)
-        || (hotkey.mods == Modifiers::CTRL && RESERVED_CTRL_KEYS.contains(&key))
+        || (RESERVED_CTRL_KEYS.contains(&key)
+            && (hotkey.mods == Modifiers::CTRL
+                // `mod+c` is refused on macOS too, where it is Cmd+C.
+                || (hotkey.mods == Modifiers::PRIMARY
+                    && s.split('+').any(|p| p.trim().eq_ignore_ascii_case("mod")))))
     {
         return Err(ShortcutError::Reserved(s.to_string()));
     }
@@ -701,6 +705,23 @@ mod tests {
             }
             // Another modifier with Ctrl makes it a different combination.
             assert!(shortcut(&format!("ctrl+shift+{key}")).unwrap().is_ok());
+            // Mod is refused alike on every platform.
+            let s = format!("mod+{key}");
+            assert_eq!(shortcut(&s), Some(Err(ShortcutError::Reserved(s.clone()))));
         }
+    }
+
+    /// `mod` is Cmd (Super) on macOS and Ctrl elsewhere; `ctrl` stays Ctrl everywhere.
+    #[test]
+    fn mod_is_the_platform_modifier() {
+        let primary = if cfg!(target_os = "macos") {
+            Modifiers::SUPER
+        } else {
+            Modifiers::CTRL
+        };
+        let parsed = shortcut("Mod+Shift+P").unwrap().unwrap();
+        assert_eq!(parsed.mods, primary | Modifiers::SHIFT);
+        assert_eq!(parsed.key, "p");
+        assert_eq!(shortcut("ctrl+s").unwrap().unwrap().mods, Modifiers::CTRL);
     }
 }

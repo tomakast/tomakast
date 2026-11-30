@@ -76,14 +76,16 @@ interface types {
   ///
   /// `shortcut` is an optional key combination that runs the action while
   /// its row is selected, written as modifiers and one key joined by `+`:
-  /// `ctrl+shift+c`, `alt+f2`, `super+n`. Modifiers are `ctrl` (`control`),
-  /// `alt`, `shift` and `super` (`meta`, `logo`, `win`), in any case. So that
-  /// a plugin cannot take the keys the user types and navigates with, a
-  /// shortcut:
-  /// - includes `ctrl`, `alt` or `super` (`shift` alone is not enough);
+  /// `mod+shift+c`, `alt+f2`, `super+n`. Modifiers are `mod`, `ctrl`
+  /// (`control`), `alt`, `shift` and `super` (`meta`, `logo`, `win`), in any
+  /// case. `mod` is the platform's own shortcut key, Cmd on macOS and Ctrl
+  /// elsewhere: the usual choice. `ctrl` is Ctrl on every platform, Cmd
+  /// never. So that a plugin cannot take the keys the user types and
+  /// navigates with, a shortcut:
+  /// - includes `mod`, `ctrl`, `alt` or `super` (`shift` alone is not enough);
   /// - does not use Tab, Backspace, Delete, Home, End, the arrows, Enter,
   ///   Esc or Space, with any modifiers;
-  /// - is not Ctrl alone with A, C, V, X, Z, Y or K (`ctrl+shift+c` is
+  /// - is not Ctrl or Mod alone with A, C, V, X, Z, Y or K (`mod+shift+c` is
   ///   allowed).
   ///
   /// A shortcut that does not parse or breaks these rules rejects the whole

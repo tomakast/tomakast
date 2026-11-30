@@ -27,6 +27,15 @@ bitflags! {
     }
 }
 
+impl Modifiers {
+    /// `Mod`: the platform's own shortcut modifier, Cmd (Super) on macOS, Ctrl elsewhere.
+    pub const PRIMARY: Modifiers = if cfg!(target_os = "macos") {
+        Modifiers::SUPER
+    } else {
+        Modifiers::CTRL
+    };
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum HotkeyError {
     #[error("empty hotkey")]
@@ -54,6 +63,7 @@ fn modifier(name: &str) -> Option<Modifiers> {
         "alt" => Some(Modifiers::ALT),
         "shift" => Some(Modifiers::SHIFT),
         "super" | "meta" | "logo" | "win" => Some(Modifiers::SUPER),
+        "mod" => Some(Modifiers::PRIMARY),
         "leader" => Some(Modifiers::LEADER),
         _ => None,
     }
