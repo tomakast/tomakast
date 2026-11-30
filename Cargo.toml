@@ -9,7 +9,7 @@ members = ["crates/core", "crates/ui", "crates/raster", "crates/platform", "crat
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 publish = false
