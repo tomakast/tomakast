@@ -7,6 +7,9 @@ use super::{Base, Parts, Value};
 /// Significant digits kept in a result.
 const SIGNIFICANT: usize = 10;
 
+/// Significant digits of a raw result: all an `f64` holds reliably.
+const RAW_SIGNIFICANT: usize = 15;
+
 /// Integers up to this print in full, without an exponent.
 const MAX_PLAIN_INTEGER: f64 = 1e15;
 
@@ -41,6 +44,21 @@ pub fn format(value: &Value) -> String {
         } => fraction(n, improper).unwrap_or_else(|()| number(n)),
         Value::Sci(n) => sci(n),
         Value::Contrast(ratio) => super::color::format_contrast(ratio),
+    }
+}
+
+/// The value as `Copy Raw Result` copies it: a number (plain, or with a unit or currency)
+/// unrounded to 15 significant digits, trailing zeros trimmed, no grouping, the unit after a
+/// space (`9312.5 RUB`); any other kind of value (a date, a colour, a percentage, a fraction,
+/// parts, a base) its shown form, as [`format`] writes it.
+pub fn raw(value: &Value) -> String {
+    match *value {
+        Value::Num { number: n, unit } => match unit {
+            Some(unit) if unit.dim == Dim::Currency => format!("{} {}", raw_number(n), unit.name),
+            Some(unit) => format!("{} {}", raw_number(n), units::display(unit, n)),
+            None => raw_number(n),
+        },
+        _ => format(value),
     }
 }
 
@@ -241,6 +259,16 @@ fn based(number: f64, base: Base) -> String {
 /// significant digits (`98765432109.87` prints `98765432110`). Outside that range it prints
 /// `1.5e20` / `1.5e-7`.
 pub fn number(x: f64) -> String {
+    digits(x, SIGNIFICANT)
+}
+
+/// [`number`] with [`RAW_SIGNIFICANT`] digits.
+fn raw_number(x: f64) -> String {
+    digits(x, RAW_SIGNIFICANT)
+}
+
+/// `x` as [`number`] writes it, with `significant` digits.
+fn digits(x: f64, significant: usize) -> String {
     if x.is_nan() {
         return "not a number".into();
     }
@@ -255,11 +283,11 @@ pub fn number(x: f64) -> String {
     }
     // Round to the significant digits first: the exponent of the rounded value decides
     // between fixed and scientific notation (`9.99999999999` rounds up to 10).
-    let sci = format!("{:.*e}", SIGNIFICANT - 1, x);
+    let sci = format!("{:.*e}", significant - 1, x);
     let (mantissa, exp) = sci.split_once('e').expect("`{:e}` always has an exponent");
     let exp: i32 = exp.parse().expect("`{:e}` exponent is an integer");
     if (-6..15).contains(&exp) {
-        let decimals = (SIGNIFICANT as i32 - 1 - exp).max(0) as usize;
+        let decimals = (significant as i32 - 1 - exp).max(0) as usize;
         trim(&format!("{x:.decimals$}"))
     } else {
         format!("{}e{exp}", trim(mantissa))
@@ -278,6 +306,36 @@ fn trim(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_numbers() {
+        use crate::engine::{Context, Rates, Table, eval_query, zones};
+        let table = |pairs: &[(&'static str, f64)]| Table {
+            fetched: 1_795_099_320,
+            values: pairs.iter().copied().collect(),
+        };
+        let rates = Rates {
+            fiat: Some(table(&[("USD", 1.0), ("RUB", 93.125)])),
+            crypto: None,
+        };
+        let ctx = Context::new(1_795_099_320, zones::find("Europe/Moscow").unwrap(), &rates);
+        let raw_of = |query: &str| raw(&eval_query(query, &ctx).expect(query));
+        for (query, want) in [
+            ("100 usd in rub", "9312.5 RUB"),
+            ("1 mi in km", "1.609344 km"),
+            ("0.1 + 0.2", "0.3"),
+            ("1/3", "0.333333333333333"),
+            ("2 / 3 * 1000000", "666666.666666667"),
+            ("#ff8800", "rgb(255, 136, 0)"),
+            ("now", "Thu, 19 Nov 2026, 17:42 MSK"),
+            ("0.35 as %", "35%"),
+            ("255 in hex", "0xff"),
+        ] {
+            assert_eq!(raw_of(query), want, "{query}");
+        }
+        // The shown form rounds where the raw one does not.
+        assert_eq!(format(&eval_query("1/3", &ctx).unwrap()), "0.3333333333");
+    }
 
     #[test]
     fn number_table() {

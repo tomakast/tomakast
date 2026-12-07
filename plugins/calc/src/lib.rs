@@ -115,11 +115,22 @@ impl Plugin for Calc {
             Event::HttpDone(done) => {
                 // `answered` writes through the sheets: it returns before the pads are drawn.
                 let stored = rates::with(|feeds| feeds.answered(done, sheets::unix_now()));
-                return Ok(if stored {
+                let mut effects = if stored {
                     open_pad_updates()
                 } else {
                     Vec::new()
-                });
+                };
+                // The refresh the user asked for, once every request of it has answered.
+                if let Some(outcome) = rates::with(rates::Feeds::manual_done) {
+                    effects.push(match outcome {
+                        Ok(()) => Effect::toast(Toast::success("Rates updated")),
+                        Err(why) => {
+                            Effect::toast(Toast::error(format!("Rates not updated: {why}")))
+                        }
+                    });
+                    effects.push(Effect::redraw_widget(ANSWER));
+                }
+                return Ok(effects);
             }
         };
         if let Some(id) = view_id.strip_prefix(SHEET_PREFIX) {
@@ -147,8 +158,10 @@ impl Plugin for Calc {
 export_plugin!(Calc);
 
 /// An action on the answer tile: `copy` copies the result of its params, `copy-both` the
-/// input and the result; on a Home tile `copy-live` and `copy-both-live` copy the same of
-/// what it shows now. A colour's `copy-hex`, `copy-rgb`, `copy-hsl` and `copy-oklch` copy
+/// input and the result, `copy-raw` the unrounded result; on a Home tile `copy-live`,
+/// `copy-both-live` and `copy-raw-live` copy the same of what it shows now.
+/// `refresh-rates` fetches the exchange rates now (the toast comes with the answers, see
+/// `on_event`). A colour's `copy-hex`, `copy-rgb`, `copy-hsl` and `copy-oklch` copy
 /// its input's colour in that form, on either tile.
 fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     let WidgetTarget {
@@ -170,6 +183,22 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     match action_id.as_str() {
         "copy" => vec![Effect::copy_text(result)],
         "copy-both" => vec![Effect::copy_text(format!("{input} = {result}"))],
+        // The unrounded result of the input, else (it is no math now) what was shown.
+        "copy-raw" => {
+            let raw = with_context(|ctx| views::raw_for(input, ctx)).0;
+            vec![Effect::copy_text(raw.unwrap_or_else(|| result.to_owned()))]
+        }
+        "copy-raw-live" => {
+            let parts = live();
+            let raw = with_context(|ctx| views::raw_for(&parts.input, ctx)).0;
+            vec![Effect::copy_text(raw.unwrap_or(parts.result))]
+        }
+        "refresh-rates" => match rates::with(|feeds| feeds.refresh_now(sheets::unix_now())) {
+            Ok(()) => Vec::new(),
+            Err(why) => vec![Effect::toast(Toast::error(format!(
+                "Rates not updated: {why}"
+            )))],
+        },
         "copy-live" => vec![Effect::copy_text(live().result)],
         "copy-both-live" => {
             let parts = live();
@@ -221,6 +250,18 @@ fn sheet_event(s: &mut sheets::Sheets, id: &str, event: ViewEvent) -> Result<Vec
                 let last = s
                     .text(id)
                     .map(|text| with_context(|ctx| views::last_result(&text, ctx)).0);
+                effects.push(match last {
+                    Ok(Some(result)) => Effect::copy_text(result),
+                    Ok(None) => Effect::toast(Toast::error("No result to copy")),
+                    Err(e) => failed(e),
+                });
+                Ok(effects)
+            }
+            "copy-last-raw" => {
+                let mut effects = s.flush();
+                let last = s
+                    .text(id)
+                    .map(|text| with_context(|ctx| views::last_raw_result(&text, ctx)).0);
                 effects.push(match last {
                     Ok(Some(result)) => Effect::copy_text(result),
                     Ok(None) => Effect::toast(Toast::error("No result to copy")),
