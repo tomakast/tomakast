@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use tomakast_core::FilesSettings;
 
 use crate::icloud::CloudRoot;
 
@@ -86,7 +87,7 @@ impl Rules {
         let mut prefixes = Vec::new();
         let mut globs = GlobSetBuilder::new();
         for entry in &c.exclude {
-            if is_path_entry(entry) {
+            if FilesSettings::is_path_entry(entry) {
                 prefixes.push(resolve(expand(entry, home)));
             } else {
                 match Glob::new(entry) {
@@ -206,15 +207,6 @@ pub(crate) fn is_package(path: &Path) -> bool {
 
 fn is_dot(name: &OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
-}
-
-/// `~`, `/...` or (Windows) `C:...` entries are paths; anything else is a name glob.
-fn is_path_entry(entry: &str) -> bool {
-    if entry.starts_with('~') || entry.starts_with('/') {
-        return true;
-    }
-    let b = entry.as_bytes();
-    cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
 /// On macOS, the path with its symbolic links followed, as given when that fails (it does not

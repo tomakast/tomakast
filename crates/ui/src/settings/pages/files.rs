@@ -232,14 +232,10 @@ fn pattern_row(view: &SettingsWindow, this: &WeakEntity<SettingsWindow>) -> Row 
 }
 
 /// Why `entry` cannot be an Excluded entry, if it cannot: a name pattern that does not parse,
-/// in the parser's words. A path (from `~` or `/`) is taken as written, as the files module
-/// takes it.
+/// in the parser's words (the files module builds it with the same default options). A path
+/// is taken as written, by the files module's rule ([`FilesSettings::is_path_entry`]).
 pub(crate) fn pattern_error(entry: &str) -> Option<String> {
-    let path = entry.starts_with('~') || entry.starts_with('/') || {
-        let b = entry.as_bytes();
-        cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-    };
-    if path {
+    if FilesSettings::is_path_entry(entry) {
         return None;
     }
     globset::Glob::new(entry)

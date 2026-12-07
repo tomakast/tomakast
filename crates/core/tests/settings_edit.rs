@@ -430,3 +430,70 @@ fn a_list_in_a_broken_file_is_not_edited() {
     let text = "[launcher]\nautostart = \"yes\"\n";
     assert!(edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).is_err());
 }
+
+#[test]
+fn list_entries_with_quotes_backslashes_and_non_ascii_are_written_as_toml() {
+    let path = &["files", "exclude"];
+    let windows = r"C:\Users\Zoë\Games";
+    let quoted = r#"say "hi""#;
+    let out = edit_list("", path, ListEdit::Add(windows), &[]).unwrap();
+    assert_eq!(out, "[files]\nexclude = ['C:\\Users\\Zoë\\Games']\n");
+    let out = edit_list(&out, path, ListEdit::Add(quoted), &[]).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nexclude = ['C:\\Users\\Zoë\\Games', 'say \"hi\"']\n"
+    );
+    assert_eq!(
+        Settings::parse(&out).unwrap().files.exclude,
+        [windows, quoted]
+    );
+    let multi = "[files]\nexclude = [\n  \"ünïcödé\",\n]\n";
+    let out = edit_list(multi, path, ListEdit::Add(windows), &[]).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nexclude = [\n  \"ünïcödé\",\n  'C:\\Users\\Zoë\\Games',\n]\n"
+    );
+    let out = edit_list(&out, path, ListEdit::Remove("ünïcödé"), &[]).unwrap();
+    assert_eq!(out, "[files]\nexclude = [\n  'C:\\Users\\Zoë\\Games',\n]\n");
+}
+
+#[test]
+fn removing_the_only_entry_of_a_list_of_lines_leaves_an_empty_list() {
+    let text = "[files]\nroots = [\n  \"~\", # home\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = []\n");
+    // Comment lines in it stay.
+    let text = "[files]\nroots = [\n  # mine\n  \"~\",\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\n  # mine\n]\n");
+}
+
+#[test]
+fn an_entry_is_added_to_an_empty_list_of_lines_after_its_comments() {
+    let text = "[files]\nroots = [\n  # note\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Add("~/P"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\n  # note\n  \"~/P\",\n]\n");
+}
+
+#[test]
+fn entries_sharing_a_line_are_removed_without_stray_spaces() {
+    let text = "[files]\nroots = [\n  \"a\", \"b\",\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("b"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\n  \"a\",\n]\n");
+    let out = edit_list(text, ROOTS, ListEdit::Remove("a"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\n  \"b\",\n]\n");
+    let text = "[files]\nroots = [\n  \"a\", \"b\", \"c\", # abc\n  \"d\",\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("b"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nroots = [\n  \"a\", \"c\", # abc\n  \"d\",\n]\n"
+    );
+    let out = edit_list(text, ROOTS, ListEdit::Remove("c"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nroots = [\n  \"a\", \"b\", # abc\n  \"d\",\n]\n"
+    );
+    let text = "[files]\nroots = [\"a\", # a\n  \"b\",\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("a"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [ # a\n  \"b\",\n]\n");
+}

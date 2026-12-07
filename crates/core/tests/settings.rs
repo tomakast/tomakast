@@ -656,3 +656,16 @@ fn parse_next_event_values() {
     }
     assert_eq!(parse_next_event("7m"), None);
 }
+
+/// An `exclude` entry from `~` or `/` (on Windows also `C:`) is a path; anything else is a
+/// name pattern. The files module and the settings window read entries by this one rule.
+#[test]
+fn files_exclude_paths_and_patterns_are_told_apart() {
+    for path in ["~", "~/Games", "/mnt/x", "/srv/[old"] {
+        assert!(FilesSettings::is_path_entry(path), "{path}");
+    }
+    for pattern in ["*.iso", "node_modules", "[a", "a/b", ""] {
+        assert!(!FilesSettings::is_path_entry(pattern), "{pattern}");
+    }
+    assert_eq!(FilesSettings::is_path_entry(r"C:\Games"), cfg!(windows));
+}

@@ -27,7 +27,9 @@ use tomakast_core::PluginCatalog;
 use tomakast_core::hotkeys::{HotkeyState, HotkeyTarget};
 use tomakast_core::settings_schema::unrecognized;
 
-pub(crate) use files::{EXCLUDE, PATTERN_ERROR, default_list, pattern_error, written_folder};
+pub(crate) use files::{
+    EXCLUDE, PATTERN_ERROR, default_list, list as files_list, pattern_error, written_folder,
+};
 pub(crate) use home::size_lists;
 pub(crate) use plugins::{command_hotkey, pick_file_value, pick_list, unset_text, value_text};
 

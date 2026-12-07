@@ -38,8 +38,8 @@ use super::frame::Frame;
 use super::layout::{self, OnSelect, OnToggle, OpenGroups, Page, Viewports, search};
 use super::opener::ConfigOpener;
 use super::pages::{
-    PATTERN_ERROR, command_hotkey, default_list, hotkey_stand, page_keys, pattern_error,
-    pick_file_value, pick_list, unset_text, value_text, written_folder,
+    PATTERN_ERROR, command_hotkey, default_list, files_list, hotkey_stand, page_keys,
+    pattern_error, pick_file_value, pick_list, unset_text, value_text, written_folder,
 };
 use super::{SettingsPage, SharedRequests, pages};
 use crate::theme;
@@ -1541,15 +1541,20 @@ impl SettingsWindow {
     }
 
     /// Adds the name pattern typed in the Files page's field to `[files] exclude`, and empties
-    /// the field once written. A pattern that does not parse is refused under the field, which
-    /// keeps it.
+    /// the field once written. A pattern that does not parse, or one the list has, is refused
+    /// under the field, which keeps it.
     pub(crate) fn add_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use super::pages::EXCLUDE;
         let typed = self.exclude_pattern.read(cx).value().trim().to_string();
         if typed.is_empty() {
             return;
         }
-        if let Some(reason) = pattern_error(&typed) {
+        let refusal = pattern_error(&typed).or_else(|| {
+            files_list(self, EXCLUDE)
+                .contains(&typed)
+                .then(|| "Already excluded".to_string())
+        });
+        if let Some(reason) = refusal {
             self.errors.insert(PATTERN_ERROR.into(), reason);
             cx.notify();
             return;

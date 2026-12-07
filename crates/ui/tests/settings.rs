@@ -5964,3 +5964,19 @@ fn settings_search_finds_icloud_row(cx: &mut TestAppContext) {
         assert!(pages(cx).is_empty());
     }
 }
+
+/// A pattern the list has already is not added again: the field keeps it and says so.
+#[gpui_kit::test]
+fn files_a_pattern_already_excluded_is_kept_and_said(cx: &mut TestAppContext) {
+    let text = "[files]\nexclude = [\"*.iso\"]\n";
+    let s = setup(cx, text);
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Name pattern");
+    type_text(cx, "*.iso");
+    press(cx, "enter");
+    assert_eq!(read(&s.config), text);
+    assert!(has_label(cx, "Already excluded"));
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some("*.iso"));
+    press(cx, "backspace");
+    assert!(!has_label(cx, "Already excluded"));
+}

@@ -262,30 +262,37 @@ fn add_line(array: &mut Array, entry: &str) {
     array.set_trailing_comma(true);
 }
 
-/// Removes entry `ix` with its line: the comment after it on that line goes, the comment
-/// lines above it stay, above the entry that follows.
+/// Removes entry `ix`. An entry that starts its line takes the line away, with the comment
+/// on it; the comment lines above it stay, above the entry that follows. An entry that shares
+/// its line with others leaves the line, and its comment, to them. A list left with nothing
+/// but spaces in it is written `[]`.
 fn remove_line(array: &mut Array, ix: usize) {
     let prefix = raw_text(array.get(ix).and_then(|v| v.decor().prefix()));
+    let followed = array.get(ix + 1).is_some();
     let next = match array.get(ix + 1) {
         Some(v) => raw_text(v.decor().prefix()),
         None => raw_text(Some(array.trailing())),
     };
-    // What follows the removed entry, from the line after it.
-    let after = next
-        .split_once('\n')
-        .map_or(next.as_str(), |(_, after)| after);
-    let joined = match prefix.rsplit_once('\n') {
-        // Up to the removed entry's own line.
-        Some((kept, _)) => format!("{kept}\n{after}"),
-        // The entry was on the list's first line.
-        None => format!("{prefix}{}", after.trim_start_matches([' ', '\t'])),
+    let rest = next.trim_start_matches([' ', '\t']);
+    let joined = match (prefix.rsplit_once('\n'), next.split_once('\n')) {
+        // The entry starts its line and ends it: up to that line, then from the next one.
+        (Some((kept, _)), Some((_, after))) => format!("{kept}\n{after}"),
+        // It starts its line, and an entry (or the list's end) follows on it.
+        (Some(_), None) => format!("{prefix}{rest}"),
+        // It follows another entry (or the list's start) on its line: what is left of the
+        // line goes on after that one.
+        (None, _) if rest.starts_with('#') => format!(" {rest}"),
+        (None, _) if rest.starts_with('\n') || !followed => rest.to_string(),
+        (None, _) => format!("{prefix}{rest}"),
     };
     array.remove(ix);
-    match array.get_mut(ix) {
-        Some(v) => {
-            v.decor_mut().set_prefix(joined);
-        }
-        None => array.set_trailing(joined),
+    if let Some(v) = array.get_mut(ix) {
+        v.decor_mut().set_prefix(joined);
+    } else if array.is_empty() && joined.trim().is_empty() {
+        array.set_trailing("");
+        array.set_trailing_comma(false);
+    } else {
+        array.set_trailing(joined);
     }
 }
 

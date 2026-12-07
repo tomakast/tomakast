@@ -514,6 +514,19 @@ pub fn parse_next_event(s: &str) -> Option<Option<u32>> {
     }
 }
 
+impl FilesSettings {
+    /// Whether `entry` of [`exclude`](Self::exclude) is a path, left out with everything
+    /// under it: one from `~` or `/` (on Windows also `C:`). Anything else is a name pattern
+    /// (a glob), matched against each name wherever it is.
+    pub fn is_path_entry(entry: &str) -> bool {
+        if entry.starts_with('~') || entry.starts_with('/') {
+            return true;
+        }
+        let b = entry.as_bytes();
+        cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    }
+}
+
 /// One tile of the user's Home: a widget, optionally a size of the user's choosing, and the
 /// widget's own settings (a city, units).
 #[derive(Clone, Debug, PartialEq, Eq)]
