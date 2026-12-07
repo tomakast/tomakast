@@ -358,8 +358,8 @@ impl CalendarModule {
     /// Sends `effects` on their own, not as a reply: an unsolicited `UpdateView` finds its
     /// view by id, while a reply's reaches only the view that sent the event. Without a
     /// context (tests) they are kept in `unsent`.
-    fn send(&mut self, mut effects: Vec<Effect>) {
-        self.keep_progress(&mut effects);
+    fn send(&mut self, effects: Vec<Effect>) {
+        let effects = self.keep_progress(effects);
         match &self.ctx {
             Some(ctx) => ctx.emit(effects),
             None => self.unsent.extend(effects),
@@ -372,15 +372,20 @@ impl CalendarModule {
     }
 
     /// While "Refresh" runs, the progress toast follows any other toast of the module's in
-    /// `effects`: that toast ends the module's progress toast in the launcher (it is the same
-    /// source), so the progress goes under it again and shows when it expires.
-    fn keep_progress(&self, effects: &mut Vec<Effect>) {
-        let other = effects
-            .iter()
-            .any(|e| matches!(e, Effect::Toast(t) if t.kind != ToastKind::Progress));
+    /// `effects`, a copy's "Copied to clipboard" included: that toast ends the module's
+    /// progress toast in the launcher (it is the same source), so the progress goes under it
+    /// again and shows when it expires. Every way out of the module passes here: `send` and
+    /// the replies of the [`Module`] methods.
+    fn keep_progress(&self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        let other = effects.iter().any(|e| match e {
+            Effect::Toast(t) => t.kind != ToastKind::Progress,
+            Effect::CopyText(_) => true,
+            _ => false,
+        });
         if other {
             effects.extend(self.progress_toast());
         }
+        effects
     }
 
     /// The links are fetched again; the system's events are read now, and show with the
@@ -808,11 +813,12 @@ impl Module for CalendarModule {
     }
 
     fn run_action(&mut self, item: &Item, action_id: &str) -> anyhow::Result<Vec<Effect>> {
-        match (item.id.as_str(), action_id) {
-            ("calendar/schedule", "open") => Ok(vec![self.push_schedule()]),
-            ("calendar/calendars", "open") => Ok(vec![self.push_calendars()]),
+        let effects = match (item.id.as_str(), action_id) {
+            ("calendar/schedule", "open") => vec![self.push_schedule()],
+            ("calendar/calendars", "open") => vec![self.push_calendars()],
             _ => anyhow::bail!("calendar: {} has no action {action_id:?}", item.id.as_str()),
-        }
+        };
+        Ok(self.keep_progress(effects))
     }
 
     fn is_dynamic_source(&self) -> bool {
@@ -845,19 +851,20 @@ impl Module for CalendarModule {
         _params: &Params,
         event: WidgetEvent,
     ) -> anyhow::Result<Vec<Effect>> {
-        if let WidgetEvent::Action { action, .. } = &event
+        let effects = if let WidgetEvent::Action { action, .. } = &event
             && widget == "today"
             && action == widgets::SCHEDULE_ACTION
         {
-            return Ok(vec![self.push_schedule()]);
-        }
-        widgets::on_event(widget, &event, &state::lock(&self.shared), &mut self.tiles)
+            vec![self.push_schedule()]
+        } else {
+            widgets::on_event(widget, &event, &state::lock(&self.shared), &mut self.tiles)?
+        };
+        Ok(self.keep_progress(effects))
     }
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
-        let mut effects = self.view_event(view, event);
-        self.keep_progress(&mut effects);
-        Ok(effects)
+        let effects = self.view_event(view, event);
+        Ok(self.keep_progress(effects))
     }
 
     /// The minute tick, a finished refresh and the access check: the system's zone is taken
@@ -896,7 +903,7 @@ impl Module for CalendarModule {
         if token == REFRESHED {
             effects.extend(self.refreshed());
         }
-        Ok(effects)
+        Ok(self.keep_progress(effects))
     }
 }
 

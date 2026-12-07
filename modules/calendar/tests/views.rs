@@ -847,6 +847,21 @@ fn a_refresh_chosen_mid_pass_is_answered_by_the_next_pass() {
     );
 }
 
+/// A reply's own toast during a refresh is followed by the progress toast as well.
+#[test]
+fn a_reply_toast_during_a_refresh_is_followed_by_the_progress() {
+    let mut s = setup("");
+    chosen(&mut s.cal, "calendar/calendars", "", "refresh");
+    let effects = chosen(&mut s.cal, "calendar/schedule", "missing", "open");
+    assert_eq!(
+        toasts(&effects),
+        [
+            (ToastKind::Error, "This event is gone"),
+            (ToastKind::Progress, "Refreshing calendars")
+        ]
+    );
+}
+
 /// A link added while a refresh runs: "Added …" ends the module's progress toast in the
 /// launcher (same source), so the progress toast follows it and shows again when it expires.
 #[test]

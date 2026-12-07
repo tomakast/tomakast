@@ -131,9 +131,11 @@ impl Running {
         self.until("toast", |run| run.toasts.len() >= n);
     }
 
-    /// Pass `pass` is on link `n`: lets that link's fetch end.
-    fn fetch(&mut self, pass: u64, n: usize) {
+    /// Once pass `pass` is on link `n` and `toasts` toasts came, lets that link's fetch end:
+    /// the toast for link `n` is in before link `n + 1` starts.
+    fn fetch(&mut self, pass: u64, n: usize, toasts: usize) {
         self.at(|p| p.started == pass && p.link.0 == n);
+        self.toasts_came(toasts);
         self.gate.send(()).unwrap();
     }
 
@@ -166,7 +168,7 @@ fn a_refresh_counts_the_links_then_ends() {
     let mut run = start("one.example");
     // The pass at start is nobody's request: no toast.
     for n in 1..=3 {
-        run.fetch(1, n);
+        run.fetch(1, n, 0);
     }
     run.at(|p| p.ended == 1);
     run.serve();
@@ -175,8 +177,7 @@ fn a_refresh_counts_the_links_then_ends() {
     run.refresh();
     run.toasts_came(1);
     for n in 1..=3 {
-        run.fetch(2, n);
-        run.toasts_came(1 + n);
+        run.fetch(2, n, 1 + n);
     }
     run.toasts_came(5);
     assert_eq!(
@@ -208,8 +209,7 @@ fn a_refresh_chosen_mid_pass_counts_the_next_pass() {
     run.at(|p| p.ended == 1);
     // The next pass counts and ends it.
     for n in 1..=3 {
-        run.fetch(2, n);
-        run.toasts_came(3 + n);
+        run.fetch(2, n, 3 + n);
     }
     run.toasts_came(7);
     assert_eq!(
