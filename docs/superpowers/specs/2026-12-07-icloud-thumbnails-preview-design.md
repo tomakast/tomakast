@@ -128,7 +128,8 @@ fails.
     exists" is not a filter.
   - The container's folder is shown and matched under the app's name
     (`NSUbiquitousContainerName`, else the app's display name), not as `Documents`.
-  - The set is recomputed when the apps module rescans the application folders.
+  - The set is recomputed at each full walk (start, a `[files]` change, the periodic re-walk),
+    so an app installed meanwhile gets its folder within the re-walk period (planning call).
   - Nothing else under `~/Library` is indexed; the `~/Library` exclusion stays for everything
     else.
 - **Setting:** `[files] icloud = true` (default), also a switch on the new Files settings page
