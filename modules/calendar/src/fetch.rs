@@ -66,7 +66,7 @@ impl std::error::Error for FetchError {}
 /// Downloads the feed behind a link (normalized to https first).
 pub fn fetch(link: &str) -> Result<String, FetchError> {
     match normalize_link(link) {
-        Ok(url) => fetch_url(&url),
+        Ok(url) => fetch_url(&url, true),
         Err(_) => {
             tracing::warn!(calendar = &link_key(link)[..8], "calendar link refused");
             Err(FetchError::Unreachable)
@@ -76,18 +76,19 @@ pub fn fetch(link: &str) -> Result<String, FetchError> {
 
 /// `fetch` without the https check (tests talk to a local plain-http server). Never logs the URL
 /// or a `ureq` error's text, which may contain it.
-fn fetch_url(url: &str) -> Result<String, FetchError> {
-    let result = download(url);
+fn fetch_url(url: &str, https_only: bool) -> Result<String, FetchError> {
+    let result = download(url, https_only);
     if let Err(err) = &result {
         tracing::warn!(calendar = &link_key(url)[..8], kind = ?err, "calendar fetch failed");
     }
     result
 }
 
-fn download(url: &str) -> Result<String, FetchError> {
+fn download(url: &str, https_only: bool) -> Result<String, FetchError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .max_redirects(5)
+        .https_only(https_only)
         .http_status_as_error(false)
         .user_agent("tomakast-calendar")
         .build()
@@ -118,6 +119,15 @@ fn download(url: &str) -> Result<String, FetchError> {
     }
 }
 
+/// Creates the directory (and parents) readable by the owner only on Unix.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Last good copy of each feed: `<data_dir>/calendar/<link_key>.ics`.
 pub struct Cache {
     dir: PathBuf,
@@ -140,7 +150,7 @@ impl Cache {
 
     /// Writes a private temp file (`tempfile` creates it 0600) and renames it into place.
     pub fn store(&self, link: &str, body: &str) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
+        create_private_dir(&self.dir)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
         file.write_all(body.as_bytes())?;
         file.persist(self.path(link)).map_err(|e| e.error)?;
@@ -193,7 +203,8 @@ mod tests {
     fn fetch_error_never_contains_link() {
         let port =
             serve_once("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
-        let err = fetch_url(&format!("http://127.0.0.1:{port}/secret-token.ics")).unwrap_err();
+        let err =
+            fetch_url(&format!("http://127.0.0.1:{port}/secret-token.ics"), false).unwrap_err();
         assert_eq!(err, FetchError::NotACalendar);
         assert!(!err.to_string().contains("secret-token"));
 
@@ -203,7 +214,8 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let err = fetch_url(&format!("http://127.0.0.1:{port}/secret-token.ics")).unwrap_err();
+        let err =
+            fetch_url(&format!("http://127.0.0.1:{port}/secret-token.ics"), false).unwrap_err();
         assert_eq!(err, FetchError::Unreachable);
         assert!(!err.to_string().contains("secret-token"));
     }
@@ -213,8 +225,37 @@ mod tests {
         let port = serve_once(
             "HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR",
         );
-        let body = fetch_url(&format!("http://127.0.0.1:{port}/a.ics")).unwrap();
+        let body = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false).unwrap();
         assert!(body.starts_with("BEGIN:VCALENDAR"));
+    }
+
+    /// A listener that records whether anything connected to it.
+    fn watch_connections() -> (u16, std::sync::mpsc::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if listener.accept().is_ok() {
+                let _ = tx.send(());
+            }
+        });
+        (port, rx)
+    }
+
+    // The https-only path cannot be driven end to end without TLS, so this runs the helper with
+    // `https_only = true` against plain-http servers: the first hop is already refused, and the
+    // second listener (an http redirect target) must never be reached either.
+    #[test]
+    fn https_only_never_follows_to_http() {
+        let (port2, reached) = watch_connections();
+        let redirect: &'static str = Box::leak(
+            format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port2}/x.ics\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .into_boxed_str(),
+        );
+        let port = serve_once(redirect);
+        let err = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), true).unwrap_err();
+        assert_eq!(err, FetchError::Unreachable);
+        assert!(reached.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
     #[test]
@@ -222,7 +263,7 @@ mod tests {
         let port =
             serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert_eq!(
-            fetch_url(&format!("http://127.0.0.1:{port}/a.ics")),
+            fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false),
             Err(FetchError::Status(404))
         );
     }
@@ -244,6 +285,11 @@ mod tests {
                 .join(format!("{}.ics", link_key(link)));
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
+            let dir_mode = std::fs::metadata(dir.path().join("calendar"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(dir_mode & 0o777, 0o700);
         }
         cache.remove(link);
         assert_eq!(cache.load(link), None);
