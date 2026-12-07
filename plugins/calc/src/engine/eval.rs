@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::color::{self, Color, Form};
 use super::currency;
-use super::parser::{self, ColorFn, Expr, Func, Op, Target};
+use super::parser::{self, ColorFn, Expr, Func, FuncN, Op, Target};
 use super::time::{self, Moment};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
@@ -124,6 +124,11 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Call(func, arg) => match eval(env, ctx, arg)?.quantity() {
             Some(q) => call(*func, q),
             None => Err(format!("{} needs a plain number", func.name())),
+        },
+        Expr::CallN(func, args) => call_n(env, ctx, *func, args),
+        Expr::Nearest(inner, step) => match eval(env, ctx, inner)?.quantity() {
+            Some((n, unit)) => with_unit((n / step).round() * step, unit),
+            None => Err("'to nearest' needs a number".into()),
         },
         Expr::Convert(inner, Target::Zone(zone)) if relative_day(env, inner).is_some() => {
             let offset = relative_day(env, inner).expect("checked by the guard");
@@ -495,6 +500,102 @@ fn binary(ctx: &Context, op: Op, a: Quantity, b: Quantity) -> Result<Value, Stri
     }
 }
 
+/// `min`, `max`, `sum`, `avg`, `gcd`, `lcm` and `round(x, n)`. The values share a dimension;
+/// the result is in the first one's unit.
+fn call_n(env: &Env, ctx: &Context, func: FuncN, args: &[Expr]) -> Result<Value, String> {
+    let name = func.name();
+    let mut values: Vec<Quantity> = Vec::new();
+    for arg in args {
+        match eval(env, ctx, arg)?.quantity() {
+            Some(q) => values.push(q),
+            None => return Err(format!("{name} needs numbers")),
+        }
+    }
+    if func == FuncN::Round {
+        return round_to(&values);
+    }
+    let Some(&(first, unit)) = values.first() else {
+        return Err(format!("{name} needs at least one value"));
+    };
+    let mut numbers = vec![first];
+    for &(n, u) in &values[1..] {
+        numbers.push(match (unit, u) {
+            (None, None) => n,
+            (Some(x), Some(y)) => interval(ctx, n, y, x)?
+                .ok_or_else(|| format!("cannot add {} and {}", x.name, y.name))?,
+            (x, y) => {
+                return Err(format!("cannot add {} and {}", unit_name(x), unit_name(y)));
+            }
+        });
+    }
+    match func {
+        // The smallest or largest value stays as written, in its own unit.
+        FuncN::Min | FuncN::Max => {
+            let better = |a: &f64, b: &f64| if func == FuncN::Min { a < b } else { a > b };
+            let mut best = 0;
+            for (i, n) in numbers.iter().enumerate() {
+                if better(n, &numbers[best]) {
+                    best = i;
+                }
+            }
+            let (n, unit) = values[best];
+            with_unit(n, unit)
+        }
+        FuncN::Sum => with_unit(numbers.iter().sum(), unit),
+        FuncN::Avg => with_unit(numbers.iter().sum::<f64>() / numbers.len() as f64, unit),
+        FuncN::Gcd | FuncN::Lcm => {
+            if unit.is_some() || numbers.iter().any(|n| n.fract() != 0.0) {
+                return Err(format!("{name} needs whole numbers"));
+            }
+            if numbers.iter().any(|n| n.abs() > MAX_BASED) {
+                return Err("too large".into());
+            }
+            let fold = |a: u128, b: u128| match func {
+                FuncN::Gcd => gcd(a, b),
+                _ if a == 0 || b == 0 => 0,
+                _ => a / gcd(a, b) * b,
+            };
+            let result = numbers
+                .iter()
+                .map(|n| n.abs() as u128)
+                .reduce(fold)
+                .expect("at least one value");
+            // An lcm of many large values can leave the range of exact `f64` integers.
+            if result as f64 > MAX_BASED {
+                return Err("too large".into());
+            }
+            plain(result as f64)
+        }
+        FuncN::Round => unreachable!("handled above"),
+    }
+}
+
+fn gcd(a: u128, b: u128) -> u128 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// `round(x, n)`: x to n decimal places; a negative n rounds to tens, hundreds, and so on.
+fn round_to(values: &[Quantity]) -> Result<Value, String> {
+    let &[(x, unit), (digits, None)] = values else {
+        return Err("round needs a value and a number of digits".into());
+    };
+    if digits.fract() != 0.0 || digits.abs() > 300.0 {
+        return Err("round needs a whole number of digits".into());
+    }
+    let scale = 10f64.powi(digits.abs() as i32);
+    let rounded = if digits >= 0.0 {
+        (x * scale).round() / scale
+    } else {
+        (x / scale).round() * scale
+    };
+    with_unit(rounded, unit)
+}
+
+/// An infinite result is a value the function is not defined at, not "too large".
+fn defined(x: f64) -> f64 {
+    if x.is_infinite() { f64::NAN } else { x }
+}
+
 fn call(func: Func, (n, unit): Quantity) -> Result<Value, String> {
     // These keep the unit; the rest need a plain number.
     match func {
@@ -507,7 +608,13 @@ fn call(func: Func, (n, unit): Quantity) -> Result<Value, String> {
     // The trigonometric functions take radians, or an angle.
     let n = match unit {
         None => n,
-        Some(u) if u.dim == Dim::Angle && matches!(func, Func::Sin | Func::Cos | Func::Tan) => {
+        Some(u)
+            if u.dim == Dim::Angle
+                && matches!(
+                    func,
+                    Func::Sin | Func::Cos | Func::Tan | Func::Cot | Func::Sec | Func::Csc
+                ) =>
+        {
             let rad = units::lookup("rad").expect("`rad` is in the table");
             units::convert(n, u, rad).ok_or_else(|| "not a number".to_string())?
         }
@@ -523,6 +630,27 @@ fn call(func: Func, (n, unit): Quantity) -> Result<Value, String> {
         Func::Cos => plain(n.cos()),
         Func::Tan => plain(n.tan()),
         Func::Cbrt => plain(n.cbrt()),
+        Func::Log2 if n <= 0.0 => Err("not a number".into()),
+        Func::Log2 => plain(n.log2()),
+        Func::Exp => plain(n.exp()),
+        Func::Asin | Func::Acos | Func::Atan => {
+            let rad = units::lookup("rad").expect("`rad` is in the table");
+            let angle = match func {
+                Func::Asin => n.asin(),
+                Func::Acos => n.acos(),
+                _ => n.atan(),
+            };
+            with_unit(angle, Some(rad))
+        }
+        Func::Sinh => plain(n.sinh()),
+        Func::Cosh => plain(n.cosh()),
+        Func::Tanh => plain(n.tanh()),
+        Func::Asinh => plain(n.asinh()),
+        Func::Acosh => plain(n.acosh()),
+        Func::Atanh => plain(defined(n.atanh())),
+        Func::Cot => plain(defined(1.0 / n.tan())),
+        Func::Sec => plain(1.0 / n.cos()),
+        Func::Csc => plain(defined(1.0 / n.sin())),
         Func::Abs | Func::Round | Func::Floor | Func::Ceil => unreachable!("returned above"),
     }
 }
