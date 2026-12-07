@@ -89,7 +89,7 @@ fn mixed(n: f64, unit: Unit, parts: Parts) -> String {
             .into_iter()
             .map(|name| units::lookup(name).expect("a time unit"))
             .collect(),
-        Parts::Units(units) => units.into_iter().flatten().collect(),
+        Parts::Units(units) => units.into_iter().flatten().copied().collect(),
     };
     let (last, wholes) = list.split_last().expect("at least one unit");
     let total = n.abs() * unit.factor;
