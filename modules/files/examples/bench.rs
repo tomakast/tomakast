@@ -2,10 +2,11 @@
 //! mutates only the in-memory index, and prints counts and timings, never file names.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tomakast_module_files::index::FileIndex;
+use tomakast_module_files::names::Places;
 use tomakast_module_files::rules::{Coverage, Rules};
 use tomakast_module_files::search::{Signals, search};
 
@@ -145,10 +146,14 @@ fn main() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    let places = Places {
+        home: PathBuf::from(&home),
+        cloud: index.cloud().to_vec(),
+    };
     let signals = Signals {
         opened: &opened,
         recent: &recent,
-        home: Path::new(&home),
+        places: &places,
         now,
     };
     println!(

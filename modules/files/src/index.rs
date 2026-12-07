@@ -15,7 +15,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use tomakast_core::{Scripts, TextKeys};
 
-use crate::cloud::forbid_downloads_on_this_thread;
+use crate::cloud::{forbid_downloads_on_this_thread, is_dataless};
+use crate::icloud::CloudRoot;
 use crate::rules::Rules;
 use crate::search::NameKeys;
 
@@ -37,6 +38,8 @@ pub(crate) struct Entry {
     parent: EntryId,
     pub(crate) depth: u16,
     pub(crate) is_dir: bool,
+    /// Not downloaded from iCloud (dataless) at the last walk or upsert.
+    pub(crate) cloud: bool,
     pub(crate) alive: bool,
 }
 
@@ -66,11 +69,33 @@ pub struct EntryView<'a> {
     pub mtime: i64,
     /// 0 for a root.
     pub depth: u16,
+    /// Not downloaded from iCloud (dataless) at the last walk or upsert.
+    pub cloud: bool,
 }
 
-/// A path found by the walker, before it is inserted: the path, whether it is a folder, and
-/// its modification time.
-pub(crate) type Found = (PathBuf, bool, i64);
+/// What the index keeps of a path's metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Kind {
+    pub(crate) is_dir: bool,
+    /// Modification time in whole seconds since the Unix epoch.
+    pub(crate) mtime: i64,
+    /// Not downloaded from iCloud (dataless).
+    pub(crate) cloud: bool,
+}
+
+impl Kind {
+    /// The kind of a path from its own metadata (a link not followed).
+    fn of(meta: &Metadata) -> Kind {
+        Kind {
+            is_dir: meta.is_dir(),
+            mtime: mtime_secs(meta),
+            cloud: is_dataless(meta),
+        }
+    }
+}
+
+/// A path found by the walker, before it is inserted.
+pub(crate) type Found = (PathBuf, Kind);
 
 /// What `upsert` of a path amounts to, worked out without changing the index (see
 /// [`FileIndex::plan`]).
@@ -103,6 +128,8 @@ pub struct FileIndex {
     /// What roots are shown and matched as instead of their folder's name (`iCloud Drive`),
     /// by path; from the rules.
     titles: HashMap<PathBuf, OsString>,
+    /// The iCloud roots the index was built with, for how their paths read.
+    cloud: Vec<CloudRoot>,
     alive: usize,
     /// Every script seen in a name since the walk (not narrowed by `remove`).
     scripts: Scripts,
@@ -111,7 +138,7 @@ pub struct FileIndex {
 
 /// The start of a snapshot file, its format version and the size of its head.
 const SNAPSHOT_MAGIC: &[u8] = b"TKFILES\0";
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 const SNAPSHOT_HEAD: usize = 8 + 4 + 8 + 4;
 
 /// Little-endian reads off the front of a byte slice; `None` past its end.
@@ -161,6 +188,7 @@ impl FileIndex {
             .collect();
         FileIndex {
             titles,
+            cloud: rules.cloud().to_vec(),
             ..FileIndex::default()
         }
     }
@@ -214,7 +242,7 @@ impl FileIndex {
         for f in &order {
             let walked = &batch.found[*f as usize];
             let path = Path::new(os_str(bytes(f)));
-            index.insert_keyed(path, walked.is_dir, walked.mtime, NameKeys::default());
+            index.insert_keyed(path, walked.kind, NameKeys::default());
         }
         drop(order);
         drop(batch);
@@ -249,7 +277,7 @@ impl FileIndex {
             };
             let name = os_bytes(self.raw_name(e));
             out.extend_from_slice(&parent.to_le_bytes());
-            out.push(u8::from(e.is_dir));
+            out.push(u8::from(e.is_dir) | u8::from(e.cloud) << 1);
             out.extend_from_slice(&e.mtime.to_le_bytes());
             out.extend_from_slice(&(name.len() as u32).to_le_bytes());
             out.extend_from_slice(name);
@@ -280,7 +308,8 @@ impl FileIndex {
         let mut dir_paths: Vec<Option<PathBuf>> = Vec::with_capacity(room);
         for _ in 0..count {
             let parent = r.u32()?;
-            let is_dir = r.u8()? != 0;
+            let flags = r.u8()?;
+            let (is_dir, cloud) = (flags & 1 != 0, flags & 2 != 0);
             let mtime = r.i64()?;
             let len = r.u32()? as usize;
             let name = os_str(r.take(len)?);
@@ -292,7 +321,12 @@ impl FileIndex {
             if parent != NO_PARENT && path.parent().and_then(|p| index.dirs.get(p)).is_none() {
                 return None;
             }
-            index.insert_keyed(&path, is_dir, mtime, NameKeys::default())?;
+            let kind = Kind {
+                is_dir,
+                mtime,
+                cloud,
+            };
+            index.insert_keyed(&path, kind, NameKeys::default())?;
             dir_paths.push(is_dir.then_some(path));
         }
         if !r.0.is_empty() {
@@ -350,6 +384,11 @@ impl FileIndex {
         self.scripts
     }
 
+    /// The iCloud roots of the rules the index was built with.
+    pub fn cloud(&self) -> &[CloudRoot] {
+        &self.cloud
+    }
+
     /// The id of an indexed path.
     pub fn id_of(&self, path: &Path) -> Option<EntryId> {
         self.find(path)
@@ -389,6 +428,7 @@ impl FileIndex {
             is_dir: e.is_dir,
             mtime: e.mtime,
             depth: e.depth,
+            cloud: e.cloud,
         }
     }
 
@@ -492,9 +532,9 @@ impl FileIndex {
             let Ok(m) = std::fs::symlink_metadata(ancestor) else {
                 return Upsert::Nothing;
             };
-            found.push((ancestor.to_path_buf(), m.is_dir(), mtime_secs(&m)));
+            found.push((ancestor.to_path_buf(), Kind::of(&m)));
         }
-        found.push((path.to_path_buf(), meta.is_dir(), mtime_secs(&meta)));
+        found.push((path.to_path_buf(), Kind::of(&meta)));
         if meta.is_dir() {
             found.extend(walk_contents(path, rules));
         }
@@ -504,8 +544,8 @@ impl FileIndex {
     /// Inserts (or refreshes) entries in order; each one's folder must be indexed or come
     /// earlier in `found`.
     pub(crate) fn insert_found(&mut self, found: &[Found]) {
-        for (path, is_dir, mtime) in found {
-            self.insert(path, *is_dir, *mtime);
+        for (path, kind) in found {
+            self.insert(path, *kind);
         }
     }
 
@@ -601,6 +641,13 @@ impl FileIndex {
         }
     }
 
+    /// Marks the indexed `path` as not downloaded, as a walk of a dataless file would.
+    #[cfg(test)]
+    pub(crate) fn set_cloud(&mut self, path: &Path) {
+        let id = self.find(path).expect("the path is indexed");
+        self.entries[id as usize].cloud = true;
+    }
+
     /// The (parent, name) an entry of `path` is stored under.
     fn slot_of<'a>(&self, path: &'a Path) -> (EntryId, &'a OsStr) {
         let parent = path.parent().and_then(|p| self.dirs.get(p)).copied();
@@ -623,27 +670,29 @@ impl FileIndex {
         }
     }
 
-    /// Adds the path, or refreshes it when indexed; a changed kind replaces the entry.
-    fn insert(&mut self, path: &Path, is_dir: bool, mtime: i64) {
+    /// Adds the path, or refreshes it when indexed; a file that became a folder (or back)
+    /// replaces the entry.
+    fn insert(&mut self, path: &Path, kind: Kind) {
         if let Some(id) = self.find(path) {
             let e = &mut self.entries[id as usize];
-            if e.is_dir == is_dir {
-                e.mtime = mtime;
+            if e.is_dir == kind.is_dir {
+                e.mtime = kind.mtime;
+                e.cloud = kind.cloud;
                 return;
             }
             self.remove(path);
         }
-        self.insert_new(path, is_dir, mtime);
+        self.insert_new(path, kind);
     }
 
     /// Adds a path known to be absent; its folder, if indexed, is already in `dirs`.
-    fn insert_new(&mut self, path: &Path, is_dir: bool, mtime: i64) {
+    fn insert_new(&mut self, path: &Path, kind: Kind) {
         let title = match self.slot_of(path) {
             (NO_PARENT, _) => self.titles.get(path).map(OsString::as_os_str),
             _ => None,
         };
         let (keys, text) = NameKeys::new(title.unwrap_or(shown_name(path)));
-        if let Some(id) = self.insert_keyed(path, is_dir, mtime, keys)
+        if let Some(id) = self.insert_keyed(path, kind, keys)
             && let Some(text) = text
         {
             self.texts.insert(id, text);
@@ -651,13 +700,12 @@ impl FileIndex {
     }
 
     /// `insert_new` with the name's keys given; `None` when the names no longer fit.
-    fn insert_keyed(
-        &mut self,
-        path: &Path,
-        is_dir: bool,
-        mtime: i64,
-        keys: NameKeys,
-    ) -> Option<EntryId> {
+    fn insert_keyed(&mut self, path: &Path, kind: Kind, keys: NameKeys) -> Option<EntryId> {
+        let Kind {
+            is_dir,
+            mtime,
+            cloud,
+        } = kind;
         let (parent, name) = self.slot_of(path);
         let name = os_bytes(name);
         let (Ok(name_at), Ok(name_len)) =
@@ -701,6 +749,7 @@ impl FileIndex {
             parent,
             depth,
             is_dir,
+            cloud,
             alive: true,
         });
         self.alive += 1;
@@ -748,19 +797,16 @@ struct Batch {
 struct Walked {
     at: usize,
     len: usize,
-    is_dir: bool,
-    mtime: i64,
+    kind: Kind,
 }
 
 impl Batch {
     fn push(&mut self, entry: &ignore::DirEntry) {
-        let (is_dir, mtime) = kind_of(entry);
         let bytes = os_bytes(entry.path().as_os_str());
         self.found.push(Walked {
             at: self.paths.len(),
             len: bytes.len(),
-            is_dir,
-            mtime,
+            kind: kind_of(entry),
         });
         self.paths.extend_from_slice(bytes);
     }
@@ -791,15 +837,18 @@ fn walk_contents(dir: &Path, rules: &Rules) -> Vec<Found> {
 }
 
 fn found_of(entry: &ignore::DirEntry) -> Found {
-    let (is_dir, mtime) = kind_of(entry);
-    (entry.path().to_path_buf(), is_dir, mtime)
+    (entry.path().to_path_buf(), kind_of(entry))
 }
 
-/// Whether the entry is a folder, and its modification time.
-fn kind_of(entry: &ignore::DirEntry) -> (bool, i64) {
+/// Whether the entry is a folder, its modification time and whether it is dataless.
+fn kind_of(entry: &ignore::DirEntry) -> Kind {
     let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-    let mtime = entry.metadata().map_or(0, |m| mtime_secs(&m));
-    (is_dir, mtime)
+    let meta = entry.metadata().ok();
+    Kind {
+        is_dir,
+        mtime: meta.as_ref().map_or(0, mtime_secs),
+        cloud: meta.as_ref().is_some_and(is_dataless),
+    }
 }
 
 pub(crate) fn mtime_secs(meta: &Metadata) -> i64 {
@@ -840,7 +889,6 @@ fn walker(root: &Path, rules: &Rules) -> WalkBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icloud::CloudRoot;
     use crate::rules::Coverage;
     use std::collections::BTreeSet;
     use std::fs;
@@ -1301,6 +1349,41 @@ mod tests {
     }
 
     #[test]
+    fn old_snapshot_version_is_refused() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut bytes = FileIndex::walk(&rules).to_snapshot(7);
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
+        // Version 1 had no dataless flags and could hold the insides of packages.
+        bytes[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
+    }
+
+    #[test]
+    fn cloud_flag_is_kept_by_the_snapshot_and_refreshed_by_upsert() {
+        let tmp = crate::tempdir();
+        let (a, b) = (tmp.path().join("d/a.txt"), tmp.path().join("d/b.txt"));
+        touch(&a);
+        touch(&b);
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut idx = FileIndex::walk(&rules);
+        let cloud = |idx: &FileIndex, p: &Path| idx.entry(idx.id_of(p).unwrap()).cloud;
+        assert!(!cloud(&idx, &a));
+        idx.set_cloud(&a);
+        let back = FileIndex::from_snapshot(&idx.to_snapshot(7), 7, &rules).unwrap();
+        assert!(cloud(&back, &a));
+        assert!(!cloud(&back, &b));
+        assert!(
+            back.entry(back.id_of(&tmp.path().join("d")).unwrap())
+                .is_dir
+        );
+        // A look at the file itself finds it on this Mac.
+        idx.upsert(&a, &rules);
+        assert!(!cloud(&idx, &a));
+    }
+
+    #[test]
     fn root_inside_another_root_is_indexed_once() {
         let tmp = crate::tempdir();
         touch(&tmp.path().join("docs/sub/a.txt"));
@@ -1380,10 +1463,14 @@ mod tests {
         };
         let rules = Rules::new(&c, tmp.path());
         let (opened, recent) = (HashMap::new(), std::collections::HashSet::new());
+        let places = crate::names::Places {
+            home: tmp.path().to_path_buf(),
+            cloud: rules.cloud().to_vec(),
+        };
         let signals = Signals {
             opened: &opened,
             recent: &recent,
-            home: tmp.path(),
+            places: &places,
             now: 0,
         };
         let check = |idx: &FileIndex| {

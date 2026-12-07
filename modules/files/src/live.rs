@@ -247,6 +247,12 @@ impl Live {
         f(&index)
     }
 
+    /// Runs `f` on the index under the write lock, as the thread's changes do.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn write_index(&self, f: impl FnOnce(&mut FileIndex)) {
+        f(&mut self.index.write().unwrap_or_else(PoisonError::into_inner));
+    }
+
     /// Whether an index is in place yet: until then a search finds nothing because nothing
     /// is indexed, not because nothing matches.
     pub fn is_ready(&self) -> bool {
@@ -1102,13 +1108,17 @@ mod tests {
 
     fn found(live: &Live, query: &str, home: &Path) -> Vec<PathBuf> {
         let (opened, recent) = (HashMap::new(), HashSet::new());
-        let signals = Signals {
-            opened: &opened,
-            recent: &recent,
-            home,
-            now: 0,
-        };
         live.read(|i| {
+            let places = crate::names::Places {
+                home: home.to_path_buf(),
+                cloud: i.cloud().to_vec(),
+            };
+            let signals = Signals {
+                opened: &opened,
+                recent: &recent,
+                places: &places,
+                now: 0,
+            };
             search(i, query, 10, &signals)
                 .iter()
                 .map(|f| i.path(f.id))

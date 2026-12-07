@@ -48,8 +48,8 @@ impl Default for Coverage {
 #[derive(Clone, Debug)]
 pub struct Rules {
     roots: Vec<PathBuf>,
-    /// The iCloud roots and their titles.
-    cloud: Vec<(PathBuf, String)>,
+    /// The iCloud roots, their paths resolved.
+    cloud: Vec<CloudRoot>,
     /// The system folders skipped (`~/Library`), except for what lies in an iCloud root.
     system: Vec<PathBuf>,
     /// The `exclude` paths, skipped everywhere.
@@ -67,15 +67,15 @@ pub struct Rules {
 impl Rules {
     pub fn new(c: &Coverage, home: &Path) -> Rules {
         let mut roots: Vec<PathBuf> = c.roots.iter().map(|r| resolve(expand(r, home))).collect();
-        let cloud: Vec<(PathBuf, String)> = c
+        let cloud: Vec<CloudRoot> = c
             .cloud
             .iter()
-            .map(|root| {
-                let title = root.shown.rsplit(" › ").next().unwrap_or(&root.shown);
-                (resolve(root.path.clone()), title.to_string())
+            .map(|root| CloudRoot {
+                path: resolve(root.path.clone()),
+                shown: root.shown.clone(),
             })
             .collect();
-        roots.extend(cloud.iter().map(|(path, _)| path.clone()));
+        roots.extend(cloud.iter().map(|root| root.path.clone()));
         let mut system = Vec::new();
         if cfg!(target_os = "macos") {
             system.push(resolve(home.join("Library")));
@@ -119,10 +119,13 @@ impl Rules {
     /// What an iCloud root is shown and matched as (`iCloud Drive`, `Obsidian`) instead of
     /// its folder's name; `None` for any other path.
     pub fn root_title(&self, root: &Path) -> Option<&str> {
-        self.cloud
-            .iter()
-            .find(|(path, _)| path == root)
-            .map(|(_, title)| title.as_str())
+        let cloud = self.cloud.iter().find(|c| c.path == root)?;
+        cloud.shown.rsplit(" › ").next()
+    }
+
+    /// The iCloud roots, their paths resolved as the index holds them.
+    pub fn cloud(&self) -> &[CloudRoot] {
+        &self.cloud
     }
 
     /// Whether dot entries are indexed.
@@ -148,7 +151,7 @@ impl Rules {
             return true;
         }
         if self.system.iter().any(|p| path.starts_with(p))
-            && !self.cloud.iter().any(|(root, _)| path.starts_with(root))
+            && !self.cloud.iter().any(|root| path.starts_with(&root.path))
         {
             return true;
         }

@@ -279,6 +279,11 @@ pub(crate) fn detail_fields(
     )
 }
 
+/// What the cloud mark of a file not downloaded reads as.
+const IN_CLOUD_LABEL: &str = "Not downloaded";
+/// The bundled (Lucide) glyph of the cloud mark.
+const CLOUD_GLYPH: &str = "icons/cloud.svg";
+
 /// The colour a bundled (monochrome) glyph is drawn in: the theme's text colour, so it is dark
 /// on the light theme and light on the dark one.
 fn bundled_glyph_color(palette: &Palette) -> gpui_kit::Hsla {
@@ -380,6 +385,43 @@ fn tinted_icon_element(
                 .into_any_element(),
             None => fallback(),
         },
+        // The icon it marks, and the cloud over its bottom-right corner on a disc of the
+        // panel's opaque fill, so it reads over any image.
+        Icon::InCloud(inner) => {
+            let mark = size * theme::CLOUD_MARK_FRACTION;
+            let spec = IconSpec {
+                icon: Some(inner),
+                monogram,
+            };
+            div()
+                .relative()
+                .flex_none()
+                .size(px(size))
+                .child(icon_element(spec, size, palette))
+                .child(
+                    div()
+                        .id("in-cloud")
+                        .role(Role::Image)
+                        .aria_label(IN_CLOUD_LABEL)
+                        .test_support()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .size(px(mark))
+                        .rounded_full()
+                        .bg(palette.popover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(CLOUD_GLYPH)
+                                .size(px(mark * theme::GLYPH_FRACTION))
+                                .text_color(bundled_glyph_color(palette)),
+                        ),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -503,6 +545,66 @@ mod tests {
         let light = theme::palette_for(false);
         assert_eq!(bundled_glyph_color(&light), light.text);
         assert!(light.text.l < 0.4 && light.text.a == 1., "{:?}", light.text);
+    }
+
+    /// A file not downloaded: its own icon, and the cloud mark over the icon's bottom-right
+    /// corner at 40% of its size.
+    #[gpui_kit::test]
+    fn in_cloud_icon_draws_inner_icon_and_mark(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, QuitMode};
+        struct Icons;
+        impl gpui_kit::Render for Icons {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                let palette = theme::palette_for(false);
+                let icon = tomakast_core::Icon::InCloud(Box::new(tomakast_core::Icon::Named(
+                    "file-text".into(),
+                )));
+                let spec = IconSpec {
+                    icon: Some(&icon),
+                    monogram: "notes.md",
+                };
+                gpui_kit::div().child(icon_element(spec, theme::IMAGE_SIZE, &palette))
+            }
+        }
+        let (w, _) = cx.update(|cx| {
+            cx.set_quit_mode(QuitMode::Explicit);
+            crate::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| Icons)).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            let icon = window
+                .try_find_by_label("file-text")
+                .expect("the icon it marks")
+                .bounds();
+            let mark = window
+                .try_find_by_label(super::IN_CLOUD_LABEL)
+                .expect("the cloud mark")
+                .bounds();
+            // Layout snaps to whole device pixels: within one of what was asked.
+            let near = |a: gpui_kit::Pixels, b: f32| (f32::from(a) - b).abs() <= 1.;
+            assert!(near(icon.size.width, theme::IMAGE_SIZE), "{icon:?}");
+            let side = theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION;
+            assert!(
+                near(mark.size.width, side) && near(mark.size.height, side),
+                "{mark:?}"
+            );
+            let (m, i) = (mark.bottom_right(), icon.bottom_right());
+            assert!(
+                near(m.x, f32::from(i.x)) && near(m.y, f32::from(i.y)),
+                "{m:?} {i:?}"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            crate::icons::bundled_path("cloud").as_deref(),
+            Some(super::CLOUD_GLYPH)
+        );
     }
 
     /// The test support observes an element's bounds, not its font size, so

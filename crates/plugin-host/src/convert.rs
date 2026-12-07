@@ -61,7 +61,8 @@ impl From<wit::Icon> for Icon {
 }
 
 /// `PluginFile` paths must already be relative to the plugin folder (see `WasmPlugin`). A
-/// plugin's own items never carry a host `File` icon; one becomes no name at all.
+/// plugin's own items never carry a host `File` icon; one becomes no name at all. WIT has no
+/// cloud mark: an `InCloud` icon is sent as the icon it marks.
 impl From<Icon> for wit::Icon {
     fn from(icon: Icon) -> wit::Icon {
         match icon {
@@ -70,6 +71,7 @@ impl From<Icon> for wit::Icon {
             Icon::File(_) => wit::Icon::Named(String::new()),
             Icon::Emoji(s) => wit::Icon::Emoji(s),
             Icon::Color(s) => wit::Icon::Color(s),
+            Icon::InCloud(inner) => wit::Icon::from(*inner),
         }
     }
 }
@@ -1042,6 +1044,14 @@ mod tests {
         assert_eq!(core.icon, Some(Icon::PluginFile("icons/a.png".into())));
         let back = wit::Item::from(core);
         assert_eq!(format!("{back:?}"), format!("{item:?}"));
+    }
+
+    /// WIT has no cloud mark: the marked icon goes as itself.
+    #[test]
+    fn a_cloud_mark_is_sent_as_its_icon() {
+        let marked = Icon::InCloud(Box::new(Icon::Emoji("📄".into())));
+        let sent = format!("{:?}", wit::Icon::from(marked));
+        assert_eq!(sent, format!("{:?}", wit::Icon::Emoji("📄".into())));
     }
 
     /// WIT has no list layout: a plugin's list is always drawn as rows.

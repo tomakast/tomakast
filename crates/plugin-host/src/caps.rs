@@ -237,6 +237,8 @@ pub(crate) fn icon(icon: Option<&Icon>) -> Checked {
         }
         // Only built-in modules give host paths; conversion never makes one from a plugin.
         Some(Icon::File(_)) => fail("a plugin may not name a host image file".into()),
+        // Built-in modules mark icons; conversion never makes a mark from a plugin's icon.
+        Some(Icon::InCloud(_)) => fail("a plugin may not mark an icon as in the cloud".into()),
         Some(Icon::PluginFile(path)) => fail(format!(
             "icon file {:?} must be a relative path inside the plugin folder",
             path.display()
@@ -1410,6 +1412,9 @@ mod tests {
         assert!(check(icon(Icon::Emoji("🍎\u{202e}".into()))).is_err());
         assert!(check(icon(Icon::Color("#a1b2c3".into()))).is_ok());
         assert!(check(icon(Icon::Color("red".into()))).is_err());
+        // The cloud mark is the built-in modules' own, even on a valid icon.
+        let marked = Icon::InCloud(Box::new(Icon::Emoji("🍎".into())));
+        assert!(check(icon(marked)).is_err());
         // The whole list goes, not just the bad effect.
         let ok = Effect::CopyText("x".into());
         let bad = icon(Icon::Color("red".into()));

@@ -36,7 +36,7 @@ use tomakast_core::{
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
-use crate::names::{display_name, display_parent, display_path, item_id};
+use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
 use crate::screen::{Shown, modified_label};
 use crate::search::{Signals, search};
@@ -400,6 +400,18 @@ impl FilesModule {
         ));
     }
 
+    /// How paths read: `~`, and the iCloud roots the index holds.
+    fn places(&self) -> Places {
+        Places {
+            home: self.config.home.clone(),
+            cloud: self
+                .live
+                .as_ref()
+                .map(|live| live.read(|index| index.cloud().to_vec()))
+                .unwrap_or_default(),
+        }
+    }
+
     /// `~` is known: every folder the module uses is absolute.
     fn has_home(&self) -> bool {
         self.config.home.is_absolute()
@@ -425,14 +437,15 @@ impl FilesModule {
             return Vec::new();
         };
         self.recent.refresh();
+        let places = self.places();
         let signals = Signals {
             opened: &self.state.opened,
             recent: self.recent.paths(),
-            home: &self.config.home,
+            places: &places,
             now: (self.clock)(),
         };
         // Only the paths under the lock; the items are built after it.
-        let hits: Vec<(PathBuf, OsString, bool)> = live.read(|index| {
+        let hits: Vec<(PathBuf, OsString, bool, bool)> = live.read(|index| {
             search(index, query, ROOT_LIMIT, &signals)
                 .into_iter()
                 .map(|found| {
@@ -441,6 +454,7 @@ impl FilesModule {
                         index.path(found.id),
                         entry.name.to_os_string(),
                         entry.is_dir,
+                        entry.cloud,
                     )
                 })
                 .collect()
@@ -450,24 +464,29 @@ impl FilesModule {
         }
         self.root_query = typed.to_string();
         let mut items = vec![more_item(typed)];
-        items.extend(
-            hits.into_iter()
-                .map(|(path, name, is_dir)| self.path_item(path, &name, is_dir)),
-        );
+        items.extend(hits.into_iter().map(|(path, name, is_dir, dataless)| {
+            self.path_item(path, &name, is_dir, dataless, &places)
+        }));
         items
     }
 
-    /// The item of a file or folder; its path is remembered for its actions.
-    fn path_item(&mut self, path: PathBuf, name: &OsStr, is_dir: bool) -> Item {
-        let dataless = cloud::is_dataless_at(&path);
-        let icon = self.icon_of(&path, name, is_dir, dataless);
-        let home = &self.config.home;
+    /// The item of a file or folder, `dataless` when the index found it not downloaded; its
+    /// path is remembered for its actions.
+    fn path_item(
+        &mut self,
+        path: PathBuf,
+        name: &OsStr,
+        is_dir: bool,
+        dataless: bool,
+        places: &Places,
+    ) -> Item {
+        let icon = in_cloud(self.icon_of(&path, name, is_dir, dataless), dataless);
         let item = Item {
             id: item_id(&path),
             title: display_name(name),
-            subtitle: Some(display_parent(&path, home)),
-            // The engine matches the full path too (`proj/read`).
-            keywords: vec![display_path(&path, home)],
+            subtitle: Some(places.shown_parent(&path)),
+            // The engine matches the full path too (`proj/read`, `icloud/work`).
+            keywords: vec![slashed(&places.shown_path(&path))],
             icon: Some(icon),
             kind: if shown_as_file(&path, is_dir, dataless) {
                 ItemKind::File
@@ -558,45 +577,49 @@ impl FilesModule {
         };
         self.recent.refresh();
         let now = (self.clock)();
+        let places = self.places();
         let signals = Signals {
             opened: &self.state.opened,
             recent: self.recent.paths(),
-            home: &self.config.home,
+            places: &places,
             now,
         };
         // Only the paths under the lock; the rows are built after it.
-        let hits: Vec<(PathBuf, OsString, bool, i64)> = live.read(|index| {
+        let hits: Vec<(PathBuf, OsString, EntryInfo)> = live.read(|index| {
             search(index, query, screen::LIMIT, &signals)
                 .into_iter()
                 .map(|found| {
                     let entry = index.entry(found.id);
-                    (
-                        index.path(found.id),
-                        entry.name.to_os_string(),
-                        entry.is_dir,
-                        entry.mtime,
-                    )
+                    let info = EntryInfo {
+                        is_dir: entry.is_dir,
+                        mtime: entry.mtime,
+                        dataless: entry.cloud,
+                    };
+                    (index.path(found.id), entry.name.to_os_string(), info)
                 })
                 .collect()
         });
         let layout = self.state.layout;
         hits.into_iter()
-            .map(|(path, name, is_dir, mtime)| {
+            .map(|(path, name, info)| {
+                let EntryInfo {
+                    is_dir,
+                    mtime,
+                    dataless,
+                } = info;
                 let id = item_id(&path);
                 let thumb = (layout == Layout::Grid && !is_dir)
                     .then(|| self.thumbnail(&path, mtime))
                     .flatten();
+                let icon = match thumb {
+                    Some(thumb) => Icon::File(thumb),
+                    None => self.icon_of(&path, &name, is_dir, dataless),
+                };
                 let shown = Shown {
                     id: local_part(&id).to_string(),
                     title: display_name(&name),
-                    subtitle: display_parent(&path, &self.config.home),
-                    icon: match thumb {
-                        Some(thumb) => Icon::File(thumb),
-                        None => {
-                            let dataless = cloud::is_dataless_at(&path);
-                            self.icon_of(&path, &name, is_dir, dataless)
-                        }
-                    },
+                    subtitle: places.shown_parent(&path),
+                    icon: in_cloud(icon, dataless),
                     modified: modified_label(mtime, now, &chrono::Local),
                 };
                 self.handed.remember(id, path);
@@ -640,7 +663,7 @@ impl FilesModule {
             if let Some(live) = &self.live {
                 live.recheck(&path);
             }
-            anyhow::bail!("File not found: {}", display_path(&path, &self.config.home));
+            anyhow::bail!("File not found: {}", self.places().shown_path(&path));
         }
         match action_id {
             "open" => {
@@ -738,7 +761,7 @@ impl FilesModule {
             if let Some(live) = &self.live {
                 live.recheck(&file);
             }
-            anyhow::bail!("File not found: {}", display_path(&file, &self.config.home));
+            anyhow::bail!("File not found: {}", self.places().shown_path(&file));
         }
         self.open_with_backend.launch(&entry, &file)?;
         self.record_open(&file);
@@ -959,6 +982,23 @@ fn shown_as_file(path: &Path, is_dir: bool, dataless: bool) -> bool {
         } else {
             rules::is_package(path)
         }
+}
+
+/// What the screen's rows need of an entry, besides its path and name.
+struct EntryInfo {
+    is_dir: bool,
+    mtime: i64,
+    /// Not downloaded at the index's last look.
+    dataless: bool,
+}
+
+/// `icon` with the cloud mark when the file is `dataless` (not downloaded).
+fn in_cloud(icon: Icon, dataless: bool) -> Icon {
+    if dataless {
+        Icon::InCloud(Box::new(icon))
+    } else {
+        icon
+    }
 }
 
 /// A temporary folder at its resolved path: on macOS the rules resolve symbolic links in roots
@@ -1249,7 +1289,7 @@ mod tests {
         let rendered = |path: &Path, is_dir: bool| {
             let icons = tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"));
             icons
-                .icon(path, is_dir, cloud::is_dataless_at(path), &env.home)
+                .icon(path, is_dir, false, &env.home)
                 .and_then(|png| png.file_name().map(|n| n.to_owned()))
         };
         let Some(Icon::File(png)) = &items[0].icon else {
@@ -1420,6 +1460,30 @@ mod tests {
             };
             assert_eq!(opened, expected, "service works: {works}");
         }
+    }
+
+    /// A file in iCloud Drive reads as Finder shows it, in its subtitle, the path the engine
+    /// matches and the message when it is gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn icloud_file_reads_as_finder() {
+        let env = Env::new();
+        let report = env.touch("Library/Mobile Documents/com~apple~CloudDocs/Work/report.pdf");
+        let no_watcher = Options {
+            watch_cap: 0,
+            ..Options::default()
+        };
+        let mut module = env.start_with(&report, no_watcher);
+        let items = module.root("report");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subtitle.as_deref(), Some("iCloud Drive › Work"));
+        assert_eq!(items[0].keywords, ["iCloud Drive/Work/report.pdf"]);
+        fs::remove_file(&report).unwrap();
+        let err = module
+            .run_action(&items[0], "open")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "File not found: iCloud Drive › Work › report.pdf");
     }
 
     #[cfg(target_os = "macos")]
@@ -1933,6 +1997,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(env.wakes.load(Ordering::SeqCst), 2);
             assert_eq!(module.thumbs.as_ref().unwrap().queued(), 0);
+        }
+
+        /// A file not downloaded wears the cloud mark over its type icon, in the root list, the
+        /// screen's rows and its grid; a downloaded one does not.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn dataless_entry_has_cloud_icon() {
+            let env = Env::new();
+            let fire = env.touch("docs/fire.txt");
+            let plain = env.touch("docs/fireplace.txt");
+            let mut module = env.start(&fire);
+            wait_for("both files", || module.indexed(&plain));
+            module
+                .live
+                .as_ref()
+                .unwrap()
+                .write_index(|i| i.set_cloud(&fire));
+            #[track_caller]
+            fn marked(env: &Env, icon: &Option<Icon>) {
+                let Some(Icon::InCloud(inner)) = icon else {
+                    panic!("no cloud mark: {icon:?}");
+                };
+                assert_type_icon(env, &Some((**inner).clone()), "text-plain");
+            }
+            let items = module.root("fire");
+            let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+            marked(&env, &item(&fire).icon);
+            assert_eq!(item(&fire).kind, ItemKind::File);
+            assert_type_icon(&env, &item(&plain).icon, "text-plain");
+
+            module.push_screen();
+            let icon_of = |view: &ListView, path: &Path| {
+                let row = view.rows.iter().find(|r| r.id == local(path)).unwrap();
+                row.icon.clone()
+            };
+            let listed = module.type_in(1, "fire");
+            marked(&env, &icon_of(&listed, &fire));
+            assert_type_icon(&env, &icon_of(&listed, &plain), "text-plain");
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            let grid = list(&effects[0]);
+            assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
+            marked(&env, &icon_of(grid, &fire));
+            assert_type_icon(&env, &icon_of(grid, &plain), "text-plain");
         }
 
         #[test]

@@ -3,10 +3,12 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
 use tomakast_core::{ItemId, is_hidden_char};
+
+use crate::icloud::CloudRoot;
 
 /// The provider id of the module.
 pub const PROVIDER: &str = "files";
@@ -61,6 +63,61 @@ pub fn display_path(path: &Path, home: &Path) -> String {
         Ok(rest) => format!("~/{}", display_name(rest.as_os_str())),
         Err(_) => display_name(path.as_os_str()),
     }
+}
+
+/// What a shown iCloud path puts between its folders, as Finder does.
+const SEP: &str = " › ";
+
+/// What paths are shown from: `~`, and the iCloud folders as Finder names them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    pub home: PathBuf,
+    pub cloud: Vec<CloudRoot>,
+}
+
+impl Places {
+    /// The folder a path lies in, as text: `iCloud Drive › Work` in iCloud (see
+    /// [`shown_path`](Self::shown_path)), else as [`display_parent`]. An app's iCloud folder
+    /// lies in iCloud Drive; iCloud Drive itself in the folder it really is in.
+    pub fn shown_parent(&self, path: &Path) -> String {
+        if let Some(root) = self.cloud.iter().find(|r| r.path == path)
+            && let Some((up, _)) = root.shown.rsplit_once(SEP)
+        {
+            return up.to_string();
+        }
+        match path.parent() {
+            Some(parent) if self.cloud_root(parent).is_some() => self.shown_path(parent),
+            _ => display_parent(path, &self.home),
+        }
+    }
+
+    /// A full path as text: under an iCloud root (the innermost one), its shown name and the
+    /// names below it, `iCloud Drive › Obsidian › Notes`; elsewhere as [`display_path`].
+    pub fn shown_path(&self, path: &Path) -> String {
+        let Some(root) = self.cloud_root(path) else {
+            return display_path(path, &self.home);
+        };
+        let rest = path.strip_prefix(&root.path).unwrap_or(Path::new(""));
+        let mut shown = root.shown.clone();
+        for name in rest.iter() {
+            shown.push_str(SEP);
+            shown.push_str(&display_name(name));
+        }
+        shown
+    }
+
+    /// The innermost iCloud root `path` lies in (or is).
+    fn cloud_root(&self, path: &Path) -> Option<&CloudRoot> {
+        self.cloud
+            .iter()
+            .filter(|r| path.starts_with(&r.path))
+            .max_by_key(|r| r.path.components().count())
+    }
+}
+
+/// A shown path as a `/` query is matched against: `iCloud Drive/Obsidian/Notes`.
+pub fn slashed(shown: &str) -> String {
+    shown.replace(SEP, "/")
 }
 
 /// `file://` and the path escaped like glib's `g_filename_to_uri` (the form the thumbnail
@@ -166,6 +223,98 @@ mod tests {
             display_path(Path::new("/home/u/a\nb"), home),
             "~/a\u{fffd}b"
         );
+    }
+
+    const DRIVE: &str = "/U/Library/Mobile Documents/com~apple~CloudDocs";
+    const OBSIDIAN: &str = "/U/Library/Mobile Documents/iCloud~md~obsidian/Documents";
+
+    fn places() -> Places {
+        Places {
+            home: PathBuf::from("/U"),
+            cloud: vec![
+                CloudRoot {
+                    path: PathBuf::from(DRIVE),
+                    shown: "iCloud Drive".into(),
+                },
+                CloudRoot {
+                    path: PathBuf::from(OBSIDIAN),
+                    shown: "iCloud Drive › Obsidian".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn cloud_drive_path_reads_as_finder() {
+        let p = places();
+        let pdf = Path::new(DRIVE).join("Work/a.pdf");
+        assert_eq!(p.shown_parent(&pdf), "iCloud Drive › Work");
+        assert_eq!(p.shown_path(&pdf), "iCloud Drive › Work › a.pdf");
+        let top = Path::new(DRIVE).join("b.txt");
+        assert_eq!(p.shown_parent(&top), "iCloud Drive");
+        // The root itself reads as its shown name; it lies in the folder it really is in.
+        assert_eq!(p.shown_path(Path::new(DRIVE)), "iCloud Drive");
+        assert_eq!(
+            p.shown_parent(Path::new(DRIVE)),
+            "~/Library/Mobile Documents"
+        );
+        // Names are made printable, as everywhere.
+        let nasty = Path::new(DRIVE).join("a\nb/c.txt");
+        assert_eq!(p.shown_parent(&nasty), "iCloud Drive › a\u{fffd}b");
+    }
+
+    #[test]
+    fn container_path_reads_with_app_name() {
+        let p = places();
+        let md = Path::new(OBSIDIAN).join("Notes/x.md");
+        assert_eq!(p.shown_parent(&md), "iCloud Drive › Obsidian › Notes");
+        assert_eq!(p.shown_path(&md), "iCloud Drive › Obsidian › Notes › x.md");
+        assert_eq!(p.shown_path(Path::new(OBSIDIAN)), "iCloud Drive › Obsidian");
+        // A container's folder lies in iCloud Drive, as Finder shows it.
+        assert_eq!(p.shown_parent(Path::new(OBSIDIAN)), "iCloud Drive");
+    }
+
+    #[test]
+    fn longest_cloud_root_wins() {
+        let mut p = places();
+        p.cloud.push(CloudRoot {
+            path: Path::new(DRIVE).join("Work"),
+            shown: "iCloud Drive › Work Folder".into(),
+        });
+        let pdf = Path::new(DRIVE).join("Work/a.pdf");
+        assert_eq!(p.shown_parent(&pdf), "iCloud Drive › Work Folder");
+    }
+
+    #[test]
+    fn home_paths_unchanged() {
+        let p = places();
+        for path in [
+            "/U/docs/fire.txt",
+            "/U/fire.txt",
+            "/U/Library/Mobile Documents/iCloud~other/Documents/c",
+            "/data/z/f.txt",
+            "/U",
+        ] {
+            let path = Path::new(path);
+            assert_eq!(
+                p.shown_parent(path),
+                display_parent(path, &p.home),
+                "{path:?}"
+            );
+            assert_eq!(p.shown_path(path), display_path(path, &p.home), "{path:?}");
+        }
+        // A sibling whose name only starts like a root's is not under it.
+        let sibling = Path::new("/U/Library/Mobile Documents/com~apple~CloudDocsX/a.txt");
+        assert_eq!(p.shown_parent(sibling), display_parent(sibling, &p.home));
+    }
+
+    #[test]
+    fn slashed_reads_separators_as_slashes() {
+        assert_eq!(
+            slashed("iCloud Drive › Obsidian › Notes"),
+            "iCloud Drive/Obsidian/Notes"
+        );
+        assert_eq!(slashed("~/docs"), "~/docs");
     }
 
     #[test]

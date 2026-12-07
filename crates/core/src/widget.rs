@@ -892,6 +892,7 @@ fn icon_bytes(icon: &Icon) -> usize {
     match icon {
         Icon::Named(s) | Icon::Emoji(s) | Icon::Color(s) => s.len(),
         Icon::File(p) | Icon::PluginFile(p) => p.as_os_str().len(),
+        Icon::InCloud(inner) => icon_bytes(inner),
     }
 }
 

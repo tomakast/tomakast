@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use nucleo_matcher::chars::{graphemes, normalize, to_lower_case};
@@ -22,7 +22,7 @@ use tomakast_core::{
 };
 
 use crate::index::{Entry, EntryId, FileIndex};
-use crate::names::{display_name, display_parent};
+use crate::names::{Places, display_name, slashed};
 
 /// What lifts a result besides its match.
 pub struct Signals<'a> {
@@ -30,8 +30,9 @@ pub struct Signals<'a> {
     pub opened: &'a HashMap<PathBuf, Opened>,
     /// Paths in KDE's recently-used.xbel (Linux), else empty.
     pub recent: &'a HashSet<PathBuf>,
-    /// `~` of the parent part of a query (`proj/read`), as in subtitles.
-    pub home: &'a Path,
+    /// What the parent part of a query (`proj/read`) is matched against: the folder as
+    /// subtitles show it (`~/x`, `iCloud Drive › Work`).
+    pub places: &'a Places,
     /// Seconds since the Unix epoch.
     pub now: i64,
 }
@@ -283,7 +284,7 @@ pub fn search(index: &FileIndex, query: &str, limit: usize, signals: &Signals) -
                     };
                     if let Some(pq) = &parent_q {
                         let parent_score =
-                            |m: &mut Matcher| parent_score(m, pq, index, id, signals.home);
+                            |m: &mut Matcher| parent_score(m, pq, index, id, signals.places);
                         let s = match e.parent() {
                             Some(p) => *parents.entry(p).or_insert_with(|| parent_score(m)),
                             None => parent_score(m),
@@ -303,15 +304,16 @@ pub fn search(index: &FileIndex, query: &str, limit: usize, signals: &Signals) -
         .collect()
 }
 
-/// The score of the folder an entry lies in, shown as in subtitles (`~/x/y`).
+/// The score of the folder an entry lies in, shown as in subtitles (`~/x/y`, `iCloud Drive ›
+/// Work` read as `iCloud Drive/Work`).
 fn parent_score(
     m: &mut Matcher,
     pattern: &Pattern,
     index: &FileIndex,
     id: EntryId,
-    home: &Path,
+    places: &Places,
 ) -> Option<u32> {
-    let text = display_parent(&index.path(id), home);
+    let text = slashed(&places.shown_parent(&index.path(id)));
     m.score_text(pattern, &text, &TextKeys::new(&text))
 }
 
@@ -432,9 +434,11 @@ pub fn recent(index: &FileIndex, limit: usize, signals: &Signals) -> Vec<Found> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icloud::CloudRoot;
     use crate::names::display_name;
     use crate::rules::{Coverage, Rules};
     use std::fs;
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
     use tomakast_core::{Matcher, Pattern, Scripts, TextKeys};
 
@@ -472,7 +476,7 @@ mod tests {
     struct Sig {
         opened: HashMap<PathBuf, Opened>,
         recent: HashSet<PathBuf>,
-        home: PathBuf,
+        places: Places,
     }
 
     impl Sig {
@@ -480,7 +484,10 @@ mod tests {
             Sig {
                 opened: HashMap::new(),
                 recent: HashSet::new(),
-                home: home.to_path_buf(),
+                places: Places {
+                    home: home.to_path_buf(),
+                    cloud: Vec::new(),
+                },
             }
         }
 
@@ -488,7 +495,7 @@ mod tests {
             Signals {
                 opened: &self.opened,
                 recent: &self.recent,
-                home: &self.home,
+                places: &self.places,
                 now: NOW,
             }
         }
@@ -543,6 +550,74 @@ mod tests {
         let under = paths(&idx, &search(&idx, "proj/", 10, &sig.get()));
         assert!(under.contains(&tmp.path().join("proj/x")), "{under:?}");
         assert!(!under.contains(&tmp.path().join("other/README.md")));
+    }
+
+    /// A home with iCloud Drive and Obsidian's iCloud folder in its Library, indexed as the
+    /// module indexes them, and the signals that show their paths as Finder does.
+    fn icloud_home(home: &Path) -> (FileIndex, Sig) {
+        let mobile = home.join("Library/Mobile Documents");
+        let cloud = vec![
+            CloudRoot {
+                path: mobile.join("com~apple~CloudDocs"),
+                shown: "iCloud Drive".into(),
+            },
+            CloudRoot {
+                path: mobile.join("iCloud~md~obsidian/Documents"),
+                shown: "iCloud Drive › Obsidian".into(),
+            },
+        ];
+        touch(&cloud[0].path.join("Work/a.pdf"));
+        touch(&cloud[0].path.join("Other/a.pdf"));
+        touch(&cloud[1].path.join("Notes/x.md"));
+        touch(&cloud[1].path.join("Daily/x.md"));
+        let c = Coverage {
+            roots: Vec::new(),
+            exclude: vec![],
+            hidden: false,
+            gitignore: true,
+            global_ignore: false,
+            cloud: cloud.clone(),
+        };
+        let idx = FileIndex::walk(&Rules::new(&c, home));
+        let mut sig = Sig::new(home);
+        sig.places.cloud = cloud;
+        (idx, sig)
+    }
+
+    #[test]
+    fn slash_query_matches_shown_icloud_path() {
+        let tmp = crate::tempdir();
+        let (idx, sig) = icloud_home(tmp.path());
+        let drive = tmp
+            .path()
+            .join("Library/Mobile Documents/com~apple~CloudDocs");
+        // The parent part reads the shown path, its ` › ` as `/`: `icloud/work` is the
+        // folder Work in iCloud Drive, `icloud/work/a` the file in it.
+        assert_eq!(top(&idx, "icloud/work", &sig), drive.join("Work"));
+        let found = paths(&idx, &search(&idx, "icloud/work/a", 10, &sig.get()));
+        assert_eq!(found, vec![drive.join("Work/a.pdf")]);
+        let under = paths(&idx, &search(&idx, "icloud drive/work/", 10, &sig.get()));
+        assert_eq!(under, vec![drive.join("Work/a.pdf")]);
+        // The container path the file really lies under is not what is matched.
+        assert!(search(&idx, "clouddocs/work/a", 10, &sig.get()).is_empty());
+    }
+
+    #[test]
+    fn obsidian_slash_notes_finds_container_file() {
+        let tmp = crate::tempdir();
+        let (idx, sig) = icloud_home(tmp.path());
+        let obsidian = tmp
+            .path()
+            .join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
+        assert_eq!(top(&idx, "obsidian/notes", &sig), obsidian.join("Notes"));
+        let found = paths(&idx, &search(&idx, "obsidian/notes/x", 10, &sig.get()));
+        assert_eq!(found, vec![obsidian.join("Notes/x.md")]);
+        let found = paths(
+            &idx,
+            &search(&idx, "icloud/obsidian/notes/x", 10, &sig.get()),
+        );
+        assert_eq!(found, vec![obsidian.join("Notes/x.md")]);
+        assert!(search(&idx, "md~obsidian/notes/x", 10, &sig.get()).is_empty());
     }
 
     #[cfg(unix)]

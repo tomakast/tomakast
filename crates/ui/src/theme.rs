@@ -54,6 +54,8 @@ pub(crate) const SWATCH_RADIUS_FRACTION: f32 = 0.2;
 pub(crate) const EMOJI_GLYPH_FRACTION: f32 = 0.8;
 /// Size of a bundled (Lucide) glyph, as a fraction of its icon square.
 pub(crate) const GLYPH_FRACTION: f32 = 0.8;
+/// Size of the cloud mark of a file not downloaded, as a fraction of its icon square.
+pub(crate) const CLOUD_MARK_FRACTION: f32 = 0.4;
 /// Font size of a monogram's letter, as a fraction of its square.
 pub(crate) const MONOGRAM_LETTER_FRACTION: f32 = 0.55;
 /// Height of a section label.
