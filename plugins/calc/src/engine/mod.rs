@@ -2141,6 +2141,31 @@ mod tests {
             run("lighten = 2\nlighten * 2\ncontrast = 3\ncontrast + 1\nhue = 4\nhue"),
             ["lighten = 2", "4", "contrast = 3", "4", "hue = 4", "4"]
         );
+        // A verb word before a phrase word is the variable that starts the phrase.
+        assert_eq!(
+            run("invert = 20%\ninvert off 80\ncomplementary = 10%\ncomplementary on 200"),
+            ["invert = 0.2", "64", "complementary = 0.1", "220"]
+        );
+        assert_eq!(
+            run("contrast = 10%\ncontrast on 200\nmix = 100\nmix split 4"),
+            ["contrast = 0.1", "220", "mix = 100", "25"]
+        );
+        assert_eq!(
+            run(
+                "lighten = 1000\nlighten at 5% for 10 years compounded annually\nhue = 2\nhue of 5"
+            ),
+            [
+                "lighten = 1000",
+                "1628.894627",
+                "hue = 2",
+                "error: 'of' needs a percentage on its left"
+            ]
+        );
+        // `hue of … + 180` with a plain number: an angle and a number do not add.
+        assert_eq!(
+            one("hue of #12F999 + 180"),
+            "error: cannot add deg and a number"
+        );
         // A colour kept in a variable keeps its own form; a hex literal shows hex.
         assert_eq!(
             run("c = #12F999\nlighten c by 10%\ninvert c in hex"),

@@ -1192,16 +1192,20 @@ impl Parser<'_> {
             "alpha" => ColorOp::Alpha,
             _ => return Ok(None),
         };
+        // A word an operator follows (`invert off 80`, `contrast on 200`) is the variable
+        // that starts it. A component's `of` is that operator too: the evaluator reads the
+        // variable when there is one.
+        let value_follows = self.value_at(0) && self.infix(&Expr::Name(name.to_string())).is_none();
         let applies = match op {
             ColorOp::Lighten | ColorOp::Darken | ColorOp::Saturate | ColorOp::Desaturate => {
-                self.value_at(0) && self.word_later("by", "")
+                value_follows && self.word_later("by", "")
             }
-            ColorOp::Mix => self.value_at(0) && self.word_later("and", ""),
-            ColorOp::Contrast => self.value_at(0) && self.word_later("on", ""),
+            ColorOp::Mix => value_follows && self.word_later("and", ""),
+            ColorOp::Contrast => value_follows && self.word_later("on", ""),
             ColorOp::Hue | ColorOp::Saturation | ColorOp::Lightness | ColorOp::Alpha => {
                 self.words_at(0, &["of"]) && self.value_at(1)
             }
-            _ => self.value_at(0),
+            _ => value_follows,
         };
         if !applies {
             return Ok(None);
