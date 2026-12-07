@@ -509,6 +509,10 @@ fn apply_effects(
             .and_then(|(i, w)| update_window(w, cx, |host, _, _| host.has_view(i)));
         if on_stack != Some(true) {
             tracing::debug!("reply for a popped view ignored");
+            // Its request is answered all the same: a preview may wait for it.
+            on(current(launcher, number), cx, |host, _, cx| {
+                host.preview_answered(request, None, cx)
+            });
             return;
         }
     }

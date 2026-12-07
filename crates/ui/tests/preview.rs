@@ -183,20 +183,25 @@ fn new_core(store: Store) -> Core {
     Core::new(store, RankWeights::default(), LocalNow::now()).unwrap()
 }
 
-/// Initializes the UI over a core with `module` once it has published its items, with a
-/// recording presenter, and shows the launcher. `before_init` binds keys before the
+/// Initializes the UI over a core with `modules` once they have published their items,
+/// with a recording presenter, and shows the launcher. `before_init` binds keys before the
 /// launcher's, as the kit's own are.
 fn setup_with(
     cx: &mut TestAppContext,
-    module: FakeModule,
+    modules: Vec<FakeModule>,
     store: Store,
     before_init: impl FnOnce(&mut gpui_kit::App),
 ) -> (Rc<RefCell<Core>>, Log) {
     let mut core = new_core(store);
-    core.register(Box::new(module));
+    let count = modules.len();
+    for module in modules {
+        core.register(Box::new(module));
+    }
     core.start_modules();
-    let ev = wait_event(&core.events());
-    core.apply(ev, LocalNow::now());
+    for _ in 0..count {
+        let ev = wait_event(&core.events());
+        core.apply(ev, LocalNow::now());
+    }
     let core = Rc::new(RefCell::new(core));
     let log = Log::default();
     let presenter = Box::new(Recorder(log.clone()));
@@ -215,23 +220,28 @@ fn setup_with(
 fn root(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Calls) {
     let module = FakeModule::new(files(), root_preview);
     let calls = module.calls.clone();
-    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), |_| {});
+    let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
     (core, log, calls)
 }
 
 type Calls = Arc<Mutex<Vec<(ItemId, String)>>>;
 type Events = Arc<Mutex<Vec<(ViewId, ViewEvent)>>>;
 
-/// The launcher on the pushed file list, its first row selected.
-fn list(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Events) {
+/// The module whose one root item, Search Files, pushes the file list.
+fn list_module() -> FakeModule {
     let search = Item {
         kind: ItemKind::Command,
         actions: vec![action("run", "Run")],
         ..file("Search Files")
     };
-    let module = FakeModule::new(vec![search], push_files).with_view_events(answer_rows);
+    FakeModule::new(vec![search], push_files).with_view_events(answer_rows)
+}
+
+/// The launcher on the pushed file list, its first row selected.
+fn list(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Events) {
+    let module = list_module();
     let events = module.view_events.clone();
-    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), |_| {});
+    let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
     press(cx, "enter");
     deliver(cx, &core);
     assert_eq!(header(cx).as_deref(), Some("Files"));
@@ -429,7 +439,12 @@ fn preview_key_does_not_redo(
 ) {
     let module = FakeModule::new(files(), root_preview);
     let calls = module.calls.clone();
-    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), before_init);
+    let (core, log) = setup_with(
+        cx,
+        vec![module],
+        Store::open_in_memory().unwrap(),
+        before_init,
+    );
     type_text(cx, "a");
     press(cx, "end");
     type_text(cx, "b");
@@ -494,7 +509,7 @@ fn push_form() -> anyhow::Result<Vec<Effect>> {
 fn the_preview_key_redoes_in_a_form_field(cx: &mut TestAppContext) {
     let module = FakeModule::new(files(), push_form);
     let store = Store::open_in_memory().unwrap();
-    let (core, log) = setup_with(cx, module, store, kit_redo_on_the_preview_key);
+    let (core, log) = setup_with(cx, vec![module], store, kit_redo_on_the_preview_key);
     press(cx, "enter");
     deliver(cx, &core);
     assert_eq!(header(cx).as_deref(), Some("Form"));
@@ -555,6 +570,91 @@ fn a_reopen_waits_for_the_request_on_its_way(cx: &mut TestAppContext) {
     deliver(cx, &core);
     assert_eq!(asked(&events), ["a", "a"]);
     assert_eq!(*log.borrow(), [show("a")]);
+}
+
+/// The answer to a follow comes after its view was popped: it is dropped, and the next
+/// preview is asked for all the same.
+#[gpui_kit::test]
+fn a_pop_while_asking_does_not_block_the_next_preview(cx: &mut TestAppContext) {
+    let own = |item: Item| Item {
+        id: ItemId::new("files", &item.title),
+        ..item
+    };
+    let files =
+        FakeModule::new(files().into_iter().map(own).collect(), root_preview).with_id("files");
+    let calls = files.calls.clone();
+    let store = Store::open_in_memory().unwrap();
+    let (core, log) = setup_with(cx, vec![list_module(), files], store, |_| {});
+    type_text(cx, "Search");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    open(cx, &core);
+    press(cx, "down");
+    press(cx, "escape");
+    press(cx, "escape");
+    assert_eq!(header(cx), None);
+    // The answer for b, then the module's answer to the view's Closed.
+    deliver(cx, &core);
+    deliver(cx, &core);
+    for _ in "Search".chars() {
+        press(cx, "backspace");
+    }
+    type_text(cx, "alpha");
+    open(cx, &core);
+    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
+    assert_eq!(
+        *log.borrow(),
+        [show("a"), Drawn::Hide, show("root preview")]
+    );
+}
+
+/// Holding the preview key opens the preview once: its repeats do nothing.
+#[gpui_kit::test]
+fn a_held_preview_key_does_not_toggle(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    let w = window(cx);
+    let key = gpui_kit::Keystroke::parse(PREVIEW_KEY).unwrap();
+    for is_held in [false, true, true] {
+        let down = gpui_kit::KeyDownEvent {
+            keystroke: key.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        cx.update_window(w, |_, window, cx| {
+            window.dispatch_event(gpui_kit::PlatformInput::KeyDown(down), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    deliver(cx, &core);
+    let up = gpui_kit::KeyUpEvent { keystroke: key };
+    cx.update_window(w, |_, window, cx| {
+        window.dispatch_event(gpui_kit::PlatformInput::KeyUp(up), cx)
+    })
+    .unwrap();
+    assert_eq!(asked(&events), ["a"]);
+    assert_eq!(*log.borrow(), [show("a")]);
+    // Released, the key closes it again.
+    press(cx, PREVIEW_KEY);
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+}
+
+#[gpui_kit::test]
+fn opening_the_action_panel_closes_the_preview(cx: &mut TestAppContext) {
+    let (core, log, _) = list(cx);
+    open(cx, &core);
+    let panel = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    press(cx, panel);
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+    assert!(
+        label_of(cx, ("action-keys", 1usize)).is_some(),
+        "the panel is open"
+    );
 }
 
 #[gpui_kit::test]
@@ -752,7 +852,7 @@ fn preview_runs_record_no_usage(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("usage.db");
     let module = FakeModule::new(files(), root_preview);
-    let (core, log) = setup_with(cx, module, Store::open(&path).unwrap(), |_| {});
+    let (core, log) = setup_with(cx, vec![module], Store::open(&path).unwrap(), |_| {});
     type_text(cx, "beta");
     open(cx, &core);
     assert_eq!(*log.borrow(), [show("root preview")]);

@@ -136,6 +136,8 @@ pub struct LauncherView {
     /// The request of a preview closed before it was answered: the next preview waits for
     /// its answer, so the module's worker has one preview to make at most.
     preview_orphan: Option<RequestId>,
+    /// The preview key is down: pressed, and not released since.
+    preview_key_down: bool,
     /// Since when the view on top has been busy, for the moving line under the header.
     busy_since: std::cell::Cell<Option<std::time::Instant>>,
     /// When the pad on top stopped being busy, and where the busy line's glow was then.
@@ -226,6 +228,7 @@ impl LauncherView {
             panel: None,
             preview: None,
             preview_orphan: None,
+            preview_key_down: false,
             menu_closed_by: None,
             busy_since: Default::default(),
             busy_end: Default::default(),
@@ -1574,12 +1577,14 @@ impl LauncherView {
     }
 
     /// Ctrl+K: opens the panel over the selection, or closes it. Nothing to
-    /// open without a selection or without actions.
+    /// open without a selection or without actions. It closes the preview either way.
     fn toggle_actions(&mut self, _: &ToggleActions, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.close_panel(window, cx);
             return;
         }
+        // The panel goes over the results: the preview closes.
+        self.close_preview(cx);
         match self.stack.top() {
             None => self.root_press(Key::Actions, window, cx),
             Some(_) => self.open_panel(window, cx),
@@ -2265,6 +2270,7 @@ impl Render for LauncherView {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::submit_top_form))
             .on_key_down(cx.listener(Self::shortcut_key))
+            .on_key_up(cx.listener(Self::preview_key_up))
             // In the Home edit mode, a mouse down outside the tiles leaves it.
             .capture_any_mouse_down(cx.listener(Self::home_edit_outside_down))
             // The window has no kit Root to name the theme's font: every
