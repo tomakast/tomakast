@@ -164,6 +164,65 @@ fn two_endless_series_both_expand() {
 }
 
 #[test]
+fn rdate_instances_honour_exdate_and_overrides() {
+    let feed = parse("rdate.ics");
+    let starts: Vec<_> = feed
+        .occurrences
+        .iter()
+        .map(|o| (o.start, o.title.as_str()))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (utc(2026, 12, 8, 9, 0), "Workshop"),
+            (utc(2026, 12, 10, 15, 0), "Workshop (afternoon)"),
+            (utc(2026, 12, 11, 9, 0), "Workshop"),
+        ]
+    );
+}
+
+#[test]
+fn count_and_utc_until_end_the_series() {
+    let feed = parse("count.ics");
+    let mondays: Vec<_> = titled(&feed, "Five Mondays")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(mondays, [utc(2026, 12, 7, 9, 0)]);
+    // UNTIL=20261209T070000Z is exactly the 08:00 Berlin instance on Wednesday.
+    let daily: Vec<_> = titled(&feed, "Until Wednesday")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(
+        daily,
+        [
+            utc(2026, 12, 7, 7, 0),
+            utc(2026, 12, 8, 7, 0),
+            utc(2026, 12, 9, 7, 0)
+        ]
+    );
+}
+
+#[test]
+fn wall_time_in_a_dst_gap_moves_forward() {
+    // 02:30 does not exist in Berlin on 2026-03-29; that instance runs at 03:30 CEST.
+    let feed = parse_in(
+        "dst_gap.ics",
+        utc(2026, 3, 28, 0, 0)..utc(2026, 3, 31, 0, 0),
+    );
+    let starts: Vec<_> = feed.occurrences.iter().map(|o| o.start).collect();
+    assert_eq!(
+        starts,
+        [
+            utc(2026, 3, 28, 1, 30),
+            utc(2026, 3, 29, 1, 30),
+            utc(2026, 3, 30, 0, 30)
+        ]
+    );
+}
+
+#[test]
 fn floating_time_is_local() {
     let feed = parse("floating.ics");
     assert_eq!(feed.occurrences.len(), 1);

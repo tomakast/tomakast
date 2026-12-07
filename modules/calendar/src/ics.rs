@@ -7,7 +7,9 @@
 //! - Each `UID` is expanded on its own. calcard matches an override to its instance by
 //!   `(SEQUENCE, RECURRENCE-ID)` across the whole calendar, as a CalDAV resource holds one
 //!   `UID`; a feed holds thousands, and Google bumps `SEQUENCE` on overrides.
-//! - Rules are cut a little after the window, so an endless rule stops there.
+//! - Rules are cut a little after the window, so an endless rule stops there, and `UNTIL`
+//!   is given in the wall time calcard compares it with.
+//! - `EXDATE` and overrides are applied to `RDATE` instances too.
 //! - The window, all-day dates as local midnights, the occurrence fields.
 
 use crate::meeting::find_meeting;
@@ -22,7 +24,7 @@ use calcard::icalendar::{
     ICalendarProperty, ICalendarStatus, ICalendarValue,
 };
 use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::str::FromStr;
 
@@ -42,7 +44,7 @@ pub struct Feed {
 }
 
 /// Parses an ICS body into the occurrences overlapping `window`. Floating and all-day times
-/// are read in `local`, and so is a `TZID` nobody knows (with a warning naming `calendar_key`).
+/// are read in `local`, and so is a `TZID` nobody knows (with a warning).
 pub fn parse_feed(
     body: &str,
     calendar_key: &str,
@@ -64,8 +66,12 @@ pub fn parse_feed(
         name: name.clone().unwrap_or_default(),
         color: other_text(root, "X-APPLE-CALENDAR-COLOR").and_then(|c| normalize_color(&c)),
     };
+    // Logs name a calendar by its name, else by the first 8 digits of its key.
+    let log_name = name
+        .as_deref()
+        .unwrap_or_else(|| calendar_key.get(..8).unwrap_or(calendar_key));
     let resolver = ical.build_owned_tz_resolver().with_default(local);
-    warn_unknown_zones(&ical, &resolver, calendar_key);
+    warn_unknown_zones(&ical, &resolver, log_name);
 
     // A VTIMEZONE whose TZID is not a zone name itself (an alias through X-LIC-LOCATION or
     // X-MICROSOFT-CDO-TZID) goes along with every event, so calcard resolves it there too.
@@ -101,7 +107,7 @@ pub fn parse_feed(
         }
     }
 
-    let cut = PartialDateTime::from_utc_timestamp((window.end + Days::new(2)).timestamp());
+    let cut = window.end + Days::new(2);
     let ctx = Context {
         calendar: &calendar,
         owner: owner.as_deref(),
@@ -114,20 +120,28 @@ pub fn parse_feed(
         let mut components = aliases.clone();
         for index in indices {
             let mut comp = std::mem::take(&mut ical.components[index]);
-            prepare(&mut comp, &cut);
+            ctx.prepare(&mut comp, cut);
             components.push(comp);
         }
         let single = ICalendar { components };
         let expanded = single.expand_dates(local, EXPANSION_LIMIT);
         if !expanded.errors.is_empty() {
             tracing::debug!(
-                calendar = calendar_key,
+                calendar = log_name,
                 errors = expanded.errors.len(),
                 "events skipped"
             );
         }
+        let removed = ctx.removed_instances(&single.components);
         for event in expanded.events {
             let comp = &single.components[event.comp_id as usize];
+            // calcard applies EXDATE and overrides to RRULE instances only, not to RDATEs.
+            if !removed.is_empty()
+                && !comp.is_recurrence_override()
+                && removed.contains(&to_utc(event.start, ctx.start_zone(comp)))
+            {
+                continue;
+            }
             if let Some(occurrence) = ctx.occurrence(&uid, comp, event.start, event.end) {
                 occurrences.push(occurrence);
             }
@@ -142,31 +156,6 @@ pub fn parse_feed(
     })
 }
 
-/// Drops `SEQUENCE`, so calcard matches overrides to instances by `RECURRENCE-ID` alone, and
-/// ends every rule at `cut`.
-fn prepare(comp: &mut ICalendarComponent, cut: &PartialDateTime) {
-    comp.entries
-        .retain(|entry| entry.name != ICalendarProperty::Sequence);
-    let cut_at = cut.to_date_time().map(|dt| dt.date_time);
-    for entry in &mut comp.entries {
-        if entry.name != ICalendarProperty::Rrule {
-            continue;
-        }
-        for value in &mut entry.values {
-            if let ICalendarValue::RecurrenceRule(rule) = value {
-                let until = rule
-                    .until
-                    .as_ref()
-                    .and_then(|until| until.to_date_time())
-                    .map(|dt| dt.date_time);
-                if until.is_none() || until > cut_at {
-                    rule.until = Some(cut.clone());
-                }
-            }
-        }
-    }
-}
-
 struct Context<'a> {
     calendar: &'a CalendarRef,
     owner: Option<&'a str>,
@@ -176,6 +165,36 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Drops `SEQUENCE`, so calcard matches overrides to instances by `RECURRENCE-ID` alone.
+    /// Ends every rule at `cut` at the latest, and writes `UNTIL` as a wall time in the zone
+    /// of `DTSTART`: calcard compares it with the instances' wall times as they are, so a UTC
+    /// `UNTIL` would be off by the zone's offset.
+    fn prepare(&self, comp: &mut ICalendarComponent, cut: DateTime<Utc>) {
+        comp.entries
+            .retain(|entry| entry.name != ICalendarProperty::Sequence);
+        let zone = self.start_zone(comp);
+        let cut = cut.with_timezone(&zone).naive_local();
+        for entry in &mut comp.entries {
+            if entry.name != ICalendarProperty::Rrule {
+                continue;
+            }
+            for value in &mut entry.values {
+                if let ICalendarValue::RecurrenceRule(rule) = value {
+                    let until = rule
+                        .until
+                        .as_ref()
+                        .and_then(|until| until.to_date_time()?.to_date_time_with_tz(zone))
+                        .map_or(cut, |until| {
+                            until.with_timezone(&zone).naive_local().min(cut)
+                        });
+                    rule.until = Some(PartialDateTime::from_naive_timestamp(
+                        until.and_utc().timestamp(),
+                    ));
+                }
+            }
+        }
+    }
+
     fn occurrence(
         &self,
         uid: &str,
@@ -188,10 +207,7 @@ impl Context<'_> {
             .and_then(|entry| entry.values.first())
             .and_then(|value| value.as_partial_date_time())
             .is_some_and(|dt| !dt.has_time());
-        let start_tz = self.resolver.resolve_or_default(
-            comp.property(&ICalendarProperty::Dtstart)
-                .and_then(|entry| entry.tz_id()),
-        );
+        let start_tz = self.start_zone(comp);
         let (start_utc, end_utc) = if all_day {
             let first = start.naive_local().date();
             let last = match end {
@@ -253,14 +269,51 @@ impl Context<'_> {
             return None;
         }
         let rid = entry.values.first()?.as_partial_date_time()?;
-        let tz = self.resolver.resolve_or_default(entry.tz_id().or_else(|| {
+        self.instant(rid, self.entry_zone(comp, entry.tz_id()))
+    }
+
+    /// The instants one UID's `EXDATE`s and overrides take out of its instances.
+    fn removed_instances(&self, components: &[ICalendarComponent]) -> HashSet<DateTime<Utc>> {
+        let mut removed = HashSet::new();
+        for comp in components {
+            if comp.component_type != ICalendarComponentType::VEvent {
+                continue;
+            }
+            if comp.is_recurrence_override() {
+                removed.extend(self.original_start(comp));
+                continue;
+            }
+            for entry in comp.properties(&ICalendarProperty::Exdate) {
+                let tz = self.entry_zone(comp, entry.tz_id());
+                removed.extend(
+                    entry
+                        .values
+                        .iter()
+                        .filter_map(|value| value.as_partial_date_time())
+                        .filter_map(|dt| self.instant(dt, tz)),
+                );
+            }
+        }
+        removed
+    }
+
+    /// The zone of `DTSTART`, `local` when it has none or an unknown one.
+    fn start_zone(&self, comp: &ICalendarComponent) -> Tz {
+        self.entry_zone(comp, None)
+    }
+
+    /// The zone of a property with `tzid`, else of the component's `DTSTART`.
+    fn entry_zone(&self, comp: &ICalendarComponent, tzid: Option<&str>) -> Tz {
+        self.resolver.resolve_or_default(tzid.or_else(|| {
             comp.property(&ICalendarProperty::Dtstart)
                 .and_then(|entry| entry.tz_id())
-        }));
-        if !rid.has_time() {
-            return Some(self.midnight(rid.to_date_time()?.date_time.date()));
-        }
-        Some(to_utc(rid.to_date_time()?.to_date_time_with_tz(tz)?, tz))
+        }))
+    }
+
+    /// A date or date-time value in `tz` (a date is its midnight), as calcard reads instances.
+    fn instant(&self, value: &PartialDateTime, tz: Tz) -> Option<DateTime<Utc>> {
+        let dt = value.to_date_time()?.to_date_time_with_tz(tz)?;
+        Some(to_utc(dt, tz))
     }
 
     fn midnight(&self, date: NaiveDate) -> DateTime<Utc> {
@@ -335,7 +388,7 @@ fn normalize_color(value: &str) -> Option<String> {
 
 /// Warns once per `TZID` that no zone name or `VTIMEZONE` alias resolves; such times are
 /// read as local time.
-fn warn_unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>, calendar_key: &str) {
+fn warn_unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>, log_name: &str) {
     let unknown: BTreeSet<&str> = ical
         .components
         .iter()
@@ -346,7 +399,7 @@ fn warn_unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>, calendar_
         .collect();
     for tzid in unknown {
         tracing::warn!(
-            calendar = calendar_key,
+            calendar = log_name,
             tzid,
             "unknown time zone, reading its times as local time"
         );
