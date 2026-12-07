@@ -788,6 +788,10 @@ impl Module for CalendarModule {
         if token != TICK && token != REFRESHED && token != ACCESS {
             return Ok(Vec::new());
         }
+        // ponytail: the zone is taken on wakes only, so a render or an action's publish may use
+        // one up to a minute old (rendering is no place for a cache re-parse: its deadline is
+        // CPU time). The re-parse holds the state lock: tens of ms for a big feed, once a day
+        // or after travel.
         state::lock(&self.shared).follow_zone_and_day(&self.cache);
         if self.config_mtime() != self.config_mtime
             && self.reload()

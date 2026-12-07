@@ -103,8 +103,8 @@ skipped).
 
 | # | Check | Kind |
 |---|---|---|
-| A1 | A calendar link is never logged, toasted, shown or in an error string | Automated: `fetch_error_never_contains_link`, `link_status_debug_hides_the_link`, `calendar_debug_counts_the_links_and_never_shows_them`, `offline_and_odd_feeds_warn_once` (also: a failing link warns once, a feed's skipped events are one warning); manual: grep the log after adding and refreshing a real link |
-| A2 | Config and cache are private (0600 on Unix) | Automated: `a_file_with_links_is_made_private`, `write_config_writes_through_a_private_temp_file`, `cache_roundtrip_is_private`. A link added by hand leaves the file's mode alone until the module next writes it |
+| A1 | A calendar link is never logged, toasted, shown or in an error string | Automated: `fetch_error_never_contains_link`, `link_status_debug_hides_the_link`, `calendar_debug_counts_the_links_and_never_shows_them` (`tomakast-core`), `offline_and_odd_feeds_warn_once` (also: a failing link warns once, a feed's skipped events are one warning); manual: grep the log after adding and refreshing a real link |
+| A2 | Config and cache are private (0600 on Unix) | Automated: `a_file_with_links_is_made_private`, `write_config_writes_through_a_private_temp_file` (`tomakast-core`), `cache_roundtrip_is_private`. A link added by hand leaves the file's mode alone until the module next writes it |
 | A3 | No prompt or settings screen on every start or rebuild | Manual (M1-M3) |
 | A4 | The root list gets no slower | By construction (see N9); manual feel check |
 | A5 | Cancelled and declined events are never "next" | Automated (N4) |
