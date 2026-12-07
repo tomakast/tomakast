@@ -96,8 +96,7 @@ pub struct FilesConfig {
     pub data_dir: PathBuf,
     /// `~` of roots and subtitles.
     pub home: PathBuf,
-    /// `$XDG_CACHE_HOME/thumbnails`; on macOS the module's own,
-    /// `<data_dir>/cache/files/thumbnails`.
+    /// `$XDG_CACHE_HOME/thumbnails`; on macOS the module's own, `<data_dir>/thumbnails`.
     pub thumbnail_root: PathBuf,
     /// KDE's `recently-used.xbel` (Linux).
     pub recent_file: Option<PathBuf>,
@@ -119,7 +118,7 @@ impl FilesConfig {
                 .filter(|p| p.is_absolute())
         };
         let thumbnail_root = if cfg!(target_os = "macos") {
-            data_dir.join("cache/files/thumbnails")
+            data_dir.join("thumbnails")
         } else {
             env_dir("XDG_CACHE_HOME")
                 .unwrap_or_else(|| home.join(".cache"))
