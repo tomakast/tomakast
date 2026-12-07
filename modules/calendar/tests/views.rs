@@ -339,8 +339,13 @@ fn adding_link_saves_after_fetch() {
     let effects = submit(&mut s.cal, &format!("  {NEW_LINK}  "));
     assert_eq!(links_in(&s.config_file), [NEW_LINK]);
     assert!(effects.contains(&Effect::PopView));
-    assert!(effects.iter().any(|e| matches!(e,
-        Effect::Toast(t) if t.kind == ToastKind::Success && t.title == "Added Work")));
+    // The result toast goes out on its own, as the progress toast did: it reaches the window
+    // even when the form was closed meanwhile (a reply to it would be dropped whole).
+    assert!(toasts(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        toasts(&s.cal.take_unsent()),
+        [(ToastKind::Success, "Added Work")]
+    );
     // The feed is cached and its events are in already.
     assert!(Cache::new(&s.data_dir).load(NEW_LINK).is_some());
     with_state(&s.cal, |st| {
@@ -377,6 +382,11 @@ fn adding_bad_link_keeps_form() {
         Some("This link is not a calendar")
     );
     assert!(!effects.contains(&Effect::PopView));
+    assert!(toasts(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        toasts(&s.cal.take_unsent()),
+        [(ToastKind::Error, "This link is not a calendar")]
+    );
     // A body that does not parse is the same error.
     let effects = submit(&mut s.cal, "https://example.com/html.ics");
     assert_eq!(

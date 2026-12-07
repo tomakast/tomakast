@@ -521,13 +521,31 @@ impl CalendarModule {
 
     /// The add-link form's submit: checks the link, fetches it and saves it once it parses as
     /// a calendar; otherwise the form stays with the reason under the field.
+    ///
+    /// The result toast goes out on its own, as the progress toast does: a reply reaches only
+    /// the form, which may have been closed meanwhile, and "Checking the link…" would stay.
     fn submit_link(&mut self, text: &str) -> Vec<Effect> {
-        let fail = |message: &str| {
-            vec![
-                Effect::UpdateView(View::Form(views::add_link_view(Some(message.into())))),
-                toast(ToastKind::Error, message),
-            ]
-        };
+        match self.save_link(text) {
+            Ok(None) => Vec::new(),
+            Ok(Some(name)) => {
+                self.send(vec![toast(ToastKind::Success, &format!("Added {name}"))]);
+                let mut effects = vec![Effect::PopView];
+                effects.extend(redraw());
+                effects
+            }
+            Err(message) => {
+                self.send(vec![toast(ToastKind::Error, &message)]);
+                vec![Effect::UpdateView(View::Form(views::add_link_view(Some(
+                    message,
+                ))))]
+            }
+        }
+    }
+
+    /// [`submit_link`](Self::submit_link)'s work: the added calendar's name, `None` for a
+    /// repeat of the link just added, or why it was not added.
+    fn save_link(&mut self, text: &str) -> Result<Option<String>, String> {
+        let fail = |message: &str| Err(message.to_owned());
         let link = match normalize_link(text) {
             Ok(link) => link,
             Err(LinkError::NotHttps) => return fail("Only https calendar links are supported"),
@@ -535,7 +553,7 @@ impl CalendarModule {
         };
         if self.just_added.as_ref() == Some(&link) {
             // Enter pressed again while the first submit ran; that one popped the form.
-            return Vec::new();
+            return Ok(None);
         }
         let (env, listed) = {
             let state = state::lock(&self.shared);
@@ -585,10 +603,7 @@ impl CalendarModule {
         // The lists under the form are not the sender: their updates go out on their own.
         let updates = self.open_views();
         self.send(updates);
-        let mut effects = vec![Effect::PopView];
-        effects.push(toast(ToastKind::Success, &format!("Added {name}")));
-        effects.extend(redraw());
-        effects
+        Ok(Some(name))
     }
 }
 
