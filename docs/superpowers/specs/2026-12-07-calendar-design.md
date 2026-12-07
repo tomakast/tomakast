@@ -145,11 +145,16 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   `Icon::Color` of the calendar.
 - Its id is per slot, not per event: `calendar-next/1`, `/2`, `/3`. Usage history and item
   hotkeys then attach to "the next event", not to a meeting that is gone in an hour.
+- Order: the engine sorts pinned items of one provider by title on ties. These items must
+  show by start time; the builder makes the engine keep their order (for example ranking a
+  pinned provider's items by their publication order). Small core change.
 - **Pinning.** `pin_provider` pins every item of a provider, and the commands must not lead
   Suggestions. So the next-event items live under a second provider, `calendar-next`,
   registered as its own small module that shares the calendar module's state (an
   `Arc<Mutex<…>>` or a channel), and the daemon pins it. Usage is not recorded for these
-  items (they would otherwise drag "next event" into history).
+  items (they would otherwise drag "next event" into history). Core records usage on every
+  `ActionFinished` today, so this needs a way to opt out (for example a provider flag set at
+  registration, like pinning).
 - Actions: **Join meeting** (primary, when there is a link), **Open event** (primary when there
   is no link), Copy meeting link, Copy event details.
 - Recomputed by a minute tick (a thread sleeping to the next minute boundary), and after every
@@ -179,6 +184,8 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
     in iCal format)"). Submit fetches the link; it is saved only when the body parses as a
     calendar (`BEGIN:VCALENDAR`), else the form stays with an error toast saying what failed
     (unreachable, not a calendar, http refused), never echoing the link;
+    the fetch happens inside the `form-submitted` handling (an unsolicited `PopView` is
+    ignored), with a progress toast; on success the form pops back to the Calendars list;
   - one row per link: the feed's `X-WR-CALNAME` (else the host), accessory "Updated 3 min
     ago" or the last error as a tag; actions Hide/Show, Remove, Refresh. The link itself is
     never shown;
@@ -249,9 +256,20 @@ builder's call.
 that the prompt appears for the launchd-started bundle, that it is attributed to tomakast (not
 a terminal), and that the grant survives `just install` rebuilding the binary (TCC ties a
 grant to the code signature; an ad-hoc signature changes with every build). The plan's first
-task is a throwaway EventKit spike that checks all three, from the installed bundle. If grants
-do not survive rebuilds, the spike records it and the fix (a stable signing identity in `just
-install`) becomes its own task; it affects location permission too.
+task is a throwaway EventKit spike that checks all three, from the installed bundle.
+
+`just install` never runs `codesign` today, so the binary keeps the linker's ad-hoc signature
+and a grant very likely does not survive a rebuild. The user's login keychain has a
+"Developer ID Application" identity (checked 2026-12-07). Proposed fix, confirmed by the
+spike: `just install` signs the bundle with the first "Developer ID Application" identity
+`security find-identity -v -p codesigning` lists, and falls back to ad-hoc signing (with a
+line saying permissions will be asked again) when there is none. This helps location
+permission too. (`NSLocationUsageDescription` is also missing from the bundle's `Info.plist`;
+out of scope here, noted for a follow-up.)
+
+EventKit is used only from the installed bundle. Outside it (`just try`, `cargo run`) the
+module does not ask for access: the prompt would be credited to the terminal. Detecting "in a
+bundle": the executable sits in `*.app/Contents/MacOS/`.
 
 ### Platforms
 
