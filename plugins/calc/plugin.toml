@@ -13,6 +13,12 @@ id = "history"
 title = "Calculator History"
 icon = "file-clock"
 
+[[preferences]]
+key = "rem-base"
+title = "REM/EM base (px)"
+kind = "text"
+default = "16"
+
 [permissions]
 search = true
 storage = true

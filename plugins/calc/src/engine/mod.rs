@@ -67,6 +67,8 @@ pub struct Context<'a> {
     pub now: i64,
     pub zone: ZoneId,
     pub rates: &'a Rates,
+    /// What `1 rem` and `1 em` are in pixels (the `rem_base` preference).
+    pub rem: f64,
     used: Cell<Used>,
 }
 
@@ -76,8 +78,14 @@ impl<'a> Context<'a> {
             now,
             zone,
             rates,
+            rem: 16.0,
             used: Cell::new(Used::default()),
         }
+    }
+
+    /// The same context with `1 rem` and `1 em` being `px` pixels.
+    pub fn with_rem(self, px: f64) -> Self {
+        Context { rem: px, ..self }
     }
 
     /// What the evaluations so far relied on.
@@ -414,6 +422,25 @@ mod tests {
     fn run_at(now: i64, zone: &str, text: &str) -> Vec<String> {
         let ctx = Context::new(now, zones::find(zone).unwrap(), rates());
         Sheet::eval(text, &ctx).iter().map(show).collect()
+    }
+
+    #[test]
+    fn screen_units() {
+        table(&[
+            ("2rem in px", "32 px"),
+            ("32px in rem", "2 rem"),
+            ("1.5 em in px", "24 px"),
+            ("2 in in px at 72 ppi", "144 px"),
+            ("144 px in in at 72 dpi", "2 in"),
+            (
+                "2 in in px",
+                "error: px needs a resolution: add 'at 96 ppi'",
+            ),
+        ]);
+        let ctx = ctx().with_rem(10.0);
+        let shown = |line: &str| Sheet::eval(line, &ctx).iter().map(show).collect::<Vec<_>>();
+        assert_eq!(shown("2rem in px"), ["20 px"]);
+        assert_eq!(shown("1 rem + 10 px"), ["2 rem"]);
     }
 
     #[test]

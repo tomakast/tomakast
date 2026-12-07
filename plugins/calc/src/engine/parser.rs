@@ -390,6 +390,8 @@ fn multiplier_word(word: &str) -> Option<f64> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
     Unit(Unit),
+    /// A unit at a resolution in pixels per inch (`in px at 96 ppi`).
+    UnitAt(Unit, f64),
     /// A base, or `None` for `decimal`.
     Base(Option<Base>),
     /// The same instant in another zone.
@@ -814,7 +816,8 @@ impl Parser<'_> {
                 }
                 Infix::Convert => {
                     depth = up(depth)?;
-                    Expr::Convert(Box::new(lhs), self.target_after(&word)?)
+                    let target = self.target_after(&word)?;
+                    Expr::Convert(Box::new(lhs), self.resolution(target)?)
                 }
                 Infix::Phrase(phrase) => {
                     let (rhs, d) = self.nested(|p| p.expr(rbp))?;
@@ -1122,6 +1125,26 @@ impl Parser<'_> {
             Target::Unit(first) if self.words_at(0, &["and"]) => self.parts(first),
             _ => Ok(target),
         }
+    }
+
+    /// After a unit target: `at 96 ppi` (or `dpi`), the pixels to an inch.
+    fn resolution(&mut self, target: Target) -> Result<Target, String> {
+        let (Target::Unit(unit), Some(Tok::Num(ppi, _)), true) = (
+            target,
+            self.toks.get(self.pos + 1),
+            self.words_at(0, &["at"]),
+        ) else {
+            return Ok(target);
+        };
+        let ppi = *ppi;
+        if !matches!(self.toks.get(self.pos + 2), Some(Tok::Ident(w)) if w == "ppi" || w == "dpi") {
+            return Ok(target);
+        }
+        if ppi <= 0.0 {
+            return Err("the resolution must be positive".into());
+        }
+        self.pos += 3;
+        Ok(Target::UnitAt(unit, ppi))
     }
 
     /// After `in h`: `and min`, and maybe `and s`; the units of one dimension, largest

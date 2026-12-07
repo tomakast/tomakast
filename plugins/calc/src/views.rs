@@ -192,6 +192,7 @@ pub fn dim_words(dim: Dim) -> &'static str {
         Dim::DataRate => "Data rate",
         Dim::Fuel => "Fuel economy",
         Dim::Pace => "Pace",
+        Dim::Screen => "Screen size",
         Dim::Angle => "Angle",
         Dim::Currency => "Currency",
     }
@@ -724,6 +725,7 @@ mod tests {
             (Dim::DataRate, "Data rate"),
             (Dim::Fuel, "Fuel economy"),
             (Dim::Pace, "Pace"),
+            (Dim::Screen, "Screen size"),
         ] {
             assert_eq!(dim_words(dim), words);
         }
