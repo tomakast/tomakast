@@ -281,6 +281,14 @@ fn coverage(files: &FilesSettings, global_ignore: bool, cloud: Vec<CloudRoot>) -
     }
 }
 
+/// The iCloud roots to walk: none when `[files] icloud` is off (`find` is not even called).
+fn wanted_cloud_roots(
+    files: &FilesSettings,
+    find: impl FnOnce() -> Vec<CloudRoot>,
+) -> Vec<CloudRoot> {
+    if files.icloud { find() } else { Vec::new() }
+}
+
 /// The changes a debounce window gathered.
 #[derive(Default)]
 struct Batch {
@@ -443,7 +451,8 @@ impl Worker {
         let changed = files.roots != self.files.roots
             || files.exclude != self.files.exclude
             || files.hidden != self.files.hidden
-            || files.gitignore != self.files.gitignore;
+            || files.gitignore != self.files.gitignore
+            || files.icloud != self.files.icloud;
         self.files = files;
         if changed {
             self.rebuild_rules();
@@ -454,7 +463,7 @@ impl Worker {
     /// Looks for the iCloud roots again (an app installed since the last walk adds its
     /// folder), and rebuilds the rules when they changed.
     fn find_cloud_roots(&mut self) {
-        let cloud = cloud_roots_on_this_mac(&self.home);
+        let cloud = wanted_cloud_roots(&self.files, || cloud_roots_on_this_mac(&self.home));
         if cloud != self.cloud {
             self.cloud = cloud;
             self.rebuild_rules();
@@ -1569,6 +1578,23 @@ mod tests {
             live.watched() == BTreeSet::from([env.path("sub")])
         });
         assert_eq!(live.seen().watchers, 2);
+    }
+
+    #[test]
+    fn icloud_off_leaves_no_cloud_roots() {
+        let root = || {
+            vec![CloudRoot {
+                path: PathBuf::from("/h/Library/Mobile Documents/com~apple~CloudDocs"),
+                shown: "iCloud Drive".into(),
+            }]
+        };
+        let on = FilesSettings::default();
+        let off = FilesSettings {
+            icloud: false,
+            ..FilesSettings::default()
+        };
+        assert_eq!(wanted_cloud_roots(&on, root).len(), 1);
+        assert!(wanted_cloud_roots(&off, || panic!("looked for roots")).is_empty());
     }
 
     #[test]

@@ -398,6 +398,7 @@ pub const FILES_KEYS: &[&[&str]] = &[
     &["files", "exclude"],
     &["files", "hidden"],
     &["files", "gitignore"],
+    &["files", "icloud"],
 ];
 
 /// The keys of `[calendar]` with no control in the settings window: read by

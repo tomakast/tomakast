@@ -449,6 +449,8 @@ pub struct FilesSettings {
     /// Inside git repositories, leave out what `.gitignore` files, `.git/info/exclude` and the
     /// global gitignore list.
     pub gitignore: bool,
+    /// Index iCloud Drive and the apps' iCloud folders (macOS only).
+    pub icloud: bool,
 }
 
 impl Default for FilesSettings {
@@ -459,6 +461,7 @@ impl Default for FilesSettings {
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
+            icloud: true,
         }
     }
 }
@@ -961,6 +964,7 @@ fn files_settings(raw: Option<toml::Value>) -> FilesSettings {
             ("in_root", toml::Value::Boolean(on)) => settings.in_root = on,
             ("hidden", toml::Value::Boolean(on)) => settings.hidden = on,
             ("gitignore", toml::Value::Boolean(on)) => settings.gitignore = on,
+            ("icloud", toml::Value::Boolean(on)) => settings.icloud = on,
             ("roots", toml::Value::Array(list)) => match strings(list) {
                 Some(list) => settings.roots = list,
                 None => tracing::warn!("ignoring files.roots: not an array of strings"),
@@ -969,7 +973,10 @@ fn files_settings(raw: Option<toml::Value>) -> FilesSettings {
                 Some(list) => settings.exclude = list,
                 None => tracing::warn!("ignoring files.exclude: not an array of strings"),
             },
-            (key @ ("in_root" | "hidden" | "gitignore" | "roots" | "exclude"), value) => {
+            (
+                key @ ("in_root" | "hidden" | "gitignore" | "icloud" | "roots" | "exclude"),
+                value,
+            ) => {
                 let kind = value.type_str();
                 tracing::warn!(key, kind, "ignoring [files] entry: wrong type");
             }

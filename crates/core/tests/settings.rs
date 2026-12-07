@@ -409,6 +409,7 @@ fn files_defaults_without_a_table() {
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
+            icloud: true,
         }
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -431,6 +432,36 @@ fn files_table_parses() {
             exclude: vec!["~/Games".into(), "*.iso".into()],
             hidden: true,
             gitignore: false,
+            icloud: true,
+        }
+    );
+}
+
+#[test]
+fn files_icloud_defaults_on_and_parses_off() {
+    assert!(Settings::parse("").unwrap().files.icloud);
+    assert!(
+        Settings::parse("[files]\nhidden = true\n")
+            .unwrap()
+            .files
+            .icloud
+    );
+    assert!(
+        !Settings::parse("[files]\nicloud = false\n")
+            .unwrap()
+            .files
+            .icloud
+    );
+}
+
+#[test]
+fn files_icloud_wrong_type_is_ignored() {
+    let s = Settings::parse("[files]\nicloud = \"no\"\nhidden = true\n").unwrap();
+    assert_eq!(
+        s.files,
+        FilesSettings {
+            hidden: true,
+            ..FilesSettings::default()
         }
     );
 }
