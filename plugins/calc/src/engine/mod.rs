@@ -3004,9 +3004,18 @@ mod tests {
         let catharines = km("distance from St. Catharines to Toronto");
         assert!((40.0..60.0).contains(&catharines), "{catharines}");
         assert_eq!(km("distance from Saint Catharines to Toronto"), catharines);
-        // ... but a name as written wins: `Saint Louis` is Saint-Louis, Senegal.
-        let senegal = km("distance from Saint Louis to Dakar");
-        assert!((150.0..250.0).contains(&senegal), "{senegal}");
+        // ... and when it is, the most populous city of the spellings wins: `Saint Louis` is
+        // St. Louis, US (279,695 people), not Saint-Louis, Senegal (254,171), and `St.
+        // Petersburg` is Saint Petersburg, Russia, not the one in Florida.
+        for q in [
+            "distance from Saint Louis to Chicago",
+            "distance from Saint-Louis to Chicago",
+        ] {
+            assert_eq!(km(q), st_louis, "{q}");
+        }
+        let petersburg = km("distance from St. Petersburg to Moscow");
+        assert!((600.0..660.0).contains(&petersburg), "{petersburg}");
+        assert_eq!(km("distance from Saint Petersburg to Moscow"), petersburg);
         let xian = km("distance from Xi'an to Beijing");
         assert!((900.0..930.0).contains(&xian), "{xian}");
         assert_eq!(km("distance from Xi’an to Beijing"), xian);
@@ -3014,11 +3023,18 @@ mod tests {
             eval_query("time from St. Louis to Chicago by car", &ctx()),
             Some(Value::Route(_))
         ));
-        // A dot or an apostrophe stays an error elsewhere, and names no variable.
+        // A dot or an apostrophe stays an error elsewhere, and names no variable. A dot no
+        // letter follows is no part of the word: the error is the one it was on main.
         table(&[
-            ("2 km.", "error: unexpected 'km.'"),
+            ("2 km.", "error: unexpected character '.'"),
+            ("pi.", "error: unexpected character '.'"),
+            ("pi. + 1", "error: unexpected character '.'"),
+            ("(pi.)", "error: unexpected character '.'"),
+            ("1 USD in EUR.", "error: unexpected character '.'"),
             ("x' + 1", "error: unexpected character '''"),
-            ("St. = 3", "error: 'St.' cannot be a variable"),
+            ("St. = 3", "error: unexpected character '.'"),
+            ("a.b = 3", "error: 'a.b' cannot be a variable"),
+            ("St. Louis = 3", "error: unexpected 'Louis'"),
             ("o'clock = 3", "error: 'o'clock' cannot be a variable"),
         ]);
         // A Los Angeles alias of 7 words: no city's name is read from more than 5.
@@ -3085,9 +3101,9 @@ mod tests {
             eval_query("distance from Paris to Berlin", &ctx()).map(|v| format(&v)),
             Some(one("distance from Paris to Berlin"))
         );
-        // Paris, France (not Texas): 340 km from London.
-        let london = number(&one("distance from Paris to London"), " km");
-        assert!((330.0..350.0).contains(&london), "{london}");
+        // Birmingham, GB (not Alabama): about 163 km from London.
+        let london = number(&one("distance from Birmingham to London"), " km");
+        assert!((150.0..175.0).contains(&london), "{london}");
         let lines = run("d = distance from Paris to Berlin\nd in mi\nd * 2");
         assert_eq!(number(&lines[1], " mi"), mi);
         assert_eq!(number(&lines[2], " km"), 2.0 * km);
@@ -3188,6 +3204,24 @@ mod tests {
             ("1000 at 5% for 10 years", "error: unexpected 'for'"),
             ("tomato at 50%", "#ff634780"),
         ]);
+        // So are `from … to`, the colour verbs' second words and `transfer … at`: a word
+        // past the `)` that closes the phrase's parentheses is not its.
+        table(&[
+            ("from (1700000000) to (1700003600)", "1 h"),
+            ("(from 1700000000 to 1700003600)", "1 h"),
+            ("lighten (#000) by (10%)", "#1a1a1a"),
+            ("(from 1700000000) to 1700003600", "error: expected ')'"),
+            ("(lighten red) by 10%", "error: expected ')'"),
+            ("(mix red) and blue", "error: expected ')'"),
+            ("(contrast red) on blue", "error: expected ')'"),
+            ("(transfer 1 TB) at 100 Mbps", "error: expected ')'"),
+        ]);
+        // A `to` or `at` past the `)` leaves the word to its variable.
+        assert_eq!(
+            run("from = 100\n(from split 4) to hex\ntransfer = 100\n\
+                 (transfer split 4) at 5% for 2 years compounded annually"),
+            ["from = 100", "0x19", "transfer = 100", "27.5625"]
+        );
         assert_eq!(
             run(
                 "is = 2\nwhat = 3\nat = 4\nfor = 5\ncompounded = 6\nis * what + at * for + compounded"

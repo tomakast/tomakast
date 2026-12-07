@@ -267,6 +267,15 @@ impl Travel {
         fired
     }
 
+    /// The watchdog to cancel, now that no request waits for an answer (it was answered or
+    /// forgotten): taken, so that it fires no needless expiry.
+    pub fn idle_watchdog(&mut self) -> Option<TimerId> {
+        if !self.requests.is_empty() {
+            return None;
+        }
+        self.watchdog.take()
+    }
+
     /// Forgets the requests that have waited [`WATCHDOG_S`] or more at `now`: their routes
     /// failed (until searched again), and the next route may be fetched. Returns whether the
     /// search's tile shows one of them.
@@ -405,6 +414,25 @@ mod tests {
         assert_eq!(km_text(9.95), "10 km");
         assert_eq!(km_text(10.4), "10 km");
         assert_eq!(km_text(0.04), "0.0 km");
+    }
+
+    /// The watchdog of a request answered in time is cancelled: it would fire a needless
+    /// expiry. While a request waits it stays.
+    #[test]
+    fn an_answered_request_leaves_no_watchdog() {
+        let mut t = Travel::default();
+        t.searched(Some(by_car(Some(PARIS))));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key, 1_000);
+        t.watchdog = Some(7);
+        assert_eq!(t.idle_watchdog(), None);
+        assert_eq!(t.watchdog, Some(7));
+        t.answered(1, parse(200, OK));
+        assert_eq!(t.idle_watchdog(), Some(7));
+        assert_eq!(t.watchdog, None);
+        assert_eq!(t.idle_watchdog(), None);
     }
 
     /// An answer that never comes (a lost `http-done`) would hold every later route back:

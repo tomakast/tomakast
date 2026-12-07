@@ -265,6 +265,7 @@ fn travel_searched(route: Option<Route>) {
 /// request left without an answer for too long is forgotten first, as on its watchdog.
 fn travel_rested() -> Vec<Effect> {
     let expired = travel::with(|t| t.expire(sheets::unix_now()));
+    cancel_idle_watchdog();
     let changed = match travel::with(travel::Travel::rested) {
         travel::Next::Fetch(key) => fetch_route(key),
         travel::Next::Locate => match location::request() {
@@ -282,6 +283,14 @@ fn routes_expired() -> Vec<Effect> {
     let shown = travel::with(|t| t.expire(sheets::unix_now()));
     let failed = travel::with(|t| t.next_due()).is_some_and(fetch_route);
     redraw_if(shown || failed)
+}
+
+/// Cancels the route watchdog once no request waits for it, so that it fires no needless
+/// [`routes_expired`].
+fn cancel_idle_watchdog() {
+    if let Some(timer) = travel::with(travel::Travel::idle_watchdog) {
+        timers::cancel(timer);
+    }
 }
 
 /// Starts the fetch of `key`. A fetch that cannot start is its answer; returns whether the
@@ -321,6 +330,7 @@ fn route_answered(done: HttpDone) -> Vec<Effect> {
         }
     };
     let shown = travel::with(|t| t.answered(done.request, answer)) == Some(true);
+    cancel_idle_watchdog();
     let failed = travel::with(|t| t.next_due()).is_some_and(fetch_route);
     redraw_if(shown || failed)
 }

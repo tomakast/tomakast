@@ -17,7 +17,9 @@
 //! user's location, and the same after `driving`, `cycling` or `walking` with the mode left
 //! out (`driving time to B`). `from A to B` alone is the time between two dates or unix times.
 //! The phrase, date, city and colour words are soft: they are a phrase only where the words
-//! around them make one, and a variable of the same name everywhere else. A number with a
+//! around them make one, and a variable of the same name everywhere else. So is `ago`: with
+//! `ago = 3`, `2 days ago` is still a date (after a duration it is the phrase), and `5 ago`
+//! is 15 (after a plain number it is the variable, multiplied). A number with a
 //! unit directly followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one value.
 
 use super::color::{self, Form};
@@ -1005,16 +1007,6 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the word `word` comes later on the line (after the cursor), right after the
-    /// word `before` when that is not empty.
-    fn word_later(&self, word: &str, before: &str) -> bool {
-        let is = |tok: &Tok, w: &str| matches!(tok, Tok::Ident(t) if t == w);
-        self.toks[self.pos..].iter().enumerate().any(|(i, tok)| {
-            is(tok, word)
-                && (before.is_empty() || i > 0 && is(&self.toks[self.pos + i - 1], before))
-        })
-    }
-
     /// The index of the first `word` from `offset` tokens after the cursor on, among the
     /// tokens at the cursor's depth of parentheses and before the `)` that closes the ones
     /// it is in: where a phrase that started at the cursor goes on.
@@ -1427,10 +1419,12 @@ impl Parser<'_> {
     }
 
     /// A word at the start of a primary: a call, a soft-word phrase, or a plain name. This is
-    /// the one place that lists the readings, and the order carries meaning: the first that
-    /// matches wins, and every phrase detector (`phrases.rs`) returns `None` without moving
-    /// the cursor when the words around the name make no phrase, so the name falls through to
-    /// the next reading and, last, to a variable. In order:
+    /// the one place that lists the readings. The first that matches wins, and every phrase
+    /// detector (`phrases.rs`) returns `None` without moving the cursor when the words around
+    /// the name make no phrase, so the name falls through to the next reading and, last, to a
+    /// variable. Steps 2–9 read disjoint shapes: the head words two of them share are told
+    /// apart by the token after it (`week until` / `week 44`, `time diff` / `time to`), so
+    /// their order is free; what must hold is that 10 comes last. In order:
     ///
     /// 1. Calls: a colour function, `max(…)`-style functions and the one-argument functions.
     ///    First because a `(` after the name settles the reading whatever else the name could
@@ -1438,26 +1432,32 @@ impl Parser<'_> {
     ///    number, so a variable of that name survives elsewhere.
     /// 2. `square root of`, `cube root of`: two fixed words, no overlap with a later reading.
     /// 3. Calendar counts after a time unit's name (`days until …`, `workdays in 2026`,
-    ///    `workhours …`). Before the date words, which also start with unit and date names
-    ///    (`week 44`, `in 3 days`): the unit reading takes `until`/`since`/`left in`/`in
-    ///    <month|year>` and otherwise declines.
+    ///    `workhours …`): only before `until`/`since`/`left in`, or, for workdays, `in` and a
+    ///    month or year.
     /// 4. Date words (`in 3 days`, `week 44`, `time diff <zone>`, `next friday`, `from <a> to
-    ///    <b>`). Before the city phrases, so that `time diff` is a zone difference and `from
-    ///    <a> to <b>` is an interval whenever it reads as two dates; `from` is a date phrase
-    ///    only before a value and a later `to`; `from A to B` with cities belongs to
-    ///    `distance` and `travel`, which look for their own head word.
-    /// 5. Colour verbs (`lighten`, `mix … and …`, `hue of …`): the verbs are soft words,
-    ///    so with no operand after them the name falls through.
+    ///    <b>`). `from` is a date phrase only before a value and a later `to`; `from A to B`
+    ///    with cities belongs to `distance` and `travel`, which look for their own head word.
+    /// 5. Colour verbs, read only with their operands in place: `lighten`/`darken`/`saturate`/
+    ///    `desaturate X by P` (a value next, not an operator, and a later `by`), `mix [P] X and
+    ///    Y` (a value and a later `and`), `contrast X on Y` (a value and a later `on`), `invert
+    ///    X` / `complementary X` (a value next), `hue`/`saturation`/`lightness`/`alpha of X`
+    ///    (`of` and a value). Otherwise the word falls through (`invert off 80` and `contrast
+    ///    on 200` read the variable). No other reading starts with these words.
     /// 6. `distance from A to B` and `distance between A and B`, then `travel` (`time from A
     ///    to B by car`, `driving time to B`): `travel` declines before looking up any city
     ///    unless it finds a mode, so `time to Berlin` stays Berlin's time.
     /// 7. `transfer <data> at <rate>`.
-    /// 8. A month name before a day (`dec 31`); alone it is a name. Late, so the phrases
-    ///    above get the first look at any word they share with a month.
+    /// 8. A month name before a day (`dec 31`); alone it is a name. No reading above starts
+    ///    with a month name (`jan`…`dec`, `sept`, the full names), so its place is free; it
+    ///    only has to come before 10.
     /// 9. A currency symbol before a number (`$100`).
-    /// 10. What no reading claimed: a soft unit name is left to the evaluator (a variable of
-    ///     that name, or "is a unit"), `of`/`mod`/`to`/`until` are errors, and anything else
-    ///     is a name.
+    /// 10. What no reading claimed: a reserved unit name is that error (`'<name>' is a unit;
+    ///     put a number before it`), `of`/`mod`/`to`/`until` are `unexpected '<word>'`, and
+    ///     anything else, soft unit names included, is a name the evaluator reads as a
+    ///     variable, else (a soft unit name) says it is a unit.
+    ///
+    /// A later word (`to`, `by`, `and`, `on`, `at`) counts only at the depth of parentheses
+    /// the phrase starts at, before the `)` that closes it.
     fn name(&mut self, name: String) -> Result<(Expr, usize), String> {
         // A colour function's name before `(` is the call, as with `rgb`/`hsl`: a variable
         // followed by `(` never multiplied (an implied `*` needs a number or `)` before
@@ -1549,7 +1549,7 @@ impl Parser<'_> {
             return Ok(found);
         }
         // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
-        if name == "transfer" && self.value_at(0) && self.word_later("at", "") {
+        if name == "transfer" && self.value_at(0) && self.word_ahead(0, "at").is_some() {
             let (data, a) = self.nested(|p| p.expr(2))?;
             self.expect_word("at")?;
             let (rate, b) = self.nested(|p| p.expr(2))?;
