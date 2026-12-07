@@ -1,7 +1,7 @@
 //! The fonts the launcher ships: Inter for its text and JetBrains Mono for
-//! monospace text, embedded in the binary so the launcher looks the same
-//! whatever the machine has installed. Sources and licenses are in
-//! `crates/ui/assets/fonts/`.
+//! monospace text, embedded in the binary. They stand in where the desktop's
+//! fonts (the defaults) cannot be read, and can be picked by name. Sources and
+//! licenses are in `crates/ui/assets/fonts/`.
 
 use std::borrow::Cow;
 
