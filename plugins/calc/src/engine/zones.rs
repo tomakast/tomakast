@@ -232,7 +232,13 @@ const SHORT_NAMES: &[(&str, &str)] = &[
     ("kzn", "Europe/Moscow"),
     ("vvo", "Asia/Vladivostok"),
     ("krr", "Europe/Moscow"),
+    ("мск", "Europe/Moscow"),
+    ("спб", "Europe/Moscow"),
+    ("питер", "Europe/Moscow"),
+    ("екб", "Asia/Yekaterinburg"),
+    ("нск", "Asia/Novosibirsk"),
     // English everyday forms.
+    ("ldn", "Europe/London"),
     ("la", "America/Los_Angeles"),
     ("sf", "America/Los_Angeles"),
     ("dc", "America/New_York"),
@@ -625,6 +631,11 @@ mod tests {
             ("tyo", "Asia/Tokyo"),
             ("jfk", "America/New_York"),
             ("yyz", "America/Toronto"),
+            ("ldn", "Europe/London"),
+            ("мск", "Europe/Moscow"),
+            ("СПБ", "Europe/Moscow"),
+            ("питер", "Europe/Moscow"),
+            ("екб", "Asia/Yekaterinburg"),
         ] {
             assert_eq!(find(text).map(name), Some(zone), "{text:?}");
         }

@@ -36,7 +36,8 @@ thread_local! {
 /// spelling wins when the written name is no city's, or when it finds a city at least
 /// [`NAMESAKE`] times as populous: `St. Petersburg` is Saint Petersburg, Russia (5.4 M), not
 /// St. Petersburg, Florida (0.26 M). With a `country` (ISO code) only its cities are tried:
-/// `St. Petersburg, US` is the one in Florida.
+/// `St. Petersburg, US` is the one in Florida. A name no city has may be a [`SHORT_NAMES`]
+/// one: `msk`, `nyc`, `ldn`.
 pub fn city(text: &str, country: Option<&str>) -> Option<Point> {
     CITIES.with(|cities| {
         let cities = cities.get_or_init(Cities::builtin);
@@ -48,14 +49,103 @@ pub fn city(text: &str, country: Option<&str>) -> Option<Point> {
         let other = saints(text)
             .filter_map(|name| find(&name))
             .reduce(|best, next| if next.1 > best.1 { next } else { best });
+        let short = || {
+            let short = text.trim().to_lowercase();
+            let &(_, name, code) = SHORT_NAMES.iter().find(|(s, _, _)| *s == short)?;
+            country
+                .is_none_or(|c| c.eq_ignore_ascii_case(code))
+                .then(|| cities.find_in(name, code))?
+        };
         let (place, _) = match (written, other) {
             (Some(w), Some(o)) if o.1 >= w.1.saturating_mul(NAMESAKE) => o,
             (Some(w), _) => w,
-            (None, o) => o?,
+            (None, Some(o)) => o,
+            (None, None) => short()?,
         };
         Some((place.latitude, place.longitude))
     })
 }
+
+/// Short names people use for cities, lower-case, with the city's name in the list and its
+/// country: the everyday forms and IATA codes calc's time zones know (`zones::SHORT_NAMES`),
+/// and the zone abbreviation `msk`. A short name that is some city's name (`spb`, `rom`,
+/// `lim`) is that city's already, so it is not here.
+const SHORT_NAMES: &[(&str, &str, &str)] = &[
+    // Russian everyday forms.
+    ("msk", "Moscow", "RU"),
+    ("mow", "Moscow", "RU"),
+    ("мск", "Moscow", "RU"),
+    ("ekb", "Yekaterinburg", "RU"),
+    ("екб", "Yekaterinburg", "RU"),
+    ("nsk", "Novosibirsk", "RU"),
+    ("нск", "Novosibirsk", "RU"),
+    ("kzn", "Kazan", "RU"),
+    ("vvo", "Vladivostok", "RU"),
+    ("krr", "Krasnodar", "RU"),
+    // English everyday forms.
+    ("nyc", "New York City", "US"),
+    ("la", "Los Angeles", "US"),
+    ("sf", "San Francisco", "US"),
+    ("dc", "Washington", "US"),
+    ("vegas", "Las Vegas", "US"),
+    ("nola", "New Orleans", "US"),
+    ("hk", "Hong Kong", "HK"),
+    ("kl", "Kuala Lumpur", "MY"),
+    ("hcmc", "Ho Chi Minh City", "VN"),
+    ("ldn", "London", "GB"),
+    // IATA city and airport codes.
+    ("lon", "London", "GB"),
+    ("par", "Paris", "FR"),
+    ("ber", "Berlin", "DE"),
+    ("bcn", "Barcelona", "ES"),
+    ("ams", "Amsterdam", "NL"),
+    ("bru", "Brussels", "BE"),
+    ("vie", "Vienna", "AT"),
+    ("prg", "Prague", "CZ"),
+    ("waw", "Warsaw", "PL"),
+    ("bud", "Budapest", "HU"),
+    ("lis", "Lisbon", "PT"),
+    ("ath", "Athens", "GR"),
+    ("dxb", "Dubai", "AE"),
+    ("tlv", "Tel Aviv", "IL"),
+    ("cai", "Cairo", "EG"),
+    ("jnb", "Johannesburg", "ZA"),
+    ("nbo", "Nairobi", "KE"),
+    ("del", "Delhi", "IN"),
+    ("bom", "Mumbai", "IN"),
+    ("blr", "Bengaluru", "IN"),
+    ("bkk", "Bangkok", "TH"),
+    ("hkg", "Hong Kong", "HK"),
+    ("tyo", "Tokyo", "JP"),
+    ("sel", "Seoul", "KR"),
+    ("bjs", "Beijing", "CN"),
+    ("pek", "Beijing", "CN"),
+    ("sha", "Shanghai", "CN"),
+    ("mel", "Melbourne", "AU"),
+    ("akl", "Auckland", "NZ"),
+    ("yto", "Toronto", "CA"),
+    ("yyz", "Toronto", "CA"),
+    ("yvr", "Vancouver", "CA"),
+    ("yul", "Montréal", "CA"),
+    ("mex", "Mexico City", "MX"),
+    ("sao", "São Paulo", "BR"),
+    ("gru", "São Paulo", "BR"),
+    ("bue", "Buenos Aires", "AR"),
+    ("scl", "Santiago", "CL"),
+    ("bog", "Bogotá", "CO"),
+    ("chi", "Chicago", "US"),
+    ("lax", "Los Angeles", "US"),
+    ("sfo", "San Francisco", "US"),
+    ("sea", "Seattle", "US"),
+    ("bos", "Boston", "US"),
+    ("mia", "Miami", "US"),
+    ("atl", "Atlanta", "US"),
+    ("den", "Denver", "US"),
+    ("phx", "Phoenix", "US"),
+    ("las", "Las Vegas", "US"),
+    ("dfw", "Dallas", "US"),
+    ("jfk", "New York City", "US"),
+];
 
 /// How many times as populous a `Saint`/`St.` namesake must be to win over the city whose
 /// name is written.
@@ -162,4 +252,25 @@ pub fn split_error(words: &[String]) -> String {
         }
     }
     "unknown city".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every short name finds its city in its country, and none is some city's own name
+    /// (that city would win, and the entry would never be read).
+    #[test]
+    fn every_short_name_is_a_city_and_no_city_is_named_so() {
+        let cities = Cities::builtin();
+        for &(short, name, code) in SHORT_NAMES {
+            assert_eq!(short, short.to_lowercase(), "{short}: lower-case");
+            assert!(
+                cities.find_in(name, code).is_some(),
+                "{short}: {name}, {code}"
+            );
+            assert!(cities.find(short).is_none(), "{short} is a city's name");
+            assert!(city(short, None).is_some(), "{short}");
+        }
+    }
 }

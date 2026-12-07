@@ -3049,6 +3049,49 @@ mod tests {
                 .parse::<f64>()
                 .unwrap_or_else(|_| panic!("{q}: {shown}"))
         };
+        // Short names, as the time zones know them: each is the city its full name is.
+        for (short, full) in [
+            (
+                "distance from spb to msk",
+                "distance from Saint Petersburg to Moscow",
+            ),
+            (
+                "distance from СПБ to мск",
+                "distance from Saint Petersburg to Moscow",
+            ),
+            (
+                "distance from nyc to ldn",
+                "distance from New York City to London",
+            ),
+            (
+                "distance from LA to SF",
+                "distance from Los Angeles to San Francisco",
+            ),
+            (
+                "distance from bcn to ber",
+                "distance from Barcelona to Berlin",
+            ),
+            (
+                "distance between ekb and nsk",
+                "distance from Yekaterinburg to Novosibirsk",
+            ),
+            (
+                "distance from piter to Moscow",
+                "distance from Saint Petersburg to Moscow",
+            ),
+        ] {
+            assert_eq!(km(short), km(full), "{short}");
+        }
+        assert!(matches!(
+            eval_query("time from msk to spb by car", &ctx()),
+            Some(Value::Route(_))
+        ));
+        assert!(eval_query("distance from nyc to ldn", &ctx()).is_some());
+        // A short name only stands for its own country's city.
+        assert_eq!(
+            one("distance from msk, US to Paris"),
+            "error: unknown city 'msk, US'"
+        );
         let st_louis = km("distance from St. Louis to Chicago");
         assert!((400.0..420.0).contains(&st_louis), "{st_louis}");
         for q in [
