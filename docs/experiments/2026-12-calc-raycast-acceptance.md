@@ -1,6 +1,6 @@
 # Calc Raycast parity: acceptance
 
-Date: 2026-12-07. Branch `calc-raycast`, measured at `e3ec6cf` plus the Task 11 changes.
+Date: 2026-12-07. Branch `calc-raycast`, measured at `38b2a30` (the final review fixes).
 Machine: macOS (Darwin 27.2.0, arm64). Spec:
 `docs/superpowers/specs/2026-12-07-calc-raycast-parity-design.md`.
 
@@ -11,25 +11,34 @@ and the [user checklist](#user-checklist) (result cells blank).
 
 | What | Measured | Budget | How |
 |---|---|---|---|
-| `calc.wasm` | **1,735,772 bytes** (1.66 MiB): +702,691 over main's 1,033,081 (`0fc319c`, measured the same way) | gate 16 MiB (16,777,216); 15.04 MiB spare | `CARGO_TARGET_DIR=target/plugins cargo build --release --target wasm32-wasip2 --manifest-path plugins/calc/Cargo.toml`, then `ls -l target/plugins/wasm32-wasip2/release/calc.wasm` |
-| Search, engine only | worst of 1000 random queries ≤ 1 KiB: **46 µs** | 10 ms | `cargo test --release --manifest-path plugins/calc/Cargo.toml -- --nocapture search_is_fast` |
-| 1000-line sheet, engine only | **3.89 ms** | 50 ms | the same, `sheet_of_1000_lines_is_fast` |
-| 10 000-line zone sheet, engine only | **22.6 ms** | 200 ms | the same, `zone_sheet_of_10000_lines_is_fast` |
-| Parsing the rate bodies | er-api **56.7 µs**, coingecko **7.5 µs** | 5 ms | the same, `parsing_rates_is_fast` |
-| 1 KiB search query, through the host | **1.49 ms** | 10 ms | `cargo test --release -p tomakast-plugin-host --test calc -- --nocapture pad_and_search_stay_within_budget zone_and_currency_queries_stay_within_budget` |
-| `now in New York` / `100 usd in rub`, through the host | **1.52 ms** / **1.51 ms** | 10 ms | the same |
-| 1000-line sheet recompute, through the host | **4.37 ms** | 50 ms | the same |
+| `calc.wasm` | **1,739,104 bytes** (1.66 MiB): +706,023 over main's 1,033,081 (`0fc319c`, measured the same way) | gate 16 MiB (16,777,216); 15,038,112 bytes (14.34 MiB) spare | `CARGO_TARGET_DIR=target/plugins cargo build --release --target wasm32-wasip2 --manifest-path plugins/calc/Cargo.toml`, then `ls -l target/plugins/wasm32-wasip2/release/calc.wasm` |
+| Search, engine only | worst of 1000 random queries ≤ 1 KiB: **49 µs**; the 1 KiB city phrases (`distance from a to a …`, `time from a to a … by car`): **37 to 98 µs** | 10 ms | `cargo test --release --manifest-path plugins/calc/Cargo.toml -- --nocapture search_is_fast` |
+| 1000-line sheet, engine only | **3.80 ms** | 50 ms | the same, `sheet_of_1000_lines_is_fast` |
+| 10 000-line zone sheet, engine only | **26.3 ms** | 200 ms | the same, `zone_sheet_of_10000_lines_is_fast` |
+| Parsing the rate bodies | er-api **52.8 µs**, coingecko **5.8 µs** | 5 ms | the same, `parsing_rates_is_fast` |
+| 1 KiB search query, through the host | **1.27 ms** | 10 ms | `cargo test --release -p tomakast-plugin-host --test calc -- --nocapture` (`pad_and_search_stay_within_budget`, `zone_and_currency_queries_stay_within_budget`, `city_phrases_stay_within_budget`) |
+| `now in New York` / `100 usd in rub`, through the host | **1.28 ms** / **1.51 ms** | 10 ms | the same |
+| 1 KiB `distance from a to a …`, through the host | **1.46 ms** (16.6 ms in review, before the 5-word cap) | 10 ms | the same |
+| First city query of a session (`distance from Paris to Berlin`), through the host | **11.9 ms** (12.1 ms in a second run): **over** the 10 ms budget, once | 10 ms | the same; printed, not asserted |
+| 1000-line sheet recompute, through the host | **4.50 ms** | 50 ms | the same |
 
-Against the colours note (2026-11-22) the 1000-line sheet is slower (2.38 → 3.89 ms engine,
-5.24 → 4.37 ms host: within the noise of one machine to another), the search worst case
-doubled (23 → 46 µs). All stay far inside their budgets. The wasm grew by two thirds, mostly
-the new features (places table for city distances, more words and forms); still under a tenth
-of the gate.
+Against the colours note (2026-11-22) the 1000-line sheet is slower (2.38 → 3.80 ms engine,
+5.24 → 4.50 ms host: within the noise of one machine to another), the search worst case
+doubled (23 → 49 µs). All stay far inside their budgets but one: the first city query of a
+session builds the city table (about 6300 cities and their other names, on first use, so a
+session with no city phrase never pays it) and takes about 12 ms through the host, over the
+10 ms search budget. It is paid once per session; every later city query is under 1.5 ms. A
+1 KiB city phrase used to try every end and split of its words with a string join each
+(16.6 ms through the host); a city's name is now read from at most 5 words (no main name in
+the table has more; 21 other names of 6 or 7 words, such as `Sao Sebastiao do Rio de
+Janeiro`, are no longer found), which bounds the work. The wasm grew by two thirds, mostly
+the new features (places table for city distances, more words and forms): at 1.66 MiB it is
+about 10.4% of the gate, 14.34 MiB spare.
 
-Suites at the end: `cargo test --release --manifest-path plugins/calc/Cargo.toml`: 161
-passed in release (debug: 157 passed, 4 timing tests ignored). `cargo test -p tomakast-plugin-host --test calc`: 58 passed,
-4 ignored (timing). `cargo clippy --manifest-path plugins/calc/Cargo.toml --all-targets -- -D
-warnings` clean.
+Suites at the end: `cargo test --release --manifest-path plugins/calc/Cargo.toml`: 166
+passed in release (debug: 162 passed, 4 timing tests ignored). `cargo test -p
+tomakast-plugin-host --test calc`: 60 passed, 5 ignored (timing); 65 passed in release.
+`cargo clippy --manifest-path plugins/calc/Cargo.toml --all-targets -- -D warnings` clean.
 
 ## Rulings and known issues
 
@@ -44,6 +53,17 @@ warnings` clean.
   `monday`, `35 days ago`, `week 44 2026`, `1 tb in gb`, `tomato at 50%`, `1 h 30 min`,
   `6'2"`, a timestamp, `1 px in rem`). Travel time is search only; in a sheet the line says
   so.
+- **Final review rulings.** `from A to B` reads plain numbers only as unix times (both ≥
+  1e9: `from 2020 to 2026` and `from 1 to 10` give no answer), a weekday at the end from the
+  start (`from monday to friday` is 4 days) and ISO timestamps on both sides. `in
+  <duration>` adds only to a moment (`monday in 3 weeks`, `d = 31 dec` then `d in 1 week`);
+  after anything else it is main's error `expected a unit after 'in'` (`60 min in 1 h`, and
+  `friday = 3` then `friday in 2 weeks`, whose test expected `cannot add a number and week`
+  before). A new function name takes a bare number (`cbrt 27`, `asin 1 in deg` → `90 deg`);
+  after an old name a number before `in` is still inches (`abs 12 in cm` → `30.48 cm`, as
+  before). A search tile that used exchange rates is read again on every draw, so Refresh
+  Currencies updates it and Copy Result copies the new value. At most one route request is
+  in flight.
 - **Found and fixed here: a stack regression in the parser.** `pathological_inputs_do_not_panic`
   runs the parser on a 256 KiB stack (the guest's budget) and overflowed it in a `--release`
   run, a nest of 63 `sqrt(` or 90 `days until`. It is not pre-existing: at main (`0fc319c`)
@@ -51,15 +71,18 @@ warnings` clean.
   carried `Parts::Units([Option<Unit>; 3])` by value, so a `Value` and an `Expr` grew from
   48/56 to 168 bytes, and every frame of the recursive parser grew with them (that nest needed
   288 KiB). `Parts::Units` now holds `&'static Unit` entries of the unit table: `Value` and
-  `Expr` are 80 bytes, the worst shapes need 160 KiB (`days until` × 90) and 128 KiB
-  (`sqrt(` × 63), and the test passes in debug and release.
-- **Pre-existing, not touched:** `deadline_counts_from_call_start_after_idle` in
-  `crates/plugin-host/tests/epoch.rs` fails on main too (`0fc319c`: "trapped after
-  150.019542ms", window 100 to 130 ms): a wall-clock test that depends on the machine's load.
-  The `manager.rs` tests failed too in one run at `0fc319c` (8 of 34, a cold build under
-  load: `manager.rs:259` and `:225`, `testing.rs:58`) and in an earlier run on this branch;
-  in the final run on this branch `cargo test -p tomakast-plugin-host --no-fail-fast` passed
-  everything but `epoch.rs`. Treat both as timing flakes.
+  `Expr` are 80 bytes (pinned by `values_and_expressions_stay_small`), and the test passes in
+  debug and release. Measured at `38b2a30` (native `--release`, the smallest thread stack, in
+  8 KiB steps, that runs both `Sheet::eval` and `eval_query` on the line): `sqrt(` × 63
+  needs 120 KiB, `days until` × 90 136 KiB, and the worst shapes, now in the test too, 200
+  KiB: `2(` × 63, `5! * (` × 63 and `(2)(` × 63 (implied multiplication and a factorial
+  inside the nest). That leaves 56 KiB of the 256 KiB; the wasm guest's frames are not
+  measured here and may differ.
+- **Pre-existing on main, not touched:** `deadline_counts_from_call_start_after_idle` in
+  `crates/plugin-host/tests/epoch.rs` and 8 of the 34 tests in `manager.rs` fail on main,
+  reproduced identically at `0fc319c` (`epoch.rs`: "trapped after 150.019542ms", window 100
+  to 130 ms; `manager.rs:259` and `:225`, `testing.rs:58`). This branch does not touch the
+  code they test; they are failures of main, not of this branch.
 
 ## User checklist
 
