@@ -177,7 +177,9 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   to the front.
 - ICS event: there is no reliable URL to the event in a feed. "Open event" pushes a detail
   view: title, time, calendar, location, meeting link, notes as plain text (no HTML, no remote
-  images; the view's markdown is inert already).
+  images; the view's markdown is inert already). The one exception: http, https and
+  `mailto:` URLs found (linkify) in the location, meeting line and notes become markdown links
+  whose text is the URL itself, so they can be clicked; the text around them stays escaped.
 
 ### Commands
 
@@ -245,7 +247,10 @@ Both redraw on the minute tick (`Effect::RedrawWidget` through `ModuleContext::e
 
 Reaching Home, since "Add to Home" only takes a search tile (`strip/mod.rs`
 `takes_add_to_home`): the module is a dynamic source and answers queries matching "calendar",
-"schedule", "agenda", "next meeting" (and their readings) with both widgets as search tiles,
+"my schedule", "agenda", "today's schedule", "today's events", "upcoming events", "next
+events", "next meetings", "meetings" (and their readings; 3 characters or more, each query
+word a prefix of a word of the phrase, in order, so "today", "next ev" and "upcoming" answer)
+with both widgets as search tiles,
 so the user adds them with the usual "Add to Home". The settings window's Home page resolves
 widget declarations through `PluginCatalog` only (`settings/pages/home.rs` `widget_decl`);
 it must also know built-in modules' widget declarations, else a calendar tile shows as unknown

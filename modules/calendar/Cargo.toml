@@ -38,3 +38,5 @@ block2 = "0.6"
 [dev-dependencies]
 # The log tests (tests/logs.rs).
 tracing-subscriber.workspace = true
+# The detail markdown parsed as the UI parses it (tests/views.rs).
+pulldown-cmark.workspace = true

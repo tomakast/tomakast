@@ -471,6 +471,158 @@ fn feed_text_is_escaped_and_keeps_line_breaks() {
     assert_eq!(view.title, "*Big* [one](http://e.com)");
 }
 
+/// What the UI's parser makes of `md` (`Parser::new`, as `crates/ui/src/markdown.rs`): each
+/// link as (text, destination), and the whole text. Fails on an image or HTML.
+fn parsed(md: &str) -> (Vec<(String, String)>, String) {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut links = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    let mut text = String::new();
+    for event in Parser::new(md) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                assert!(open.is_none(), "a link in a link: {md}");
+                open = Some((String::new(), dest_url.to_string()));
+            }
+            Event::End(TagEnd::Link) => links.push(open.take().unwrap()),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some((link_text, _)) = &mut open {
+                    link_text.push_str(&t);
+                }
+                text.push_str(&t);
+            }
+            Event::SoftBreak | Event::HardBreak => text.push('\n'),
+            Event::End(TagEnd::Paragraph) => text.push_str("\n\n"),
+            Event::Start(Tag::Image { .. }) | Event::Html(_) | Event::InlineHtml(_) => {
+                panic!("{event:?} in {md}")
+            }
+            _ => {}
+        }
+    }
+    (links, text)
+}
+
+/// The links of an event with `notes`, and its notes as the UI shows them. Every link shows
+/// its own destination.
+fn notes_links(notes: &str) -> (Vec<String>, String) {
+    let mut o = occ("x", "Sync", now(), 30);
+    o.location = None;
+    o.meeting = None;
+    o.notes = Some(notes.into());
+    let (links, text) = parsed(&detail_markdown(&o, Berlin));
+    for (link_text, dest) in &links {
+        assert_eq!(link_text, dest, "{notes}");
+    }
+    // The notes are the last paragraph.
+    let shown = text.trim_end().rsplit("\n\n").next().unwrap().to_owned();
+    (links.into_iter().map(|(_, dest)| dest).collect(), shown)
+}
+
+#[test]
+fn a_meeting_link_in_the_notes_is_a_link() {
+    let (links, shown) = notes_links("https://meet.google.com/abc-defg-hij");
+    assert_eq!(links, ["https://meet.google.com/abc-defg-hij"]);
+    assert_eq!(shown, "https://meet.google.com/abc-defg-hij");
+}
+
+#[test]
+fn text_around_a_link_stays_text() {
+    let notes = "1. Join *here*: https://zoom.us/j/1?pwd=a_b&x=1 (or [dial](in)) _now_!\n\
+                 - item <b>https://example.com/a\\b</b> &amp; https://e.com/?q=&amp;r";
+    let (links, shown) = notes_links(notes);
+    assert_eq!(
+        links,
+        [
+            "https://zoom.us/j/1?pwd=a_b&x=1",
+            "https://example.com/a\\b",
+            "https://e.com/?q=&amp;r",
+        ]
+    );
+    assert_eq!(shown, notes);
+}
+
+#[test]
+fn a_link_after_a_bang_is_no_image() {
+    let (links, shown) = notes_links("Look!https://example.com/a.png");
+    assert_eq!(links, ["https://example.com/a.png"]);
+    assert_eq!(shown, "Look!https://example.com/a.png");
+}
+
+#[test]
+fn only_web_and_mail_links_are_links() {
+    let notes = "javascript:alert(1) javascript://x.com/%0aalert(1) ftp://files.example.com/a \
+                 file:///etc/passwd mailto:me@example.com me@example.com";
+    let (links, shown) = notes_links(notes);
+    assert_eq!(links, ["mailto:me@example.com"]);
+    assert_eq!(shown, notes);
+}
+
+#[test]
+fn a_mailto_at_the_end_of_a_url_overlaps_nothing() {
+    for notes in [
+        "http://a.b/mailto:|x@d.com",
+        "http://a.b/mailto:}x@d.com",
+        "http://a.b/mailto:x@d.com",
+        "https://a.b/?to=mailto:x@d.com",
+    ] {
+        let (_, shown) = notes_links(notes);
+        assert_eq!(shown, notes);
+    }
+}
+
+#[test]
+fn markdown_in_the_notes_makes_no_link() {
+    let notes = "[x](http://evil) <https://evil.example.com> [y]: https://evil.example.com";
+    let (links, shown) = notes_links(notes);
+    // The bare URLs are links showing themselves; "x" and "y" link nowhere.
+    assert_eq!(
+        links,
+        [
+            "http://evil",
+            "https://evil.example.com",
+            "https://evil.example.com"
+        ]
+    );
+    assert_eq!(shown, notes);
+}
+
+#[test]
+fn an_html_anchor_gives_clean_links() {
+    let notes = "Join: <a href=\"https://meet.google.com/x\">https://meet.google.com/x</a>";
+    let (links, shown) = notes_links(notes);
+    assert_eq!(
+        links,
+        ["https://meet.google.com/x", "https://meet.google.com/x"]
+    );
+    assert_eq!(shown, notes);
+}
+
+#[test]
+fn location_and_meeting_lines_have_links() {
+    let mut o = occ("x", "Sync", now(), 30);
+    o.location = Some("Room 4, https://maps.example.com/r4".into());
+    o.meeting = Some("https://meet.google.com/abc".into());
+    let (links, text) = parsed(&detail_markdown(&o, Berlin));
+    let dests: Vec<&str> = links.iter().map(|(_, d)| d.as_str()).collect();
+    assert_eq!(
+        dests,
+        ["https://maps.example.com/r4", "https://meet.google.com/abc"]
+    );
+    assert!(
+        text.contains("Location: Room 4, https://maps.example.com/r4"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Meeting: https://meet.google.com/abc"),
+        "{text}"
+    );
+    // The title is never linked.
+    o.title = "https://example.com".into();
+    o.location = None;
+    o.meeting = None;
+    assert!(parsed(&detail_markdown(&o, Berlin)).0.is_empty());
+}
+
 #[test]
 fn link_status_debug_hides_the_link() {
     let mut status = LinkStatus::new(LINK);

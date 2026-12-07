@@ -1,13 +1,17 @@
 //! The module's views: My Schedule, Calendars, the add-link form and the event detail.
 //!
 //! Feed text (titles, locations, notes) is untrusted and plain text: [`escape`] makes it inert
-//! in the views' markdown. A link never appears in a view.
+//! in the views' markdown. The one markdown it gets is in the event detail: [`escape_linked`]
+//! turns the URLs in its location, meeting line and notes into links that show the URL itself.
+
+use std::ops::Range;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use linkify::{LinkFinder, LinkKind};
 use tomakast_core::{
     Accessory, Action, DetailView, FieldKind, FormField, FormView, ListLayout, ListRow, ListView,
-    SearchMode, ViewId,
+    SearchMode, ViewId, checked_url,
 };
 
 use crate::agenda::{schedule, time_range};
@@ -56,7 +60,18 @@ fn refresh_action() -> Action {
 /// hard break within a paragraph, an empty line between paragraphs). Indentation is dropped,
 /// or a line would turn into code.
 pub fn escape(text: &str) -> String {
-    let lines: Vec<String> = text.lines().map(|l| escape_line(l.trim())).collect();
+    escape_lines(text, false)
+}
+
+/// [`escape`], but the http, https and `mailto:` URLs in `text` become links whose text is
+/// the URL itself, `[url](<url>)`. Only what the views may open (`checked_url`) and has no
+/// `<` or `>` is linked; the rest stays escaped. A bare e-mail address stays text.
+pub fn escape_linked(text: &str) -> String {
+    escape_lines(text, true)
+}
+
+fn escape_lines(text: &str, links: bool) -> String {
+    let lines: Vec<String> = text.lines().map(|l| escape_line(l.trim(), links)).collect();
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         out.push_str(line);
@@ -69,26 +84,81 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-fn escape_line(line: &str) -> String {
+fn escape_line(line: &str, links: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut digits = true;
-    for (i, c) in line.chars().enumerate() {
+    let mut at = 0;
+    for range in if links { links_in(line) } else { Vec::new() } {
+        escape_text(&line[at..range.start], at == 0, &mut digits, &mut out);
+        let url = &line[range.clone()];
+        out.push('[');
+        escape_text(url, false, &mut false, &mut out);
+        out.push_str("](<");
+        // Escaped, or the parser would read `\x` and `&amp;` in the destination as markup.
+        for c in url.chars() {
+            if matches!(c, '\\' | '&') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push_str(">)");
+        digits = false;
+        at = range.end;
+    }
+    escape_text(&line[at..], at == 0, &mut digits, &mut out);
+    out
+}
+
+/// Appends `text` escaped to `out`; `line_start` when it starts the line, `digits` whether
+/// all of the line before it is digits.
+fn escape_text(text: &str, line_start: bool, digits: &mut bool, out: &mut String) {
+    for (i, c) in text.chars().enumerate() {
         let special = match c {
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '(' | ')' | '#' | '&' | '|' | '~'
-            | '{' | '}' => true,
+            | '{' | '}' | '!' => true,
             // Only meaningful at the start of a line: a list, a rule, a setext heading.
-            '-' | '+' | '=' => i == 0,
+            '-' | '+' | '=' => line_start && i == 0,
             // "1." starts a list.
-            '.' => i > 0 && digits,
+            '.' => (i > 0 || !line_start) && *digits,
             _ => false,
         };
-        digits &= c.is_ascii_digit();
+        *digits &= c.is_ascii_digit();
         if special {
             out.push('\\');
         }
         out.push(c);
     }
-    out
+}
+
+/// The byte ranges of the URLs in `line` that [`escape_linked`] links: http and https URLs,
+/// and e-mail addresses right after `mailto:` (with it).
+fn links_in(line: &str) -> Vec<Range<usize>> {
+    const MAILTO: &str = "mailto:";
+    let mut finder = LinkFinder::new();
+    finder.kinds(&[LinkKind::Url, LinkKind::Email]);
+    // The end of the last link taken: a `mailto:` may be the tail of the URL before it.
+    let mut taken = 0;
+    finder
+        .links(line)
+        .filter_map(|link| {
+            let mut start = link.start();
+            if *link.kind() == LinkKind::Email {
+                let scheme = start
+                    .checked_sub(MAILTO.len())
+                    .and_then(|from| line.get(from..start))?;
+                if !scheme.eq_ignore_ascii_case(MAILTO) {
+                    return None;
+                }
+                start -= MAILTO.len();
+            }
+            let url = &line[start..link.end()];
+            let take = start >= taken && !url.contains(['<', '>']) && checked_url(url).is_ok();
+            take.then(|| {
+                taken = link.end();
+                start..link.end()
+            })
+        })
+        .collect()
 }
 
 /// "Wednesday, 9 December · 10:00–10:30" in `tz` ("All day" for an all-day event).
@@ -126,13 +196,13 @@ pub fn detail_markdown(o: &Occurrence, tz: Tz) -> String {
         paragraphs.push(format!("Calendar: {}", escape(&o.calendar.name)));
     }
     if let Some(location) = o.location.as_deref().filter(|l| !l.trim().is_empty()) {
-        paragraphs.push(format!("Location: {}", escape(location)));
+        paragraphs.push(format!("Location: {}", escape_linked(location)));
     }
     if let Some(meeting) = &o.meeting {
-        paragraphs.push(format!("Meeting: {}", escape(meeting)));
+        paragraphs.push(format!("Meeting: {}", escape_linked(meeting)));
     }
     if let Some(notes) = o.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-        paragraphs.push(escape(notes));
+        paragraphs.push(escape_linked(notes));
     }
     paragraphs.join("\n\n")
 }
