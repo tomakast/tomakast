@@ -31,6 +31,9 @@ tomakast-module-apps.workspace = true
 png = "=0.18.1"
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 # `FakeModule`: the apps the root list ranks files against.

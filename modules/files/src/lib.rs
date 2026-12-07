@@ -6,6 +6,7 @@
 //! Files" command. The index lives on its own thread (`live`); a search reads it under a
 //! short lock and never waits for a walk.
 
+mod cloud;
 pub mod index;
 pub mod live;
 pub mod mime;
