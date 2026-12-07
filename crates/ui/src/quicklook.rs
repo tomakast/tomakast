@@ -26,7 +26,7 @@ use gpui_kit::{App, AsyncApp, Window};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{
-    AllocAnyThread as _, DefinedClass as _, Encode as _, MainThreadMarker, MainThreadOnly,
+    AllocAnyThread as _, DefinedClass as _, Encode as _, MainThreadMarker, MainThreadOnly, class,
     define_class, msg_send, sel,
 };
 use objc2_foundation::{NSInteger, NSObject, NSObjectProtocol, NSString, NSURL};
@@ -109,6 +109,8 @@ fn is_launcher_key(code: u16, modifier_flags: usize) -> bool {
 
 /// The launcher's window while it is open.
 struct Launcher {
+    /// The window's number in the ledger: one per launcher view.
+    number: u64,
     window: Retained<AnyObject>,
     /// GPUI's view in it, which takes its keys.
     view: Retained<AnyObject>,
@@ -125,11 +127,12 @@ thread_local! {
     static PATCHED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The launcher's window opened: the panel's control is its from now on. `closed` closes
-/// the launcher's preview when the panel's own button closes the panel. Nothing happens
-/// for a window with no NSWindow (the test platform's).
-pub(crate) fn attach(window: &Window, cx: &App, closed: impl Fn(&mut App) + 'static) {
+/// The launcher's window numbered `number` opened: the panel's control is its from now
+/// on. `closed` closes the launcher's preview when the panel closes by itself (its own
+/// button). A window with no NSWindow (the test platform's) has none.
+pub(crate) fn attach(window: &Window, number: u64, cx: &App, closed: impl Fn(&mut App) + 'static) {
     let launcher = native(window).map(|(window, view)| Launcher {
+        number,
         window,
         view,
         app: cx.to_async(),
@@ -138,9 +141,10 @@ pub(crate) fn attach(window: &Window, cx: &App, closed: impl Fn(&mut App) + 'sta
     LAUNCHER.with(|l| *l.borrow_mut() = launcher);
 }
 
-/// The launcher's window goes: nothing of it is used again.
-pub(crate) fn detach() {
-    let launcher = LAUNCHER.with(|l| l.borrow_mut().take());
+/// The launcher's window numbered `number` goes: nothing of it is used again. The window
+/// of another launcher view, opened since, stays.
+pub(crate) fn detach(number: u64) {
+    let launcher = LAUNCHER.with(|l| l.borrow_mut().take_if(|launcher| launcher.number == number));
     // Released outside the borrow: releasing may run AppKit code.
     drop(launcher);
 }
@@ -234,7 +238,8 @@ define_class!(
         }
 
         /// The panel lost the keyboard: the launcher hides when it did not get it back, as
-        /// when the launcher itself loses it.
+        /// when the launcher itself loses it. Heard as the delegate and from the
+        /// notification center ([`QuickLook::observe`]).
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: *mut AnyObject) {
             let Some(app) = LAUNCHER.with(|l| Some(l.try_borrow().ok()?.as_ref()?.app.clone()))
@@ -252,6 +257,7 @@ define_class!(
             .detach();
         }
 
+        /// Heard as the delegate and from the notification center.
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: *mut AnyObject) {
             panel_left();
@@ -418,6 +424,8 @@ fn patch_class(class: &AnyClass) {
 pub(crate) struct QuickLook {
     /// The panel's data source and delegate, made on the first preview.
     controller: Option<Retained<Controller>>,
+    /// Whether the controller hears the panel's window notifications.
+    observing: bool,
 }
 
 impl QuickLook {
@@ -429,6 +437,39 @@ impl QuickLook {
             controller
         });
         controller.clone()
+    }
+
+    /// Makes the controller hear `panel` lose the keyboard and close, from the notification
+    /// center: whether Quick Look passes its window's delegate calls on to its own
+    /// delegate is not documented. Heard twice, they act once.
+    fn observe(&mut self, controller: &Controller, panel: &QLPreviewPanel) {
+        if std::mem::replace(&mut self.observing, true) {
+            return;
+        }
+        let center: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] };
+        let Some(center) = center else {
+            return;
+        };
+        let notifications = [
+            (
+                sel!(windowDidResignKey:),
+                "NSWindowDidResignKeyNotification",
+            ),
+            (sel!(windowWillClose:), "NSWindowWillCloseNotification"),
+        ];
+        for (selector, name) in notifications {
+            let name = NSString::from_str(name);
+            unsafe {
+                let _: () = msg_send![
+                    &*center,
+                    addObserver: controller,
+                    selector: selector,
+                    name: &*name,
+                    object: panel
+                ];
+            }
+        }
     }
 }
 
@@ -448,6 +489,7 @@ impl Presenter for QuickLook {
             tracing::warn!("no Quick Look panel");
             return;
         };
+        self.observe(&controller, &panel);
         let visible: bool = unsafe { msg_send![&*panel, isVisible] };
         unsafe {
             if visible {
@@ -495,6 +537,7 @@ impl Presenter for QuickLook {
 
 #[cfg(test)]
 mod tests {
+    use objc2::ClassType as _;
     use tomakast_core::PreviewBody;
 
     use super::*;
@@ -527,6 +570,47 @@ mod tests {
             item(&preview(None), true),
             Item::Placeholder("a.pdf — In iCloud, not downloaded".to_string())
         );
+    }
+
+    #[test]
+    fn the_panels_items_are_a_file_url_or_no_url() {
+        let placeholder = preview_item(Item::Placeholder("a.pdf — In iCloud".to_string()))
+            .expect("a placeholder item");
+        let url: Option<Retained<NSURL>> = unsafe { msg_send![&*placeholder, previewItemURL] };
+        assert!(url.is_none(), "a placeholder has no URL");
+        let title: Option<Retained<NSString>> =
+            unsafe { msg_send![&*placeholder, previewItemTitle] };
+        assert_eq!(
+            title.map(|t| t.to_string()).as_deref(),
+            Some("a.pdf — In iCloud")
+        );
+
+        let file = preview_item(Item::File(PathBuf::from("/tmp/a b.pdf"))).expect("a file item");
+        let path: Option<Retained<NSString>> = unsafe { msg_send![&*file, path] };
+        assert_eq!(path.map(|p| p.to_string()).as_deref(), Some("/tmp/a b.pdf"));
+        let is_file: bool = unsafe { msg_send![&*file, isFileURL] };
+        assert!(is_file);
+        // Quick Look's own NSURL category: a file URL is a preview item.
+        let item: bool = unsafe { msg_send![&*file, respondsToSelector: sel!(previewItemURL)] };
+        assert!(item, "QuickLookUI is linked");
+    }
+
+    #[test]
+    fn the_controller_answers_the_panel() {
+        let class = Controller::class();
+        for selector in [
+            sel!(numberOfPreviewItemsInPreviewPanel:),
+            sel!(previewPanel:previewItemAtIndex:),
+            sel!(previewPanel:handleEvent:),
+            sel!(windowDidResignKey:),
+            sel!(windowWillClose:),
+        ] {
+            assert!(
+                class.instance_method(selector).is_some(),
+                "{}",
+                selector.name().to_string_lossy()
+            );
+        }
     }
 
     #[test]

@@ -197,7 +197,7 @@ impl LauncherView {
                 .default_value(dev_query)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        let window_subscriptions = Self::watch_window(&input, window, cx);
+        let window_subscriptions = Self::watch_window(&input, window_number, window, cx);
         // A window closed without `hide` (by the compositor) still closes its views, when
         // the screen is not kept; after `hide` the stack is empty already.
         let subscriptions = vec![cx.on_release(|this, cx| this.close_all(cx))];
@@ -247,17 +247,18 @@ impl LauncherView {
         view
     }
 
-    /// Listens to the root search field `input` and to `window`, and gives it the Quick Look
-    /// panel on macOS.
+    /// Listens to the root search field `input` and to `window`, numbered `number`, and
+    /// gives it the Quick Look panel on macOS.
     fn watch_window(
         input: &Entity<InputState>,
+        number: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         #[cfg(target_os = "macos")]
         {
             let view = cx.entity().downgrade();
-            crate::quicklook::attach(window, cx, move |cx| {
+            crate::quicklook::attach(window, number, cx, move |cx| {
                 // The panel was closed by its own button.
                 let _ = view.update(cx, |this, cx| {
                     this.close_preview(cx);
@@ -295,9 +296,6 @@ impl LauncherView {
     /// scratchpad's unsent text; the tiles are told they are hidden. Needs no window: the
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
-        // Before the preview closes: the window may be gone, and Quick Look must not use it.
-        #[cfg(target_os = "macos")]
-        crate::quicklook::detach();
         self.panel = None;
         self.end_preview(cx);
         self.recorder = None;
@@ -339,7 +337,7 @@ impl LauncherView {
         theme::sync(window, cx);
         strip::send_env(&mut self.strip, &mut self.core.borrow_mut(), window, cx);
         let input = views::rehome::input(&self.input, |s| s.placeholder(PLACEHOLDER), window, cx);
-        self._window_subscriptions = Self::watch_window(&input, window, cx);
+        self._window_subscriptions = Self::watch_window(&input, self.window_number, window, cx);
         self.input = input;
         for entry in self.stack.entries_mut() {
             entry.state.rehome(entry.instance, &entry.view, window, cx);

@@ -167,6 +167,9 @@ impl LauncherView {
     /// The window goes: the preview closes, and the answers it waits for will find no
     /// window (the next showing asks anew).
     pub(super) fn end_preview(&mut self, cx: &mut App) {
+        // Before the preview closes: the window may be gone, and Quick Look must not use it.
+        #[cfg(target_os = "macos")]
+        crate::quicklook::detach(self.window_number);
         self.close_preview(cx);
         self.preview_orphan = None;
     }
