@@ -1,0 +1,491 @@
+//! My Schedule, Calendars, the add-link form and the event detail, over a temp config file
+//! and cache, with the clock fixed and fetches faked (no network, no thread).
+
+use chrono::{DateTime, TimeZone, Utc};
+use chrono_tz::Europe::Berlin;
+use tomakast_core::{
+    Accessory, Effect, FieldKind, FieldValue, Icon, Item, ItemId, ItemKind, ListView, Module,
+    Settings, ToastKind, View, ViewEvent, ViewId,
+};
+use tomakast_module_calendar::views::{
+    add_link_view, calendars_view, detail_markdown, event_view, schedule_view,
+};
+use tomakast_module_calendar::{
+    Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus, Occurrence,
+    OpenWith, State, link_key, modules_with,
+};
+
+const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
+const NEW_LINK: &str = "https://example.com/cal.ics";
+
+const ICS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nX-WR-CALNAME:Work\r\n\
+BEGIN:VEVENT\r\nUID:a@x\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261208T090000Z\r\n\
+DTEND:20261208T093000Z\r\nSUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Monday 2026-12-07, 09:40 in Berlin.
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 7, 8, 40, 0).unwrap()
+}
+
+fn no_open(_: &str) -> anyhow::Result<()> {
+    Ok(())
+}
+
+fn fake_fetch(link: &str) -> Result<String, FetchError> {
+    if link == NEW_LINK {
+        Ok(ICS.to_owned())
+    } else if link.contains("html") {
+        Ok("<html></html>".to_owned())
+    } else {
+        Err(FetchError::NotACalendar)
+    }
+}
+
+fn env() -> Env {
+    Env {
+        now,
+        tz: Berlin,
+        open: no_open,
+        fetch: fake_fetch,
+    }
+}
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    config_file: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    cal: CalendarModule,
+}
+
+fn setup(config: &str) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, config).unwrap();
+    let data_dir = dir.path().join("data");
+    let (mut cal, _next) = modules_with(
+        CalendarConfig {
+            config_file: config_file.clone(),
+            data_dir: data_dir.clone(),
+        },
+        env(),
+    );
+    cal.load();
+    Setup {
+        _dir: dir,
+        config_file,
+        data_dir,
+        cal,
+    }
+}
+
+fn occ(id: &str, title: &str, start: DateTime<Utc>, minutes: i64) -> Occurrence {
+    Occurrence {
+        id: format!("{}:{id}:0", link_key(LINK)),
+        calendar: CalendarRef {
+            key: link_key(LINK),
+            name: "Work".into(),
+            color: Some("#3366ff".into()),
+        },
+        title: title.into(),
+        start,
+        end: start + chrono::Duration::minutes(minutes),
+        all_day: false,
+        location: Some("Room 4".into()),
+        notes: Some("Bring the *slides*\nand <b>coffee</b>".into()),
+        meeting: Some("https://meet.google.com/abc-defg-hij".into()),
+        cancelled: false,
+        declined: false,
+        open: OpenWith::Detail,
+    }
+}
+
+fn events() -> Vec<Occurrence> {
+    let utc = |d, h, m| Utc.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+    vec![
+        occ("standup", "Standup", utc(7, 8, 30), 30),
+        occ("later", "Review", utc(7, 14, 0), 60),
+        occ("tom", "Planning", utc(8, 9, 0), 30),
+        occ("wed", "Retro", utc(9, 9, 0), 30),
+    ]
+}
+
+fn with_state<T>(cal: &CalendarModule, f: impl FnOnce(&mut State) -> T) -> T {
+    let shared = cal.shared();
+    let mut state = shared.lock().unwrap();
+    f(&mut state)
+}
+
+fn inject(cal: &CalendarModule) {
+    with_state(cal, |s| {
+        s.settings.links = vec![LINK.to_string()];
+        s.links = vec![LinkStatus::new(LINK)];
+        s.links[0].name = Some("Work".into());
+        s.feeds.insert(link_key(LINK), events());
+    });
+}
+
+fn item(local: &str) -> Item {
+    Item {
+        id: ItemId::new("calendar", local),
+        title: local.into(),
+        subtitle: None,
+        keywords: Vec::new(),
+        icon: None,
+        kind: ItemKind::Command,
+        actions: Vec::new(),
+        source: None,
+    }
+}
+
+fn chosen(cal: &mut CalendarModule, view: &str, row: &str, action: &str) -> Vec<Effect> {
+    cal.on_view_event(
+        &ViewId(view.into()),
+        ViewEvent::ActionChosen {
+            row_id: row.into(),
+            action_id: action.into(),
+        },
+    )
+    .unwrap()
+}
+
+fn submit(cal: &mut CalendarModule, link: &str) -> Vec<Effect> {
+    cal.on_view_event(
+        &ViewId("calendar/add-link".into()),
+        ViewEvent::FormSubmitted {
+            values: vec![("link".into(), FieldValue::Text(link.into()))],
+        },
+    )
+    .unwrap()
+}
+
+fn links_in(config_file: &std::path::Path) -> Vec<String> {
+    Settings::load(config_file).unwrap().calendar.links
+}
+
+fn action_ids(actions: &[tomakast_core::Action]) -> Vec<&str> {
+    actions.iter().map(|a| a.id.as_str()).collect()
+}
+
+fn form_error(effects: &[Effect]) -> Option<String> {
+    effects.iter().find_map(|e| match e {
+        Effect::UpdateView(View::Form(form)) => form.fields[0].error.clone(),
+        _ => None,
+    })
+}
+
+fn schedule(cal: &CalendarModule) -> ListView {
+    with_state(cal, |st| schedule_view(st))
+}
+
+#[test]
+fn schedule_rows() {
+    let s = setup("");
+    inject(&s.cal);
+    let view = schedule(&s.cal);
+    assert_eq!(view.id.0, "calendar/schedule");
+    let mut seen: Vec<String> = Vec::new();
+    for sec in view.rows.iter().filter_map(|r| r.section.clone()) {
+        if !seen.contains(&sec) {
+            seen.push(sec);
+        }
+    }
+    assert_eq!(seen, ["Today", "Tomorrow", "Wednesday"]);
+    let standup = &view.rows[0];
+    assert_eq!(standup.title, "Standup");
+    assert_eq!(standup.subtitle.as_deref(), Some("Room 4"));
+    assert_eq!(
+        standup.accessories,
+        [
+            Accessory::Text("09:30\u{2013}10:00".into()),
+            Accessory::Tag("Now".into())
+        ]
+    );
+    assert_eq!(standup.icon, Some(Icon::Color("#3366ff".into())));
+    assert_eq!(
+        view.rows[1].accessories,
+        [Accessory::Text("15:00\u{2013}16:00".into())]
+    );
+    let md = standup.detail_markdown.as_deref().unwrap();
+    for part in [
+        "Standup",
+        "Monday, 7 December",
+        "Work",
+        "Room 4",
+        "meet.google.com",
+        "slides",
+    ] {
+        assert!(md.contains(part), "{part} in {md}");
+    }
+    assert_eq!(
+        action_ids(&standup.actions),
+        ["join", "open", "copy-link", "copy-details", "refresh"]
+    );
+    let refresh = standup.actions.last().unwrap();
+    assert_eq!(refresh.title, "Refresh Calendars");
+    assert_eq!(refresh.shortcut.as_deref(), Some("mod+r"));
+}
+
+#[test]
+fn schedule_without_sources_offers_connect() {
+    let mut s = setup("");
+    let view = schedule(&s.cal);
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].title, "Connect a Calendar");
+    let effects = chosen(&mut s.cal, "calendar/schedule", &view.rows[0].id, "open");
+    let [Effect::PushView(View::List(calendars))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(calendars.id.0, "calendar/calendars");
+}
+
+#[test]
+fn schedule_action_runs_the_event_action() {
+    let mut s = setup("");
+    inject(&s.cal);
+    let view = schedule(&s.cal);
+    let row = view.rows[0].id.clone();
+    let effects = chosen(&mut s.cal, "calendar/schedule", &row, "copy-link");
+    assert!(matches!(&effects[0], Effect::CopyText(t) if t.contains("meet.google.com")));
+    let effects = chosen(&mut s.cal, "calendar/schedule", &row, "open");
+    let [Effect::PushView(View::Detail(detail))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert!(detail.id.0.starts_with("calendar/event:"));
+}
+
+#[test]
+fn commands_push_their_views() {
+    let mut s = setup("");
+    let effects = s.cal.run_action(&item("schedule"), "open").unwrap();
+    assert!(
+        matches!(effects.as_slice(), [Effect::PushView(View::List(v))] if v.id.0 == "calendar/schedule")
+    );
+    let effects = s.cal.run_action(&item("calendars"), "open").unwrap();
+    assert!(
+        matches!(effects.as_slice(), [Effect::PushView(View::List(v))] if v.id.0 == "calendar/calendars")
+    );
+    // An open schedule is refreshed on the tick, a closed one is not.
+    let effects = s.cal.on_wake(tomakast_module_calendar::TICK).unwrap();
+    assert!(
+        effects.iter().any(
+            |e| matches!(e, Effect::UpdateView(View::List(v)) if v.id.0 == "calendar/schedule")
+        )
+    );
+    s.cal
+        .on_view_event(&ViewId("calendar/schedule".into()), ViewEvent::Closed)
+        .unwrap();
+    let effects = s.cal.on_wake(tomakast_module_calendar::TICK).unwrap();
+    assert!(
+        !effects.iter().any(
+            |e| matches!(e, Effect::UpdateView(View::List(v)) if v.id.0 == "calendar/schedule")
+        )
+    );
+}
+
+#[test]
+fn calendars_rows() {
+    let s = setup("");
+    inject(&s.cal);
+    let other = "https://example.org/secret/x.ics";
+    with_state(&s.cal, |st| {
+        st.links[0].updated = Some(now() - chrono::Duration::minutes(3));
+        st.links.push(LinkStatus::new(other));
+        st.links[1].error = Some("Could not reach the calendar".into());
+        st.settings.links.push(other.into());
+    });
+    let view = with_state(&s.cal, |st| calendars_view(st));
+    assert_eq!(view.id.0, "calendar/calendars");
+    assert_eq!(view.rows[0].title, "Add Calendar Link\u{2026}");
+    assert_eq!(view.rows[1].title, "Work");
+    assert_eq!(
+        view.rows[1].accessories,
+        [Accessory::Text("Updated 3 min ago".into())]
+    );
+    assert_eq!(view.rows[2].title, "example.org");
+    assert_eq!(
+        view.rows[2].accessories,
+        [Accessory::Tag("Could not reach the calendar".into())]
+    );
+    assert_eq!(
+        action_ids(&view.rows[1].actions),
+        ["hide", "remove", "refresh"]
+    );
+    assert_eq!(view.rows[1].id, link_key(LINK));
+    let text = format!("{:?}", view.rows);
+    assert!(!text.contains("secret"), "{text}");
+    with_state(&s.cal, |st| st.settings.hidden.push(link_key(LINK)));
+    let view = with_state(&s.cal, |st| calendars_view(st));
+    assert_eq!(
+        action_ids(&view.rows[1].actions),
+        ["show", "remove", "refresh"]
+    );
+}
+
+#[test]
+fn add_form_has_the_link_field() {
+    let form = add_link_view(Some("Nope".into()));
+    assert_eq!(form.id.0, "calendar/add-link");
+    assert_eq!(form.submit_title, "Add Calendar");
+    assert_eq!(form.fields[0].id, "link");
+    assert_eq!(form.fields[0].label, "Calendar link");
+    assert_eq!(form.fields[0].error.as_deref(), Some("Nope"));
+    assert!(matches!(&form.fields[0].kind, FieldKind::Text { .. }));
+}
+
+#[test]
+fn adding_link_saves_after_fetch() {
+    let mut s = setup("");
+    let effects = submit(&mut s.cal, &format!("  {NEW_LINK}  "));
+    assert_eq!(links_in(&s.config_file), [NEW_LINK]);
+    assert!(effects.contains(&Effect::PopView));
+    assert!(effects.iter().any(|e| matches!(e,
+        Effect::Toast(t) if t.kind == ToastKind::Success && t.title == "Added Work")));
+    // The feed is cached and its events are in already.
+    assert!(Cache::new(&s.data_dir).load(NEW_LINK).is_some());
+    with_state(&s.cal, |st| {
+        assert_eq!(st.links.len(), 1);
+        assert_eq!(st.links[0].name.as_deref(), Some("Work"));
+        assert!(st.links[0].updated.is_some());
+        assert_eq!(st.occurrences().len(), 1);
+    });
+}
+
+#[test]
+fn adding_bad_link_keeps_form() {
+    let mut s = setup("");
+    let effects = submit(&mut s.cal, "https://example.com/other.ics");
+    assert!(links_in(&s.config_file).is_empty());
+    assert_eq!(
+        form_error(&effects).as_deref(),
+        Some("This link is not a calendar")
+    );
+    assert!(!effects.contains(&Effect::PopView));
+    // A body that does not parse is the same error.
+    let effects = submit(&mut s.cal, "https://example.com/html.ics");
+    assert_eq!(
+        form_error(&effects).as_deref(),
+        Some("This link is not a calendar")
+    );
+    // And http is refused without a fetch.
+    let effects = submit(&mut s.cal, "http://example.com/cal.ics");
+    assert!(form_error(&effects).is_some());
+    assert!(links_in(&s.config_file).is_empty());
+}
+
+#[test]
+fn adding_duplicate_link_is_refused() {
+    let mut s = setup(&format!("[calendar]\nlinks = [\"{NEW_LINK}\"]\n"));
+    let effects = submit(&mut s.cal, "webcal://example.com/cal.ics");
+    assert_eq!(
+        form_error(&effects).as_deref(),
+        Some("This calendar is already added")
+    );
+    assert_eq!(links_in(&s.config_file), [NEW_LINK]);
+}
+
+#[test]
+fn removing_link_drops_cache() {
+    let mut s = setup(&format!("[calendar]\nlinks = [\"{NEW_LINK}\"]\n"));
+    let cache = Cache::new(&s.data_dir);
+    cache.store(NEW_LINK, ICS).unwrap();
+    s.cal.run_action(&item("calendars"), "open").unwrap();
+    let effects = chosen(
+        &mut s.cal,
+        "calendar/calendars",
+        &link_key(NEW_LINK),
+        "remove",
+    );
+    assert!(links_in(&s.config_file).is_empty());
+    assert!(cache.load(NEW_LINK).is_none());
+    with_state(&s.cal, |st| assert!(st.links.is_empty()));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::UpdateView(View::List(_))))
+    );
+}
+
+#[test]
+fn hide_and_show_write_the_config() {
+    let mut s = setup(&format!("[calendar]\nlinks = [\"{NEW_LINK}\"]\n"));
+    let key = link_key(NEW_LINK);
+    chosen(&mut s.cal, "calendar/calendars", &key, "hide");
+    assert_eq!(
+        Settings::load(&s.config_file).unwrap().calendar.hidden,
+        std::slice::from_ref(&key)
+    );
+    with_state(&s.cal, |st| {
+        assert_eq!(st.settings.hidden, std::slice::from_ref(&key))
+    });
+    chosen(&mut s.cal, "calendar/calendars", &key, "show");
+    assert!(
+        Settings::load(&s.config_file)
+            .unwrap()
+            .calendar
+            .hidden
+            .is_empty()
+    );
+}
+
+#[test]
+fn feed_text_is_escaped_and_keeps_line_breaks() {
+    let mut o = occ("x", "*Big* [one](http://e.com)", now(), 30);
+    o.notes = Some("# not a heading\nline two\n\n1. item\n<img src=x>".into());
+    let md = detail_markdown(&o, Berlin);
+    assert!(md.contains("\\*Big\\*"), "{md}");
+    assert!(md.contains("\\[one\\]\\(http://e.com\\)"), "{md}");
+    assert!(
+        md.contains("\\# not a heading\\\nline two\n\n1\\. item\\\n\\<img src=x\\>"),
+        "{md}"
+    );
+    let view = event_view(&o, Berlin);
+    assert_eq!(view.markdown, md);
+    assert_eq!(view.title, "*Big* [one](http://e.com)");
+}
+
+#[test]
+fn link_status_debug_hides_the_link() {
+    let mut status = LinkStatus::new(LINK);
+    status.name = Some("Work".into());
+    let text = format!("{status:?}");
+    assert!(
+        !text.contains("private-secret") && !text.contains("example.com"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&link_key(LINK)[..8]) && text.contains("Work"),
+        "{text}"
+    );
+}
+
+#[test]
+fn duplicate_links_in_the_config_load_once() {
+    let s = setup(&format!(
+        "[calendar]\nlinks = [\"{NEW_LINK}\", \"webcal://example.com/cal.ics\", \"{LINK}\"]\n"
+    ));
+    with_state(&s.cal, |st| {
+        assert_eq!(st.links.len(), 2);
+        assert_eq!(st.settings.links, [NEW_LINK, LINK]);
+    });
+}
+
+#[test]
+fn cached_feed_reports_when_it_was_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        format!("[calendar]\nlinks = [\"{NEW_LINK}\"]\n"),
+    )
+    .unwrap();
+    Cache::new(dir.path()).store(NEW_LINK, ICS).unwrap();
+    let (mut cal, _next) = modules_with(
+        CalendarConfig {
+            config_file,
+            data_dir: dir.path().to_owned(),
+        },
+        env(),
+    );
+    cal.load();
+    with_state(&cal, |st| assert!(st.links[0].updated.is_some()));
+}

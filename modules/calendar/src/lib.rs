@@ -7,6 +7,7 @@
 pub mod agenda;
 pub mod fetch;
 pub mod ics;
+pub mod links_config;
 pub mod meeting;
 pub mod model;
 pub mod next;
@@ -21,7 +22,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use tomakast_core::{
-    Action, Effect, Icon, Item, ItemId, ItemKind, Module, ModuleContext, Settings,
+    Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, Module, ModuleContext, Settings,
+    Toast, ToastKind, View, ViewEvent, ViewId,
 };
 
 pub use fetch::{Cache, FetchError, LinkError, fetch, link_key, normalize_link};
@@ -100,6 +102,9 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         config_mtime: None,
         refresher: None,
         tick_stop: None,
+        ctx: None,
+        schedule_open: false,
+        calendars_open: false,
     };
     (calendar, NextEventModule { shared })
 }
@@ -114,6 +119,11 @@ pub struct CalendarModule {
     refresher: Option<Refresher>,
     /// Dropped with the module: the tick thread ends.
     tick_stop: Option<mpsc::Sender<()>>,
+    /// For a toast sent while an action is still running.
+    ctx: Option<ModuleContext>,
+    /// My Schedule / Calendars are on screen: the tick updates them in place.
+    schedule_open: bool,
+    calendars_open: bool,
 }
 
 impl CalendarModule {
@@ -153,13 +163,208 @@ impl CalendarModule {
         };
         let feeds: Vec<_> = added
             .iter()
-            .filter_map(|link| state::read_cached(&self.cache, link, &env).map(|f| (link, f)))
+            .filter_map(|link| {
+                let feed = state::read_cached(&self.cache, link, &env)?;
+                Some((link, feed, self.cache.modified(link)))
+            })
             .collect();
         let mut state = state::lock(&self.shared);
-        for (link, feed) in feeds {
+        for (link, feed, stored) in feeds {
             state.store_feed(link, feed);
+            // Offline, the row still says when the copy it shows was fetched.
+            if let Some(status) = state.status_mut(link) {
+                status.updated = stored.map(DateTime::<Utc>::from);
+            }
         }
         !added.is_empty()
+    }
+}
+
+fn toast(kind: ToastKind, title: &str) -> Effect {
+    Effect::Toast(Toast {
+        kind,
+        title: title.into(),
+        message: None,
+    })
+}
+
+fn redraw() -> [Effect; 2] {
+    [
+        Effect::RedrawWidget("next".into()),
+        Effect::RedrawWidget("today".into()),
+    ]
+}
+
+impl CalendarModule {
+    fn push_calendars(&mut self) -> Effect {
+        self.calendars_open = true;
+        Effect::PushView(View::List(views::calendars_view(&state::lock(
+            &self.shared,
+        ))))
+    }
+
+    /// The open views, rebuilt.
+    fn open_views(&self) -> Vec<Effect> {
+        let state = state::lock(&self.shared);
+        let mut effects = Vec::new();
+        if self.schedule_open {
+            effects.push(Effect::UpdateView(View::List(views::schedule_view(&state))));
+        }
+        if self.calendars_open {
+            effects.push(Effect::UpdateView(View::List(views::calendars_view(
+                &state,
+            ))));
+        }
+        effects
+    }
+
+    fn refresh(&self) -> Vec<Effect> {
+        if let Some(refresher) = &self.refresher {
+            refresher.poke();
+        }
+        vec![toast(ToastKind::Success, "Refreshing calendars")]
+    }
+
+    fn schedule_action(&mut self, row_id: &str, action_id: &str) -> Vec<Effect> {
+        if action_id == "refresh" {
+            return self.refresh();
+        }
+        if row_id == views::CONNECT_ROW {
+            return vec![self.push_calendars()];
+        }
+        let found = {
+            let state = state::lock(&self.shared);
+            views::schedule_occurrence_id(row_id).and_then(|id| {
+                let found = state.occurrences().into_iter().find(|o| o.id == id);
+                found.map(|o| (o, state.env))
+            })
+        };
+        let Some((occurrence, env)) = found else {
+            let mut effects = self.open_views();
+            effects.push(toast(ToastKind::Error, "This event is gone"));
+            return effects;
+        };
+        next::run_event_action(&occurrence, action_id, &env).unwrap_or_else(|err| {
+            vec![Effect::Toast(Toast {
+                kind: ToastKind::Error,
+                title: "Cannot do that".into(),
+                message: Some(format!("{err:#}")),
+            })]
+        })
+    }
+
+    fn calendars_action(&mut self, row_id: &str, action_id: &str) -> Vec<Effect> {
+        match action_id {
+            "add" => return vec![Effect::PushView(View::Form(views::add_link_view(None)))],
+            "refresh" => return self.refresh(),
+            _ => {}
+        }
+        let status = state::lock(&self.shared)
+            .links
+            .iter()
+            .find(|s| link_key(&s.link) == row_id)
+            .cloned();
+        let Some(status) = status else {
+            let mut effects = self.open_views();
+            effects.push(toast(ToastKind::Error, "This calendar is gone"));
+            return effects;
+        };
+        let file = &self.config.config_file;
+        let done = match action_id {
+            "hide" => links_config::set_hidden(file, row_id, true).map(|()| None),
+            "show" => links_config::set_hidden(file, row_id, false).map(|()| None),
+            "remove" => links_config::remove_link(file, &status.link)
+                .and_then(|()| links_config::set_hidden(file, row_id, false))
+                .map(|()| {
+                    self.cache.remove(&status.link);
+                    let name = status
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| state::link_host(&status.link));
+                    Some(toast(ToastKind::Success, &format!("Removed {name}")))
+                }),
+            other => {
+                tracing::warn!(action = other, "calendar: unknown Calendars action");
+                return Vec::new();
+            }
+        };
+        match done {
+            Ok(toast) => {
+                self.reload();
+                next::publish(&mut state::lock(&self.shared));
+                let mut effects = self.open_views();
+                effects.extend(toast);
+                effects.extend(redraw());
+                effects
+            }
+            Err(_) => {
+                // The error may quote the file, links included: not shown, not logged.
+                tracing::warn!("calendar: could not write the config file");
+                vec![toast(ToastKind::Error, "Cannot change the calendars")]
+            }
+        }
+    }
+
+    /// The add-link form's submit: checks the link, fetches it and saves it once it parses as
+    /// a calendar; otherwise the form stays with the reason under the field.
+    fn submit_link(&mut self, text: &str) -> Vec<Effect> {
+        let fail = |message: &str| {
+            vec![
+                Effect::UpdateView(View::Form(views::add_link_view(Some(message.into())))),
+                toast(ToastKind::Error, message),
+            ]
+        };
+        let link = match normalize_link(text) {
+            Ok(link) => link,
+            Err(LinkError::NotHttps) => return fail("Only https calendar links are supported"),
+            Err(LinkError::NotALink) => return fail("This is not a calendar link"),
+        };
+        let (env, listed) = {
+            let state = state::lock(&self.shared);
+            (state.env, state.settings.links.contains(&link))
+        };
+        if listed {
+            return fail("This calendar is already added");
+        }
+        // The fetch below blocks this worker (the 30 s timeout bounds it), so the progress
+        // toast goes out first, through the context.
+        if let Some(ctx) = &self.ctx {
+            ctx.emit(vec![toast(
+                ToastKind::Progress,
+                "Checking the link\u{2026}",
+            )]);
+        }
+        let body = match (env.fetch)(&link) {
+            Ok(body) => body,
+            Err(err) => return fail(&err.to_string()),
+        };
+        let Ok(feed) = state::read_feed(&body, &link, &env) else {
+            return fail(&FetchError::NotACalendar.to_string());
+        };
+        if let Err(err) = self.cache.store(&link, &body) {
+            tracing::warn!(calendar = %feed.name, %err, "calendar: could not cache the feed");
+        }
+        if links_config::add_link(&self.config.config_file, &link).is_err() {
+            // The error may quote the file, links included: not shown, not logged.
+            tracing::warn!("calendar: could not write the config file");
+            return fail("Could not save the link to the config file");
+        }
+        self.reload();
+        let name = feed.name.clone();
+        {
+            let mut state = state::lock(&self.shared);
+            state.store_feed(&link, feed);
+            if let Some(status) = state.status_mut(&link) {
+                status.updated = Some((env.now)());
+                status.error = None;
+            }
+            next::publish(&mut state);
+        }
+        let mut effects = vec![Effect::PopView];
+        effects.extend(self.open_views());
+        effects.push(toast(ToastKind::Success, &format!("Added {name}")));
+        effects.extend(redraw());
+        effects
     }
 }
 
@@ -253,16 +458,49 @@ impl Module for CalendarModule {
             Cache::new(&self.config.data_dir),
             move || wake.wake(REFRESHED),
         );
+        self.ctx = Some(ctx.clone());
         self.tick_stop = Some(start_tick(ctx, refresher.clone()));
         self.refresher = Some(refresher);
     }
 
     fn run_action(&mut self, item: &Item, action_id: &str) -> anyhow::Result<Vec<Effect>> {
-        // The My Schedule and Calendars views come with the next change.
-        anyhow::bail!(
-            "calendar: {} has no view yet ({action_id})",
-            item.id.as_str()
-        )
+        match (item.id.as_str(), action_id) {
+            ("calendar/schedule", "open") => {
+                self.schedule_open = true;
+                Ok(vec![Effect::PushView(View::List(views::schedule_view(
+                    &state::lock(&self.shared),
+                )))])
+            }
+            ("calendar/calendars", "open") => Ok(vec![self.push_calendars()]),
+            _ => anyhow::bail!("calendar: {} has no action {action_id:?}", item.id.as_str()),
+        }
+    }
+
+    fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+        match (view.0.as_str(), event) {
+            (views::SCHEDULE_VIEW, ViewEvent::Closed) => {
+                self.schedule_open = false;
+                Ok(Vec::new())
+            }
+            (views::CALENDARS_VIEW, ViewEvent::Closed) => {
+                self.calendars_open = false;
+                Ok(Vec::new())
+            }
+            (views::SCHEDULE_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
+                Ok(self.schedule_action(&row_id, &action_id))
+            }
+            (views::CALENDARS_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
+                Ok(self.calendars_action(&row_id, &action_id))
+            }
+            (views::ADD_LINK_VIEW, ViewEvent::FormSubmitted { values }) => {
+                let text = values.into_iter().find_map(|(id, value)| match value {
+                    FieldValue::Text(text) if id == views::LINK_FIELD => Some(text),
+                    _ => None,
+                });
+                Ok(self.submit_link(&text.unwrap_or_default()))
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// The minute tick and a finished refresh: `[calendar]` is read again when the config
@@ -281,10 +519,9 @@ impl Module for CalendarModule {
             refresher.poke();
         }
         next::publish(&mut state::lock(&self.shared));
-        Ok(vec![
-            Effect::RedrawWidget("next".into()),
-            Effect::RedrawWidget("today".into()),
-        ])
+        let mut effects = self.open_views();
+        effects.extend(redraw());
+        Ok(effects)
     }
 }
 

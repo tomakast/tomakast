@@ -15,6 +15,7 @@ tempfile.workspace = true
 ureq.workspace = true
 tracing.workspace = true
 url.workspace = true
+toml_edit.workspace = true
 # ICS parsing and recurrence expansion (RRULE, RDATE, EXDATE, RECURRENCE-ID overrides,
 # VTIMEZONE names: IANA, Windows, Olson paths, X-LIC-LOCATION). Without `jmap`: no JSCalendar.
 calcard = { version = "=0.3.14", default-features = false }

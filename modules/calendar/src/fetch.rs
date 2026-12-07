@@ -157,6 +157,13 @@ impl Cache {
         Ok(())
     }
 
+    /// When the cached copy was written.
+    pub fn modified(&self, link: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.path(link))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
     pub fn remove(&self, link: &str) {
         let _ = std::fs::remove_file(self.path(link));
     }

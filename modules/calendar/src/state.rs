@@ -12,7 +12,7 @@ use tomakast_core::ModuleContext;
 
 use crate::Env;
 use crate::agenda::day_start;
-use crate::fetch::{Cache, link_key};
+use crate::fetch::{Cache, link_key, normalize_link};
 use crate::ics::parse_feed;
 use crate::model::Occurrence;
 
@@ -20,7 +20,7 @@ use crate::model::Occurrence;
 const WINDOW_DAYS: i64 = 8;
 
 /// One `[calendar] links` entry as the module last saw it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LinkStatus {
     pub link: String,
     /// The feed's name (`X-WR-CALNAME`, else the link's host); `None` until a feed was read.
@@ -31,8 +31,21 @@ pub struct LinkStatus {
     pub error: Option<String>,
 }
 
+/// Names the calendar, never the link.
+impl std::fmt::Debug for LinkStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.name.clone().unwrap_or_else(|| link_host(&self.link));
+        f.debug_struct("LinkStatus")
+            .field("calendar", &name)
+            .field("key", &&link_key(&self.link)[..8])
+            .field("updated", &self.updated)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
 impl LinkStatus {
-    fn new(link: &str) -> LinkStatus {
+    pub fn new(link: &str) -> LinkStatus {
         LinkStatus {
             link: link.to_owned(),
             name: None,
@@ -94,7 +107,8 @@ impl State {
 
     /// Takes `settings`: links no longer listed lose their status and events, new ones get a
     /// fresh status. Returns the new links.
-    pub fn apply_settings(&mut self, settings: CalendarSettings) -> Vec<String> {
+    pub fn apply_settings(&mut self, mut settings: CalendarSettings) -> Vec<String> {
+        settings.links = unique_links(settings.links);
         let mut old = std::mem::take(&mut self.links);
         let mut added = Vec::new();
         self.links = settings
@@ -128,6 +142,19 @@ impl State {
     pub fn status_mut(&mut self, link: &str) -> Option<&mut LinkStatus> {
         self.links.iter_mut().find(|s| s.link == link)
     }
+}
+
+/// `links` in their normalized form (an entry that does not normalize stays as written), each
+/// once: a hand-edited duplicate is one calendar.
+fn unique_links(links: Vec<String>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for link in links {
+        let link = normalize_link(&link).unwrap_or(link);
+        if !unique.contains(&link) {
+            unique.push(link);
+        }
+    }
+    unique
 }
 
 /// A link's feed as the module keeps it.
