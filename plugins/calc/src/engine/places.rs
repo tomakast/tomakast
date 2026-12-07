@@ -29,12 +29,39 @@ thread_local! {
     static CITIES: OnceCell<Cities> = const { OnceCell::new() };
 }
 
-/// The latitude and longitude of the city named `text` (any case, English or Russian).
+/// The latitude and longitude of the city named `text` (any case, English or Russian). A
+/// name that starts with `Saint` the list may write `St.`, and the other way round: `Saint
+/// Louis` and `St Louis` are St. Louis. The name as written is tried first, so `St
+/// Petersburg`, a name of Saint Petersburg, stays that city.
 pub fn city(text: &str) -> Option<Point> {
     CITIES.with(|cities| {
-        let place = cities.get_or_init(Cities::builtin).find(text)?;
+        let cities = cities.get_or_init(Cities::builtin);
+        let place = cities
+            .find(text)
+            .or_else(|| saints(text).find_map(|name| cities.find(&name)))?;
         Some((place.latitude, place.longitude))
     })
+}
+
+/// The other spellings of a name that starts with `Saint`, `St` or `St.` (any case): `St.`
+/// first, then `Saint`.
+fn saints(text: &str) -> impl Iterator<Item = String> {
+    let (first, rest) = text.trim().split_once(' ').unwrap_or(("", ""));
+    let saint = ["saint", "st", "st."]
+        .iter()
+        .any(|w| first.eq_ignore_ascii_case(w));
+    ["St.", "Saint"]
+        .into_iter()
+        .filter(move |_| saint && !rest.is_empty())
+        .map(move |prefix| format!("{prefix} {rest}"))
+}
+
+/// The city named by `words`, read from at most [`MAX_WORDS`] of them (more name none).
+pub fn city_of(words: &[String]) -> Option<Point> {
+    if word_count(words) > MAX_WORDS {
+        return None;
+    }
+    city(&words.join(" "))
 }
 
 /// The great-circle distance between two places, in km.
@@ -66,26 +93,26 @@ pub fn split_cities(words: &[String]) -> Option<(Point, Point)> {
     if word_count(words) > 2 * MAX_WORDS + 1 {
         return None;
     }
-    splits(words)
-        .filter(|&i| word_count(&words[..i]) <= MAX_WORDS)
-        .filter(|&i| word_count(&words[i + 1..]) <= MAX_WORDS)
-        .find_map(|i| {
-            Some((
-                city(&words[..i].join(" "))?,
-                city(&words[i + 1..].join(" "))?,
-            ))
-        })
+    splits(words).find_map(|i| Some((city_of(&words[..i])?, city_of(&words[i + 1..])?)))
 }
 
-/// Why `words` name no two cities: the first part that is not a city, or the missing split.
+/// Why `words` name no two cities: the first part that is not a city, the city missing
+/// after the last word (`Paris to`), or the missing split.
 pub fn split_error(words: &[String]) -> String {
     let Some(i) = splits(words).next() else {
-        return "expected 'to' or 'and' between two cities".into();
+        let last = words.last().filter(|_| words.len() > 1);
+        return match last.and_then(|w| {
+            ["to", "and"]
+                .into_iter()
+                .find(|s| w.eq_ignore_ascii_case(s))
+        }) {
+            Some(sep) => format!("expected a city after '{sep}'"),
+            None => "expected 'to' or 'and' between two cities".into(),
+        };
     };
     for part in [&words[..i], &words[i + 1..]] {
-        let name = part.join(" ");
-        if city(&name).is_none() {
-            return format!("unknown city '{name}'");
+        if city_of(part).is_none() {
+            return format!("unknown city '{}'", part.join(" "));
         }
     }
     "unknown city".into()

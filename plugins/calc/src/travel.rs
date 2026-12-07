@@ -9,7 +9,8 @@
 //! session by (mode, from, to) to 4 decimals; a failed one is forgotten when the route is
 //! searched again, so that it is retried. Only the pending route's answer redraws its tile.
 //! One route request is in flight at a time, so that routes never take all of the host's
-//! concurrent requests from the rate feeds: a route due meanwhile is fetched once it answers.
+//! concurrent requests from the rate feeds: a route due meanwhile is fetched once it answers,
+//! or once it is forgotten, [`WATCHDOG_S`] after it started with no answer.
 //!
 //! This module holds the state and decides; `lib.rs` makes the calls (timers, `http`,
 //! `location`), so that all of it runs in native tests.
@@ -31,6 +32,13 @@ pub const USER_AGENT: &str = concat!("tomakast-calc/", env!("CARGO_PKG_VERSION")
 
 /// What a route's search tile shows while its answer is awaited.
 pub const WAITING: &str = "…";
+
+/// How long a route request may wait for its answer before it is forgotten, in seconds: the
+/// host gives up on a request after 30, and its `http-done` could still be lost.
+pub const WATCHDOG_S: i64 = 35;
+
+/// What a route whose request was forgotten shows.
+const FORGOTTEN: &str = "Routing request failed";
 
 /// The OSRM request of `mode` from `from` to `to` (latitude, longitude; OSRM wants longitude
 /// first), the coordinates rounded to 4 decimals (about 11 m).
@@ -94,10 +102,12 @@ pub fn format(seconds: f64, metres: f64) -> String {
     format!("{time} · {}", km_text(metres / 1000.0))
 }
 
-/// A distance in km: whole km grouped by 3 (`1 051 km`), one decimal below 10 km (`4.2 km`).
+/// A distance in km: whole km grouped by 3 (`1 051 km`), one decimal below 10 km (`4.2 km`),
+/// by the distance rounded to that decimal (9.96 km is `10 km`).
 pub fn km_text(km: f64) -> String {
-    if km < 10.0 {
-        format!("{km:.1} km")
+    let tenths = (km * 10.0).round() / 10.0;
+    if tenths < 10.0 {
+        format!("{tenths:.1} km")
     } else {
         format!("{} km", group(&format!("{km:.0}")))
     }
@@ -150,12 +160,16 @@ pub enum Next {
 pub struct Travel {
     /// Answers by route, for the session: the time and distance, or why there is none.
     cache: HashMap<Key, Result<(f64, f64), String>>,
-    /// The requests that wait for their answer, and their routes.
-    requests: HashMap<RequestId, Key>,
+    /// The requests that wait for their answer, their routes and when they started (unix
+    /// seconds).
+    requests: HashMap<RequestId, (Key, i64)>,
     /// The route of the latest search, if it answered one.
     pending: Option<Route>,
     /// The search's rest timer, while it runs.
     pub rest: Option<TimerId>,
+    /// The one-shot timer of the request in flight, which [`expire`](Self::expire)s it when
+    /// no answer came.
+    pub watchdog: Option<TimerId>,
     /// The pending route waits for the location to be fetched.
     locating: bool,
     /// The last location the launcher told, or why it knows none; `None` before any.
@@ -239,9 +253,38 @@ impl Travel {
         self.pending.and_then(|route| self.due(&route))
     }
 
-    /// The fetch of `key` started as `request`.
-    pub fn started(&mut self, request: RequestId, key: Key) {
-        self.requests.insert(request, key);
+    /// The fetch of `key` started as `request` at `now` (unix seconds).
+    pub fn started(&mut self, request: RequestId, key: Key, now: i64) {
+        self.requests.insert(request, (key, now));
+    }
+
+    /// Whether `timer` is the watchdog's; if so it no longer runs.
+    pub fn watchdog_fired(&mut self, timer: TimerId) -> bool {
+        let fired = self.watchdog == Some(timer);
+        if fired {
+            self.watchdog = None;
+        }
+        fired
+    }
+
+    /// Forgets the requests that have waited [`WATCHDOG_S`] or more at `now`: their routes
+    /// failed (until searched again), and the next route may be fetched. Returns whether the
+    /// search's tile shows one of them.
+    pub fn expire(&mut self, now: i64) -> bool {
+        let stale: Vec<RequestId> = self
+            .requests
+            .iter()
+            .filter(|(_, (_, started))| now - started >= WATCHDOG_S)
+            .map(|(request, _)| *request)
+            .collect();
+        let mut shown = false;
+        for request in stale {
+            if let Some((key, _)) = self.requests.remove(&request) {
+                self.cache.insert(key, Err(FORGOTTEN.into()));
+                shown |= self.is_pending(key);
+            }
+        }
+        shown
     }
 
     /// The fetch of `key` could not start: `why` is its answer until the route is searched
@@ -263,7 +306,7 @@ impl Travel {
         request: RequestId,
         answer: Result<(f64, f64), String>,
     ) -> Option<bool> {
-        let key = self.requests.remove(&request)?;
+        let (key, _) = self.requests.remove(&request)?;
         self.cache.insert(key, answer);
         Some(self.is_pending(key))
     }
@@ -356,6 +399,54 @@ mod tests {
         assert_eq!(format(1500.0, 18_000.0), "25 min · 18 km");
         assert_eq!(format(7200.0, 150_000.0), "2 h · 150 km");
         assert_eq!(format(10.0, 50.0), "< 1 min · 0.1 km");
+        // Rounded first, then written: 9.96 km is 10 km, not `10.0 km`.
+        assert_eq!(km_text(9.96), "10 km");
+        assert_eq!(km_text(9.94), "9.9 km");
+        assert_eq!(km_text(9.95), "10 km");
+        assert_eq!(km_text(10.4), "10 km");
+        assert_eq!(km_text(0.04), "0.0 km");
+    }
+
+    /// An answer that never comes (a lost `http-done`) would hold every later route back:
+    /// a request older than 35 s is forgotten, its route says it failed, and the route the
+    /// search waits on is fetched.
+    #[test]
+    fn a_request_unanswered_for_35_s_is_forgotten() {
+        let mut t = Travel::default();
+        let first = by_car(Some(PARIS));
+        t.searched(Some(first));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key, 1_000);
+        let second = Route {
+            from: Some(BERLIN),
+            to: PARIS,
+            mode: Mode::Car,
+        };
+        t.searched(Some(second));
+        assert_eq!(t.rested(), Next::Nothing);
+        assert!(!t.expire(1_034));
+        assert!(t.asked(1));
+        assert_eq!(t.next_due(), None);
+        // Not the search's route: its tile does not change, but the search's is fetched.
+        assert!(!t.expire(1_035));
+        assert!(!t.asked(1));
+        assert_eq!(t.next_due(), Some(Key::new(Mode::Car, BERLIN, PARIS)));
+        assert_eq!(t.shown(&first), "Routing request failed");
+        // A late answer is no route's.
+        assert_eq!(t.answered(1, parse(200, OK)), None);
+        // The search's own route: its tile says so, and a new search retries it.
+        let mut t = Travel::default();
+        t.searched(Some(first));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(2, key, 1_000);
+        assert!(t.expire(1_100));
+        assert_eq!(t.shown(&first), "Routing request failed");
+        assert!(t.searched(Some(first)));
+        assert_eq!(t.rested(), Next::Fetch(key));
     }
 
     #[test]
@@ -386,7 +477,7 @@ mod tests {
             panic!("a fetch");
         };
         assert_eq!(key.url(), url(Mode::Car, PARIS, BERLIN));
-        t.started(7, key);
+        t.started(7, key, 0);
         assert!(t.asked(7));
         // Asked already: another rest fetches nothing.
         assert!(t.searched(Some(route)));
@@ -408,7 +499,7 @@ mod tests {
         let Next::Fetch(key) = t.rested() else {
             panic!("a fetch");
         };
-        t.started(1, key);
+        t.started(1, key, 0);
         t.searched(None);
         assert_eq!(t.rested(), Next::Nothing);
         assert_eq!(t.answered(1, parse(200, OK)), Some(false));
@@ -424,7 +515,7 @@ mod tests {
         let Next::Fetch(key) = t.rested() else {
             panic!("a fetch");
         };
-        t.started(1, key);
+        t.started(1, key, 0);
         assert_eq!(t.answered(1, parse(503, b"")), Some(true));
         assert_eq!(t.shown(&route), "Routing server error 503");
         // Copy falls back to the straight-line distance.
@@ -432,7 +523,7 @@ mod tests {
         assert!(t.searched(Some(route)));
         assert_eq!(t.shown(&route), WAITING);
         assert_eq!(t.rested(), Next::Fetch(key));
-        assert!(t.failed(key, "Routing request failed".into()));
+        assert!(t.failed(key, FORGOTTEN.into()));
         assert_eq!(t.shown(&route), "Routing request failed");
     }
 
@@ -452,13 +543,13 @@ mod tests {
         let Next::Fetch(key) = t.rested() else {
             panic!("a fetch");
         };
-        t.started(1, key);
+        t.started(1, key, 0);
         assert!(t.searched(Some(second)));
         assert_eq!(t.rested(), Next::Nothing);
         assert_eq!(t.answered(1, parse(200, OK)), Some(false));
         let due = t.next_due().expect("the second route");
         assert_eq!(due, Key::new(Mode::Car, BERLIN, PARIS));
-        t.started(2, due);
+        t.started(2, due, 0);
         assert_eq!(t.next_due(), None);
         // A third route searched while the second is in flight waits for its rest first.
         let third = by_car(Some(BERLIN));
@@ -474,7 +565,7 @@ mod tests {
         let Next::Fetch(key) = t.rested() else {
             panic!("a fetch");
         };
-        t.started(1, key);
+        t.started(1, key, 0);
         t.searched(Some(second));
         assert_eq!(t.rested(), Next::Nothing);
         t.searched(None);

@@ -51,7 +51,7 @@ thread_local! {
     /// A zone that replaces the launcher's: native tests set it, since only the launcher can
     /// answer `local-time-zone`.
     static ZONE: Cell<Option<ZoneId>> = const { Cell::new(None) };
-    /// The same for the `rem_base` preference.
+    /// The same for the `rem-base` preference.
     static REM: Cell<Option<f64>> = const { Cell::new(None) };
     /// The sheets whose pad is on screen, and the revision the launcher last sent for each:
     /// an update that no edit asked for must carry it, or the launcher drops it.
@@ -110,10 +110,13 @@ impl Plugin for Calc {
     fn on_event(event: Event) -> Result<Vec<Effect>, String> {
         let (view_id, event) = match event {
             Event::View(ViewTarget { view_id, event }) => (view_id, event),
-            // The time zone or `rem_base` changed.
+            // The time zone or `rem-base` changed.
             Event::PreferencesChanged => return Ok(open_pad_updates()),
             Event::TimerFired(timer) if travel::with(|t| t.rest_fired(timer)) => {
                 return Ok(travel_rested());
+            }
+            Event::TimerFired(timer) if travel::with(|t| t.watchdog_fired(timer)) => {
+                return Ok(routes_expired());
             }
             Event::TimerFired(timer) => {
                 rates::with(|feeds| feeds.timer_fired(timer, sheets::unix_now()));
@@ -199,31 +202,31 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     // A Home tile's actions copy what it shows now.
     let live = || with_context(|ctx| views::home_parts(result, input, ctx)).0;
     match action_id.as_str() {
-        "copy" => vec![Effect::copy_text(result)],
-        "copy-both" => vec![Effect::copy_text(format!("{input} = {result}"))],
+        "copy" => copy(result, result),
+        "copy-both" => copy(result, format!("{input} = {result}")),
         // The unrounded result of the input, else (it is no math now) what was shown.
         "copy-raw" => {
             let raw = with_context(|ctx| views::raw_for(input, ctx)).0;
-            vec![Effect::copy_text(raw.unwrap_or_else(|| result.to_owned()))]
+            copy(result, raw.unwrap_or_else(|| result.to_owned()))
         }
         "copy-raw-live" => {
             let parts = live();
             let raw = with_context(|ctx| views::raw_for(&parts.input, ctx)).0;
-            vec![Effect::copy_text(raw.unwrap_or(parts.result))]
+            copy(&parts.result, raw.unwrap_or_else(|| parts.result.clone()))
         }
-        "refresh-rates" => match rates::with(|feeds| feeds.refresh_now(sheets::unix_now())) {
+        "refresh-rates" => match rates::with(rates::Feeds::refresh_now) {
             Ok(()) => Vec::new(),
             Err(why) => vec![Effect::toast(Toast::error(format!(
                 "Rates not updated: {why}"
             )))],
         },
-        "copy-live" => vec![Effect::copy_text(live().result)],
+        "copy-live" => {
+            let parts = live();
+            copy(&parts.result, parts.result.clone())
+        }
         "copy-both-live" => {
             let parts = live();
-            vec![Effect::copy_text(format!(
-                "{} = {}",
-                parts.input, parts.result
-            ))]
+            copy(&parts.result, format!("{} = {}", parts.input, parts.result))
         }
         id => views::COLOR_ACTIONS
             .iter()
@@ -232,6 +235,15 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
             .map(|text| vec![Effect::copy_text(text)])
             .unwrap_or_default(),
     }
+}
+
+/// Copies `text`, made of the tile's `result`; while a route's travel time is awaited (the
+/// result is [`travel::WAITING`]) there is nothing to copy yet, and a toast says so.
+fn copy(result: &str, text: impl Into<String>) -> Vec<Effect> {
+    if result == travel::WAITING {
+        return vec![Effect::toast(Toast::error("Nothing to copy yet"))];
+    }
+    vec![Effect::copy_text(text)]
 }
 
 /// A search answered `route`, or no route: it waits for the query to rest before its fetch,
@@ -249,8 +261,10 @@ fn travel_searched(route: Option<Route>) {
     }
 }
 
-/// The search's query rested: its route is fetched, or the location asked for first.
+/// The search's query rested: its route is fetched, or the location asked for first. A
+/// request left without an answer for too long is forgotten first, as on its watchdog.
 fn travel_rested() -> Vec<Effect> {
+    let expired = travel::with(|t| t.expire(sheets::unix_now()));
     let changed = match travel::with(travel::Travel::rested) {
         travel::Next::Fetch(key) => fetch_route(key),
         travel::Next::Locate => match location::request() {
@@ -259,7 +273,15 @@ fn travel_rested() -> Vec<Effect> {
         },
         travel::Next::Nothing => false,
     };
-    redraw_if(changed)
+    redraw_if(expired || changed)
+}
+
+/// The watchdog of a route request fired: a request with no answer by now is forgotten, its
+/// route says it failed, and the route the search waits on is fetched.
+fn routes_expired() -> Vec<Effect> {
+    let shown = travel::with(|t| t.expire(sheets::unix_now()));
+    let failed = travel::with(|t| t.next_due()).is_some_and(fetch_route);
+    redraw_if(shown || failed)
 }
 
 /// Starts the fetch of `key`. A fetch that cannot start is its answer; returns whether the
@@ -270,7 +292,15 @@ fn fetch_route(key: travel::Key) -> bool {
         .header("user-agent", travel::USER_AGENT);
     match http::fetch(&request) {
         Ok(id) => {
-            travel::with(|t| t.started(id, key));
+            travel::with(|t| t.started(id, key, sheets::unix_now()));
+            if let Some(old) = travel::with(|t| t.watchdog.take()) {
+                timers::cancel(old);
+            }
+            match timers::start(travel::WATCHDOG_S as u64 * 1000, false) {
+                Ok(timer) => travel::with(|t| t.watchdog = Some(timer)),
+                // The next rested search forgets the request all the same.
+                Err(e) => log::debug(&format!("starting the route watchdog failed: {e}")),
+            }
             false
         }
         Err(e) => {
@@ -344,30 +374,8 @@ fn sheet_event(s: &mut sheets::Sheets, id: &str, event: ViewEvent) -> Result<Vec
             Ok(s.closed(id))
         }
         ViewEvent::ActionChosen(ActionChosen { action_id, .. }) => match action_id.as_str() {
-            "copy-last" => {
-                let mut effects = s.flush();
-                let last = s
-                    .text(id)
-                    .map(|text| with_context(|ctx| views::last_result(&text, ctx)).0);
-                effects.push(match last {
-                    Ok(Some(result)) => Effect::copy_text(result),
-                    Ok(None) => Effect::toast(Toast::error("No result to copy")),
-                    Err(e) => failed(e),
-                });
-                Ok(effects)
-            }
-            "copy-last-raw" => {
-                let mut effects = s.flush();
-                let last = s
-                    .text(id)
-                    .map(|text| with_context(|ctx| views::last_raw_result(&text, ctx)).0);
-                effects.push(match last {
-                    Ok(Some(result)) => Effect::copy_text(result),
-                    Ok(None) => Effect::toast(Toast::error("No result to copy")),
-                    Err(e) => failed(e),
-                });
-                Ok(effects)
-            }
+            "copy-last" => Ok(copy_last(s, id, views::last_result)),
+            "copy-last-raw" => Ok(copy_last(s, id, views::last_raw_result)),
             "new" => {
                 let mut effects = s.flush();
                 match s.create().and_then(|new| push_sheet(s, &new)) {
@@ -389,6 +397,25 @@ fn sheet_event(s: &mut sheets::Sheets, id: &str, event: ViewEvent) -> Result<Vec
         },
         ViewEvent::QueryChanged(_) | ViewEvent::FormSubmitted(_) => Ok(Vec::new()),
     }
+}
+
+/// Copy Last Result of sheet `id`, its last result written by `written` (shown or raw), after
+/// saving what waits.
+fn copy_last(
+    s: &mut sheets::Sheets,
+    id: &str,
+    written: fn(&str, &Context) -> Option<String>,
+) -> Vec<Effect> {
+    let mut effects = s.flush();
+    let last = s
+        .text(id)
+        .map(|text| with_context(|ctx| written(&text, ctx)).0);
+    effects.push(match last {
+        Ok(Some(result)) => Effect::copy_text(result),
+        Ok(None) => Effect::toast(Toast::error("No result to copy")),
+        Err(e) => failed(e),
+    });
+    effects
 }
 
 /// An action on the history row of sheet `id`.
@@ -464,12 +491,18 @@ fn with_context<R>(f: impl FnOnce(&Context) -> R) -> (R, Used) {
     })
 }
 
-/// The `rem_base` preference: a positive number of pixels, else 16.
+/// The `rem-base` preference ([`rem_pixels`]).
 fn rem_base() -> f64 {
     if let Some(px) = REM.get() {
         return px;
     }
-    preferences::get("rem-base")
+    rem_pixels(preferences::get("rem-base").as_deref())
+}
+
+/// What a `rem-base` value says `1 rem` is: a positive number of pixels, else (no value, not
+/// a number, zero or less) 16.
+fn rem_pixels(value: Option<&str>) -> f64 {
+    value
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|px| px.is_finite() && *px > 0.0)
         .unwrap_or(16.0)
@@ -517,5 +550,47 @@ mod tests {
         assert!(!due().crypto);
         sheet_pad("0", "1 btc in usd").unwrap();
         assert!(due().crypto);
+    }
+
+    /// Copying a route's tile before its answer came copies nothing, and says so.
+    #[test]
+    fn nothing_is_copied_while_a_route_is_awaited() {
+        assert_eq!(
+            format!("{:?}", copy(travel::WAITING, travel::WAITING)),
+            format!(
+                "{:?}",
+                vec![Effect::toast(Toast::error("Nothing to copy yet"))]
+            )
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                copy(travel::WAITING, format!("x = {}", travel::WAITING))
+            ),
+            format!(
+                "{:?}",
+                vec![Effect::toast(Toast::error("Nothing to copy yet"))]
+            )
+        );
+        assert_eq!(
+            format!("{:?}", copy("4", "2 + 2 = 4")),
+            format!("{:?}", vec![Effect::copy_text("2 + 2 = 4")])
+        );
+    }
+
+    #[test]
+    fn rem_base_values() {
+        for (value, px) in [
+            (None, 16.0),
+            (Some("10"), 10.0),
+            (Some(" 18.5 "), 18.5),
+            (Some("0"), 16.0),
+            (Some("-4"), 16.0),
+            (Some("big"), 16.0),
+            (Some("inf"), 16.0),
+            (Some("NaN"), 16.0),
+        ] {
+            assert_eq!(rem_pixels(value), px, "{value:?}");
+        }
     }
 }

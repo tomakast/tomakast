@@ -384,6 +384,32 @@ const UNITS: &[Entry] = &[
     (unit("em", Dim::Screen, 16.0), &["ems"]),
 ];
 
+/// The multipliers a number may take: the suffixes are written right after its digits (`10k`,
+/// `2bn`, read by the lexer), the words with or without a space (`5 million`, read by the
+/// parser).
+const MULTIPLIERS: [(&str, f64); 9] = [
+    ("k", 1e3),
+    ("K", 1e3),
+    ("M", 1e6),
+    ("bn", 1e9),
+    ("T", 1e12),
+    ("thousand", 1e3),
+    ("million", 1e6),
+    ("billion", 1e9),
+    ("trillion", 1e12),
+];
+
+/// The suffixes of [`MULTIPLIERS`], and its words.
+pub const SUFFIXES: &[(&str, f64)] = MULTIPLIERS.split_at(5).0;
+pub const MULTIPLIER_WORDS: &[(&str, f64)] = MULTIPLIERS.split_at(5).1;
+
+/// Whether `unit` is a pace counted in minutes (`min/km`, `min/mi`), which a clock time
+/// writes (`5:30 min/km`) and which prints as one. The dimension alone does not say it:
+/// `s/km` is a pace too, counted in seconds and printed as a number.
+pub fn minute_pace(unit: Unit) -> bool {
+    unit.dim == Dim::Pace && unit.name.split('/').next() == Some("min")
+}
+
 /// Looks a unit up by its canonical name or an alias, both case-sensitive.
 pub fn lookup(name: &str) -> Option<Unit> {
     lookup_ref(name).copied()
@@ -658,5 +684,23 @@ mod tests {
         );
         assert_eq!(convert(2.0, km, m), Some(2000.0));
         assert_eq!(convert(2.0, km, kg), None);
+    }
+
+    #[test]
+    fn minute_paces() {
+        for name in ["min/km", "min/mi", "min/mile"] {
+            assert!(minute_pace(lookup(name).unwrap()), "{name}");
+        }
+        for name in ["s/km", "km/h", "min", "mph"] {
+            assert!(!minute_pace(lookup(name).unwrap()), "{name}");
+        }
+        // Every pace is one or counts seconds.
+        for (unit, _) in UNITS.iter().filter(|(u, _)| u.dim == Dim::Pace) {
+            assert!(
+                minute_pace(*unit) || unit.name.starts_with("s/"),
+                "{}",
+                unit.name
+            );
+        }
     }
 }

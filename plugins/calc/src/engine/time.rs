@@ -203,9 +203,12 @@ fn add_span(z: &ZonedDateTime, span: Result<Span, jiff::Error>) -> Result<ZonedD
 
 /// `a - b` as a duration value: whole civil days between two dates (across a DST change
 /// too); otherwise exact, in days from one day up, else hours from one hour, else minutes.
-pub fn between(a: Moment, b: Moment) -> Value {
+pub fn between(a: Moment, b: Moment) -> Result<Value, String> {
     if a.date_only && b.date_only {
-        return Value::with_unit(civil_days(&b, &a) as f64, units::lookup("day"));
+        return Ok(Value::with_unit(
+            civil_days(&b, &a)? as f64,
+            units::lookup("day"),
+        ));
     }
     let seconds = (a.unix - b.unix) as f64;
     let unit = match seconds.abs() {
@@ -214,17 +217,17 @@ pub fn between(a: Moment, b: Moment) -> Value {
         _ => "min",
     };
     let unit = units::lookup(unit).expect("`day`, `h` and `min` are units");
-    Value::with_unit(seconds / unit.factor, Some(unit))
+    Ok(Value::with_unit(seconds / unit.factor, Some(unit)))
 }
 
 /// Calendar days from the date `a` shows to the date `b` shows.
-pub(crate) fn civil_days(a: &Moment, b: &Moment) -> i64 {
-    day_number(a).zip(day_number(b)).map_or(0, |(a, b)| b - a)
+pub(crate) fn civil_days(a: &Moment, b: &Moment) -> Result<i64, String> {
+    Ok(day_number(b)? - day_number(a)?)
 }
 
 /// Days since 1970-01-01 of the date `m` shows in its zone.
-fn day_number(m: &Moment) -> Option<i64> {
-    let date = zoned(m).ok()?.date();
+fn day_number(m: &Moment) -> Result<i64, String> {
+    let date = zoned(m)?.date();
     let (y, mo, d) = (
         i64::from(date.year()),
         i64::from(date.month()),
@@ -236,7 +239,7 @@ fn day_number(m: &Moment) -> Option<i64> {
     let yoe = y - era * 400;
     let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
+    Ok(era * 146_097 + doe - 719_468)
 }
 
 /// `days until 31 dec`: `day` and `week` count civil days from today, `workday` the Monday
@@ -244,15 +247,15 @@ fn day_number(m: &Moment) -> Option<i64> {
 /// now. A date written without a year that is already past means next year's (`roll`).
 pub fn until(ctx: &Context, unit: Unit, target: Moment, roll: bool) -> Result<Value, String> {
     let today = day(ctx, 0)?;
-    let target = if roll && civil_days(&today, &target) < 0 {
+    let target = if roll && civil_days(&today, &target)? < 0 {
         add(target, 1.0, unit_named("year"))?
     } else {
         target
     };
     let number = match unit.name {
-        "day" => civil_days(&today, &target) as f64,
-        "week" => civil_days(&today, &target) as f64 / 7.0,
-        "workday" => workdays(day(ctx, 1)?, add(target, 1.0, unit_named("day"))?) as f64,
+        "day" => civil_days(&today, &target)? as f64,
+        "week" => civil_days(&today, &target)? as f64 / 7.0,
+        "workday" => workdays(day(ctx, 1)?, add(target, 1.0, unit_named("day"))?)? as f64,
         _ => (target.unix - ctx.now) as f64 / unit.factor,
     };
     Ok(Value::with_unit(number, Some(unit)))
@@ -262,15 +265,15 @@ pub fn until(ctx: &Context, unit: Unit, target: Moment, roll: bool) -> Result<Va
 /// written without a year that is still to come means last year's (`roll`).
 pub fn since(ctx: &Context, unit: Unit, target: Moment, roll: bool) -> Result<Value, String> {
     let today = day(ctx, 0)?;
-    let target = if roll && civil_days(&today, &target) > 0 {
+    let target = if roll && civil_days(&today, &target)? > 0 {
         add(target, -1.0, unit_named("year"))?
     } else {
         target
     };
     let number = match unit.name {
-        "day" => civil_days(&target, &today) as f64,
-        "week" => civil_days(&target, &today) as f64 / 7.0,
-        "workday" => workdays(target, today) as f64,
+        "day" => civil_days(&target, &today)? as f64,
+        "week" => civil_days(&target, &today)? as f64 / 7.0,
+        "workday" => workdays(target, today)? as f64,
         _ => (ctx.now - target.unix) as f64 / unit.factor,
     };
     Ok(Value::with_unit(number, Some(unit)))
@@ -297,11 +300,11 @@ pub fn left(ctx: &Context, unit: Unit, current: Current) -> Result<Value, String
         Current::Year => (date.first_of_year(), Span::new().try_years(1)),
     };
     let end = on_civil(ctx, next_start(first, step)?)?;
-    let days = civil_days(&today, &end) - i64::from(current != Current::Today);
+    let days = civil_days(&today, &end)? - i64::from(current != Current::Today);
     let number = match unit.name {
         "day" => days as f64,
         "week" => days as f64 / 7.0,
-        "workday" => workdays(day(ctx, 1)?, end) as f64,
+        "workday" => workdays(day(ctx, 1)?, end)? as f64,
         _ => (end.unix - ctx.now) as f64 / unit.factor,
     };
     Ok(Value::with_unit(number, Some(unit)))
@@ -321,7 +324,7 @@ pub fn workdays_in(ctx: &Context, month: Option<u8>, year: Option<i32>) -> Resul
         None => Span::new().try_years(1),
     };
     let end = next_start(first, step)?;
-    let count = workdays(on_civil(ctx, first)?, on_civil(ctx, end)?);
+    let count = workdays(on_civil(ctx, first)?, on_civil(ctx, end)?)?;
     Ok(Value::with_unit(count as f64, Some(unit_named("workday"))))
 }
 
@@ -333,15 +336,13 @@ fn next_start(first: Date, step: Result<Span, jiff::Error>) -> Result<Date, Stri
 
 /// The Monday to Friday days in `[from, to)` by the civil dates they show; negative when
 /// `to` comes first.
-pub fn workdays(from: Moment, to: Moment) -> i64 {
-    let (Some(a), Some(b)) = (day_number(&from), day_number(&to)) else {
-        return 0;
-    };
-    if b < a {
+pub fn workdays(from: Moment, to: Moment) -> Result<i64, String> {
+    let (a, b) = (day_number(&from)?, day_number(&to)?);
+    Ok(if b < a {
         -weekdays_between(b, a)
     } else {
         weekdays_between(a, b)
-    }
+    })
 }
 
 /// The Monday to Friday days among the day numbers `[a, b)`, `a <= b`.
@@ -360,7 +361,7 @@ fn weekday_of(day_number: i64) -> i64 {
 /// The first `weekday` on or after the date `m`: `from monday to friday` ends on the Friday
 /// of that Monday's week.
 pub fn weekday_from(m: Moment, weekday: u8) -> Result<Moment, String> {
-    let from = day_number(&m).map_or(0, weekday_of);
+    let from = weekday_of(day_number(&m)?);
     let offset = (i64::from(weekday) - from).rem_euclid(7);
     add(m, offset as f64, unit_named("day"))
 }
@@ -377,7 +378,7 @@ pub enum Which {
 /// The date of a weekday (`0` is Monday) in the user's zone.
 pub fn weekday(ctx: &Context, weekday: u8, which: Which) -> Result<Moment, String> {
     let today = day(ctx, 0)?;
-    let now = day_number(&today).map_or(0, weekday_of);
+    let now = weekday_of(day_number(&today)?);
     let weekday = i64::from(weekday);
     let offset = match which {
         Which::Coming => (weekday - now).rem_euclid(7),
@@ -497,5 +498,31 @@ fn year_text(z: &ZonedDateTime) -> String {
     match z.year() {
         y if y < 0 => format!(" -{:04}", -i32::from(y)),
         y => format!(" {y:04}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A moment jiff cannot show: the helpers say so rather than count from day 0.
+    #[test]
+    fn day_counts_of_a_moment_out_of_range_are_errors() {
+        let good = Moment {
+            unix: 1_795_099_320,
+            zone: zones::utc(),
+            date_only: true,
+        };
+        let bad = Moment {
+            unix: i64::MAX,
+            ..good
+        };
+        let out = Some(OUT_OF_RANGE.to_string());
+        assert_eq!(weekday_from(bad, 4).err(), out);
+        assert_eq!(workdays(good, bad).err(), out);
+        assert_eq!(workdays(bad, good).err(), out);
+        assert_eq!(civil_days(&good, &bad).err(), out);
+        assert_eq!(between(bad, good).err(), out);
+        assert_eq!(workdays(good, good), Ok(0));
     }
 }

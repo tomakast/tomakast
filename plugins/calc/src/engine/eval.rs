@@ -22,6 +22,12 @@ pub struct Env {
     pub percents: HashSet<String>,
     /// Whether `prev` is a percentage.
     pub prev_percent: bool,
+    /// The variables that hold a colour written in hex (`c = #44faae`), which an operation
+    /// writes in hex as it does the literal (`darken c by 10%`), while alone it shows as
+    /// `rgb()`.
+    pub hexes: HashSet<String>,
+    /// Whether `prev` is a colour written in hex.
+    pub prev_hex: bool,
 }
 
 /// Rejects NaN and infinity so that no later step quietly turns them into a wrong number.
@@ -81,7 +87,28 @@ pub fn is_percent(env: &Env, e: &Expr) -> bool {
     }
 }
 
+/// A colour written in hex: a literal (`#44faae`), or a variable or `prev` that holds one.
+pub fn written_hex(env: &Env, e: &Expr) -> bool {
+    match e {
+        Expr::Lit(Value::Color(_)) => true,
+        Expr::Name(name) if env.vars.contains_key(name) => env.hexes.contains(name),
+        Expr::Name(name) if matches!(name.as_str(), "prev" | "ans") => env.prev_hex,
+        _ => false,
+    }
+}
+
+/// Evaluates a line's expression. A travel time (`time from Paris to Berlin by car`) is a
+/// value only as the whole of it, which search fetches and shows: inside anything else it is
+/// an error ([`value`]).
 pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
+    match e {
+        Expr::Route(route) => Ok(Value::Route(*route)),
+        _ => value(env, ctx, e),
+    }
+}
+
+/// Evaluates an expression that is not a whole line's travel time.
+fn value(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
     match e {
         Expr::Lit(v) => Ok(*v),
         Expr::Radix(n) => plain(*n),
@@ -91,19 +118,19 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         }
         Expr::Juxtaposed(name) => Err(format!("unexpected '{name}'")),
         Expr::Neg(inner) => {
-            let v = eval(env, ctx, inner)?;
+            let v = value(env, ctx, inner)?;
             let what = if is_color(&v) { "color" } else { "date" };
             let (n, unit) = quantity(&v, &format!("cannot negate a {what}"))?;
             with_unit(-n, unit)
         }
-        Expr::Factorial(inner) => match eval(env, ctx, inner)?.quantity() {
+        Expr::Factorial(inner) => match value(env, ctx, inner)?.quantity() {
             Some((n, None)) if n.fract() == 0.0 && (0.0..=170.0).contains(&n) => {
                 plain((1..=n as u32).map(f64::from).product())
             }
             _ => Err("factorial needs a whole number from 0 to 170".into()),
         },
         Expr::Percent(inner) => {
-            let (n, unit) = quantity(&eval(env, ctx, inner)?, PERCENT_PLAIN)?;
+            let (n, unit) = quantity(&value(env, ctx, inner)?, PERCENT_PLAIN)?;
             if unit.is_some() {
                 return Err(PERCENT_PLAIN.into());
             }
@@ -113,8 +140,8 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             if !is_percent(env, left) {
                 return Err("'of' needs a percentage on its left".into());
             }
-            let (share, _) = quantity(&eval(env, ctx, left)?, PERCENT_PLAIN)?;
-            let whole = eval(env, ctx, right)?;
+            let (share, _) = quantity(&value(env, ctx, left)?, PERCENT_PLAIN)?;
+            let whole = value(env, ctx, right)?;
             if is_color(&whole) {
                 return Err(color_binary(Op::Mul));
             }
@@ -122,7 +149,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             with_unit(share * whole, unit)
         }
         Expr::Bin(op, left, right) => {
-            let (a, b) = (eval(env, ctx, left)?, eval(env, ctx, right)?);
+            let (a, b) = (value(env, ctx, left)?, value(env, ctx, right)?);
             if is_color(&a) || is_color(&b) {
                 return Err(color_binary(*op));
             }
@@ -137,12 +164,12 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             }
             binary(ctx, *op, a, b)
         }
-        Expr::Call(func, arg) => match eval(env, ctx, arg)?.quantity() {
+        Expr::Call(func, arg) => match value(env, ctx, arg)?.quantity() {
             Some(q) => call(*func, q),
             None => Err(format!("{} needs a plain number", func.name())),
         },
         Expr::CallN(func, args) => call_n(env, ctx, *func, args),
-        Expr::Nearest(inner, step) => match eval(env, ctx, inner)?.quantity() {
+        Expr::Nearest(inner, step) => match value(env, ctx, inner)?.quantity() {
             Some((n, unit)) => with_unit((n / step).round() * step, unit),
             None => Err("'to nearest' needs a number".into()),
         },
@@ -153,12 +180,13 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             let zone = target_zone(*target).expect("checked by the guard");
             Ok(Value::Moment(time::day_in(ctx, offset, zone)?))
         }
-        Expr::Convert(inner, target) => convert(ctx, eval(env, ctx, inner)?, *target),
+        Expr::Convert(inner, target) => convert(ctx, value(env, ctx, inner)?, *target),
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
         Expr::Distance(a, b) => Ok(Value::with_unit(places::km(*a, *b), units::lookup("km"))),
-        Expr::Route(route) => Ok(Value::Route(*route)),
+        // Only the whole line is a travel time (see `eval`): nothing calculates with one.
+        Expr::Route(_) => Err(ROUTE.into()),
         Expr::Clock { hour, minute, zone } => {
             let zone = zone.unwrap_or_else(|| home(ctx));
             Ok(Value::Moment(time::at_clock(ctx, *hour, *minute, zone)?))
@@ -173,7 +201,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             // coming (or, for `since`, the past) one.
             let (moment, roll) = match month_alone(env, target) {
                 Some(month) => (time::on_date(ctx, 1, month, None)?, true),
-                None => match eval(env, ctx, target)? {
+                None => match value(env, ctx, target)? {
                     Value::Moment(m) => (m, matches!(**target, Expr::Date { year: None, .. })),
                     _ => {
                         let word = if since { "since" } else { "until" };
@@ -193,8 +221,8 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Weekday(day, which) => Ok(Value::Moment(time::weekday(ctx, *day, *which)?)),
         Expr::Relative { duration, ago } => relative(env, ctx, duration, *ago),
         Expr::Interval(from, to) => between(env, ctx, from, to),
-        Expr::Later(base, span) => match eval(env, ctx, base)? {
-            moment @ Value::Moment(_) => moment_binary(Op::Add, moment, eval(env, ctx, span)?),
+        Expr::Later(base, span) => match value(env, ctx, base)? {
+            moment @ Value::Moment(_) => moment_binary(Op::Add, moment, value(env, ctx, span)?),
             // What `in` said before it could add, as a variable holding no date says.
             _ => Err("expected a unit after 'in'".into()),
         },
@@ -222,7 +250,7 @@ fn month_alone(env: &Env, e: &Expr) -> Option<u8> {
 /// `in 3 days`, `35 days ago`: a day or longer counts from today and gives a date, a shorter
 /// duration from now and gives a date and time (as `today + 3 days` and `now + 2 h` do).
 fn relative(env: &Env, ctx: &Context, duration: &Expr, ago: bool) -> Result<Value, String> {
-    let (n, unit) = match eval(env, ctx, duration)?.quantity() {
+    let (n, unit) = match value(env, ctx, duration)?.quantity() {
         Some((n, Some(unit))) if unit.dim == Dim::Time => (n, unit),
         _ => return Err("expected a duration".into()),
     };
@@ -244,10 +272,10 @@ const DAY: f64 = 86_400.0;
 /// `from monday to friday` is 4 days.
 fn between(env: &Env, ctx: &Context, from: &Expr, to: &Expr) -> Result<Value, String> {
     let clocks = matches!(from, Expr::Clock { .. }) && matches!(to, Expr::Clock { .. });
-    let start = eval(env, ctx, from)?;
+    let start = value(env, ctx, from)?;
     let end = match (&start, coming_weekday(env, to)) {
         (Value::Moment(a), Some(day)) if a.date_only => Value::Moment(time::weekday_from(*a, day)?),
-        _ => eval(env, ctx, to)?,
+        _ => value(env, ctx, to)?,
     };
     match (start, end) {
         (Value::Moment(a), Value::Moment(b)) => {
@@ -257,7 +285,7 @@ fn between(env: &Env, ctx: &Context, from: &Expr, to: &Expr) -> Result<Value, St
             } else {
                 b
             };
-            Ok(time::between(b, a))
+            time::between(b, a)
         }
         (a, b) => match (a.quantity(), b.quantity()) {
             (Some((a, None)), Some((b, None))) if a >= UNIX_FROM && b >= UNIX_FROM => {
@@ -291,7 +319,7 @@ const PERCENT_PLAIN: &str = "a percentage needs a plain number";
 fn phrase(env: &Env, ctx: &Context, phrase: Phrase, args: &[Expr]) -> Result<Value, String> {
     let word = phrase.word();
     let operand = |e: &Expr| -> Result<Quantity, String> {
-        eval(env, ctx, e)?
+        value(env, ctx, e)?
             .quantity()
             .ok_or_else(|| format!("'{word}' needs numbers"))
     };
@@ -356,7 +384,8 @@ fn phrase(env: &Env, ctx: &Context, phrase: Phrase, args: &[Expr]) -> Result<Val
             let k = period.per_year();
             with_unit(n * (1.0 + rate / k).powf(k * years), unit)
         }
-        _ => unreachable!("the parser gives each phrase its operands"),
+        // The parser gives each phrase its operands.
+        _ => Err(format!("'{word}' is missing a value")),
     }
 }
 
@@ -412,7 +441,7 @@ fn color_call(
     let plain_only = || format!("{} needs plain numbers", func.name());
     // The number of an argument and whether it was a percentage.
     let read = |e: &Expr, hue: bool| -> Result<(f64, bool), String> {
-        match eval(env, ctx, e)? {
+        match value(env, ctx, e)? {
             Value::Num {
                 number,
                 unit: Some(unit),
@@ -470,8 +499,8 @@ fn color_call(
     }))
 }
 
-/// An operation on colours. A colour written in hex keeps that form (alone it shows as
-/// `rgb()`); any other keeps its own.
+/// An operation on colours. A colour written in hex keeps that form, through a variable or
+/// `prev` too (alone it shows as `rgb()`); any other keeps its own.
 fn color_op(env: &Env, ctx: &Context, op: ColorOp, args: &[Expr]) -> Result<Value, String> {
     let word = op.word();
     // `hue = 20%` then `hue of 80`: a variable of the component's name wins.
@@ -481,11 +510,11 @@ fn color_op(env: &Env, ctx: &Context, op: ColorOp, args: &[Expr]) -> Result<Valu
     ) && env.vars.contains_key(word)
     {
         let of = Expr::Of(Box::new(Expr::Name(word.into())), Box::new(args[0].clone()));
-        return eval(env, ctx, &of);
+        return value(env, ctx, &of);
     }
     let colour = |e: &Expr| -> Result<Option<Color>, String> {
-        Ok(match (e, eval(env, ctx, e)?) {
-            (Expr::Lit(_), Value::Color(c)) => Some(Color {
+        Ok(match (e, value(env, ctx, e)?) {
+            (e, Value::Color(c)) if written_hex(env, e) => Some(Color {
                 form: Form::Hex,
                 ..c
             }),
@@ -496,7 +525,7 @@ fn color_op(env: &Env, ctx: &Context, op: ColorOp, args: &[Expr]) -> Result<Valu
     let one = |e: &Expr| colour(e)?.ok_or_else(|| format!("{word} needs a color"));
     // The share a percentage operand stands for.
     let share = |e: &Expr| -> Result<f64, String> {
-        match eval(env, ctx, e)?.quantity() {
+        match value(env, ctx, e)?.quantity() {
             Some((n, None)) if is_percent(env, e) => Ok(n),
             _ => Err(format!("{word} needs a percentage")),
         }
@@ -540,7 +569,8 @@ fn color_op(env: &Env, ctx: &Context, op: ColorOp, args: &[Expr]) -> Result<Valu
         (ColorOp::Saturation, [c]) => percent(color::hsl(&one(c)?).1),
         (ColorOp::Lightness, [c]) => percent(color::hsl(&one(c)?).2),
         (ColorOp::Alpha, [c]) => plain(one(c)?.a),
-        _ => unreachable!("the parser gives each colour operation its operands"),
+        // The parser gives each operation its operands.
+        _ => Err(format!("{word} is missing a value")),
     }
 }
 
@@ -561,6 +591,12 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
                 let n = screen_convert(ctx, number, unit, to, Some(ppi))?;
                 with_unit(n, Some(to))
             }
+            // Between two screen units the resolution says nothing (`16 px in rem at 96 ppi`).
+            Value::Num {
+                unit: Some(unit), ..
+            } if unit.dim == Dim::Screen && to.dim == Dim::Screen => {
+                convert(ctx, value, Target::Unit(to))
+            }
             Value::Num { .. } => Err("a resolution only applies between px and a length".into()),
             _ => convert(ctx, value, Target::Unit(to)),
         };
@@ -573,9 +609,6 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
     let of_color = |to: &str| Err(format!("cannot convert a color to {to}"));
     if let Value::Span(..) = value {
         return Err("cannot convert a week".into());
-    }
-    if let Value::Route(_) = value {
-        return Err(ROUTE.into());
     }
     match (target, value) {
         (Target::Color(form), Value::Color(c)) => Ok(Value::Color(Color { form, ..c })),
@@ -609,9 +642,8 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
                 _ => Err(format!("cannot convert a date to {}", first.name)),
             }
         }
-        (Target::Mixed(Parts::Units([None, ..])), _) => {
-            unreachable!("the parser gives the first unit")
-        }
+        // The parser gives the first unit.
+        (Target::Mixed(Parts::Units([None, ..])), _) => Err("expected a unit".into()),
         (Target::Sci, _) => match quantity {
             Some((n, None)) => Ok(Value::Sci(n)),
             _ => Err("scientific notation needs a plain number".into()),
@@ -744,7 +776,7 @@ fn screen_convert(
     let ppi = ppi.ok_or_else(|| format!("{} needs a resolution: add 'at 96 ppi'", screen.name))?;
     let inch = units::lookup("in").expect("`in` is a unit");
     let px = units::lookup("px").expect("`px` is a unit");
-    let (number, from, to) = (number, rescale(ctx, from), rescale(ctx, to));
+    let (from, to) = (rescale(ctx, from), rescale(ctx, to));
     let n = if from.dim == Dim::Screen {
         let inches = number * from.factor / ppi;
         units::convert(inches, inch, to)
@@ -780,9 +812,8 @@ fn moment_binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
         (_, Value::Span(..), _) | (_, _, Value::Span(..)) => {
             Err("cannot calculate with a week".into())
         }
-        (_, Value::Route(_), _) | (_, _, Value::Route(_)) => Err(ROUTE.into()),
         (Op::Add, Value::Moment(_), Value::Moment(_)) => Err("cannot add two dates".into()),
-        (Op::Sub, Value::Moment(x), Value::Moment(y)) => Ok(time::between(x, y)),
+        (Op::Sub, Value::Moment(x), Value::Moment(y)) => time::between(x, y),
         (Op::Add | Op::Sub, Value::Moment(m), other) => match time_unit(&other) {
             Some((n, unit)) => {
                 let n = if op == Op::Add { n } else { -n };
@@ -861,23 +892,22 @@ fn name_value(env: &Env, ctx: &Context, name: &str) -> Result<Value, String> {
         "prev" | "ans" => env.prev.ok_or_else(|| "no previous result".to_string()),
         _ => match env.vars.get(name) {
             Some(v) => Ok(*v),
-            None => match time_word(name) {
-                Some(None) => Ok(Value::Moment(time::now(ctx))),
-                Some(Some(offset)) => Ok(Value::Moment(time::day(ctx, offset)?)),
-                None if time::weekday_word(name).is_some() => {
-                    let day = time::weekday_word(name).expect("checked by the guard");
+            None => match (time_word(name), time::weekday_word(name)) {
+                (Some(None), _) => Ok(Value::Moment(time::now(ctx))),
+                (Some(Some(offset)), _) => Ok(Value::Moment(time::day(ctx, offset)?)),
+                (None, Some(day)) => {
                     Ok(Value::Moment(time::weekday(ctx, day, time::Which::Coming)?))
                 }
-                None if units::lookup(name).is_some() => {
+                _ if units::lookup(name).is_some() => {
                     Err(format!("'{name}' is a unit; put a number before it"))
                 }
-                None if currency::lookup(name).is_some() => {
+                _ if currency::lookup(name).is_some() => {
                     Err(format!("'{name}' is a currency; put a number before it"))
                 }
-                None if color::named(name).is_some() => Ok(Value::Color(
+                _ if color::named(name).is_some() => Ok(Value::Color(
                     color::named(name).expect("checked by the guard"),
                 )),
-                None => Err(format!("unknown name '{name}'")),
+                _ => Err(format!("unknown name '{name}'")),
             },
         },
     }
@@ -976,7 +1006,7 @@ fn call_n(env: &Env, ctx: &Context, func: FuncN, args: &[Expr]) -> Result<Value,
     let name = func.name();
     let mut values: Vec<Quantity> = Vec::new();
     for arg in args {
-        match eval(env, ctx, arg)?.quantity() {
+        match value(env, ctx, arg)?.quantity() {
             Some(q) => values.push(q),
             None => return Err(format!("{name} needs numbers")),
         }
