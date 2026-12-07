@@ -96,15 +96,17 @@ pub struct FilesConfig {
     pub data_dir: PathBuf,
     /// `~` of roots and subtitles.
     pub home: PathBuf,
-    /// `$XDG_CACHE_HOME/thumbnails`.
+    /// `$XDG_CACHE_HOME/thumbnails`; on macOS the module's own,
+    /// `<data_dir>/cache/files/thumbnails`.
     pub thumbnail_root: PathBuf,
     /// KDE's `recently-used.xbel` (Linux).
     pub recent_file: Option<PathBuf>,
 }
 
 impl FilesConfig {
-    /// The user's home folder, `$XDG_CACHE_HOME` (`~/.cache`) and, on Linux, `$XDG_DATA_HOME`
-    /// (`~/.local/share`); relative XDG paths are ignored, as the XDG spec asks. With no
+    /// The user's home folder, `$XDG_CACHE_HOME` (`~/.cache`; not on macOS, where the
+    /// thumbnails are under `data_dir`) and, on Linux, `$XDG_DATA_HOME` (`~/.local/share`);
+    /// relative XDG paths are ignored, as the XDG spec asks. With no
     /// absolute home folder `home` is empty, and the module starts nothing (see
     /// [`FilesModule`]).
     pub fn from_env(config_file: PathBuf, data_dir: PathBuf) -> FilesConfig {
@@ -116,9 +118,13 @@ impl FilesConfig {
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
         };
-        let thumbnail_root = env_dir("XDG_CACHE_HOME")
-            .unwrap_or_else(|| home.join(".cache"))
-            .join("thumbnails");
+        let thumbnail_root = if cfg!(target_os = "macos") {
+            data_dir.join("cache/files/thumbnails")
+        } else {
+            env_dir("XDG_CACHE_HOME")
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("thumbnails")
+        };
         let recent_file = cfg!(target_os = "linux").then(|| {
             env_dir("XDG_DATA_HOME")
                 .unwrap_or_else(|| home.join(".local/share"))

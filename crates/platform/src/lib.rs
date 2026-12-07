@@ -1,5 +1,6 @@
 //! OS integration: global hotkeys, autostart, opening URLs and files, icon themes, KWin's
-//! title-bar buttons, the desktop's fonts and its reduced-motion setting.
+//! title-bar buttons, the desktop's fonts and its reduced-motion setting, the system's
+//! thumbnails of files.
 
 pub mod autostart;
 pub mod bundle_info;
@@ -14,6 +15,7 @@ pub mod package;
 pub mod reveal;
 pub mod screens;
 pub mod system_fonts;
+pub mod thumbnails;
 
 pub use autostart::{set_autostart, set_autostart_in};
 pub use hotkeys::{
