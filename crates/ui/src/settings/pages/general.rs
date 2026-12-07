@@ -39,10 +39,11 @@ pub(super) fn general(view: &SettingsWindow, this: &WeakEntity<SettingsWindow>) 
             .row(switch_row(view, this, AUTOSTART))
             .row(config_file(view, this)),
     );
-    // Top-level keys, and those of `[launcher]`; a `location` or `home` that is not a table is
-    // on its own page.
+    // Top-level keys, and those of `[launcher]`; a `location`, `home` or `files` that is not a
+    // table is on its own page.
     with_unrecognized(page, view, this, |path| {
-        path[0] == "launcher" || (path.len() == 1 && path[0] != "location" && path[0] != "home")
+        path[0] == "launcher"
+            || (path.len() == 1 && !["location", "home", "files"].contains(&path[0].as_str()))
     })
 }
 

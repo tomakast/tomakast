@@ -1,8 +1,8 @@
 //! Editing `[hotkeys]` in `config.toml` without losing the user's comments and layout.
 
 use tomakast_core::settings_edit::{
-    ensure_config_file, remove_plugin_table, set_item_hotkey, set_key, set_plugin_enabled,
-    set_plugin_preference, write_config,
+    ListEdit, edit_list, ensure_config_file, remove_plugin_table, set_item_hotkey, set_key,
+    set_plugin_enabled, set_plugin_preference, write_config,
 };
 use tomakast_core::{Hotkey, ItemId, Settings};
 
@@ -300,4 +300,133 @@ fn the_calculators_time_zone_moves_to_location() {
     ] {
         assert_eq!(migrate(untouched), None, "{untouched}");
     }
+}
+
+const ROOTS: &[&str] = &["files", "roots"];
+
+fn home_only() -> Vec<String> {
+    vec!["~".to_string()]
+}
+
+#[test]
+fn a_list_entry_is_added_after_the_last_one_keeping_comments() {
+    let text = "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n]\nhidden = true\n";
+    let out = edit_list(text, ROOTS, ListEdit::Add("~/Projects"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n  \"~/Projects\",\n]\nhidden = true\n"
+    );
+}
+
+#[test]
+fn a_removed_list_entry_takes_its_line_and_leaves_the_comments_above() {
+    let text = "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n  \"~/P\",\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("/Volumes/x"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"~/P\",\n]\n"
+    );
+    let out = edit_list(text, ROOTS, ListEdit::Remove("~/P"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n]\n"
+    );
+}
+
+#[test]
+fn a_list_without_a_trailing_comma_gets_the_entry_on_a_line_of_its_own() {
+    let text = "[files]\nroots = [\n  \"~\" # home\n]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\n  \"~\", # home\n  \"/srv\",\n]\n");
+}
+
+#[test]
+fn a_one_line_list_stays_on_one_line() {
+    let text = "[files]\nexclude = [\"*.iso\",  \"target\"] # big ones\n";
+    let path = &["files", "exclude"];
+    let out = edit_list(text, path, ListEdit::Add("node_modules"), &[]).unwrap();
+    assert_eq!(
+        out,
+        "[files]\nexclude = [\"*.iso\", \"target\", \"node_modules\"] # big ones\n"
+    );
+    let out = edit_list(text, path, ListEdit::Remove("*.iso"), &[]).unwrap();
+    assert_eq!(out, "[files]\nexclude = [\"target\"] # big ones\n");
+}
+
+#[test]
+fn a_list_the_file_lacks_starts_from_the_default() {
+    let text = "# mine\n[launcher]\nhistory = false\n";
+    let out = edit_list(text, ROOTS, ListEdit::Add("~/Projects"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "# mine\n[launcher]\nhistory = false\n\n[files]\nroots = [\"~\", \"~/Projects\"]\n"
+    );
+    // A value of another type is replaced the same way.
+    let out = edit_list(
+        "[files]\nroots = 5\n",
+        ROOTS,
+        ListEdit::Add("/srv"),
+        &home_only(),
+    )
+    .unwrap();
+    assert_eq!(out, "[files]\nroots = [\"~\", \"/srv\"]\n");
+}
+
+#[test]
+fn removing_the_last_entry_writes_an_empty_list() {
+    let out = edit_list(
+        "[files]\nroots = [\"~\"]\n",
+        ROOTS,
+        ListEdit::Remove("~"),
+        &home_only(),
+    )
+    .unwrap();
+    assert_eq!(out, "[files]\nroots = []\n");
+    // Not removing the key, which would mean the default again.
+    let out = edit_list("", ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = []\n");
+}
+
+#[test]
+fn list_entries_are_found_by_their_text() {
+    let text = "[files]\nroots = [\"~\", \"/srv\", \"~\"]\n";
+    let out = edit_list(text, ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
+    assert_eq!(out, "[files]\nroots = [\"/srv\"]\n");
+    // Adding what is there, or removing what is not, changes nothing.
+    assert_eq!(
+        edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).unwrap(),
+        text
+    );
+    assert_eq!(
+        edit_list(text, ROOTS, ListEdit::Remove("/mnt"), &home_only()).unwrap(),
+        text
+    );
+    assert_eq!(
+        edit_list("", ROOTS, ListEdit::Add("~"), &home_only()).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn a_list_is_edited_in_the_form_it_is_written() {
+    let out = edit_list(
+        "files.roots = [\"~\"]\n",
+        ROOTS,
+        ListEdit::Add("/srv"),
+        &home_only(),
+    )
+    .unwrap();
+    assert_eq!(out, "files.roots = [\"~\", \"/srv\"]\n");
+    let text = "files = { roots = [\"~\"], hidden = true }\n";
+    let out = edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).unwrap();
+    assert_eq!(
+        out,
+        "files = { roots = [\"~\", \"/srv\"], hidden = true }\n"
+    );
+}
+
+#[test]
+fn a_list_in_a_broken_file_is_not_edited() {
+    let text = "[launcher]\nautostart = \"yes\"\n";
+    assert!(edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).is_err());
 }

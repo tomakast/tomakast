@@ -8195,6 +8195,7 @@ dependencies = [
  "fontdb",
  "futures-util",
  "global-hotkey",
+ "globset",
  "gpui-kit",
  "gpui-pre-wgpu",
  "iana-time-zone",

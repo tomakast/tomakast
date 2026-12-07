@@ -791,6 +791,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -807,6 +808,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About",
             "Plugins",
             "Weather",
@@ -837,6 +839,7 @@ fn no_plugin_pages_when_the_folder_cannot_be_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About",
             "Plugins"
         ]
@@ -4590,6 +4593,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
         "Calendar",
         "Hotkeys",
         "Widgets",
+        "Files",
         "About",
         "Plugins",
         "Calculator",
@@ -4840,6 +4844,7 @@ fn every_sidebar_entry_has_an_icon(cx: &mut TestAppContext) {
         ("Calendar", "calendar"),
         ("Hotkeys", "keyboard"),
         ("Widgets", "layout-grid"),
+        ("Files", "file-search"),
         ("About", "info"),
         ("Plugins", "puzzle"),
         ("Calculator", "C"),
@@ -4891,6 +4896,7 @@ fn search_filters_and_shows_the_empty_state(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -4970,6 +4976,7 @@ fn esc_on_an_empty_query_goes_on_to_the_window(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -5725,4 +5732,210 @@ fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
     click(cx, &format!("Size of {}", widget("Next event", 1)));
     assert!(has_label(cx, "Quarter"));
     assert!(!has_label(cx, "Double"));
+}
+
+/// The Files page sits after Widgets (the Home page) and before About.
+#[gpui_kit::test]
+fn files_page_is_after_widgets_before_about(cx: &mut TestAppContext) {
+    let _s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(
+        pages(cx),
+        [
+            "General",
+            "Launcher",
+            "Appearance",
+            "Location",
+            "Calendar",
+            "Hotkeys",
+            "Widgets",
+            "Files",
+            "About"
+        ]
+    );
+    assert!(has_label(cx, "Files in search results"));
+}
+
+#[gpui_kit::test]
+fn files_page_shows_switches_and_lists_from_the_file(cx: &mut TestAppContext) {
+    let _s = setup(
+        cx,
+        "[files]\nin_root = false\nhidden = true\nroots = [\"~/Projects\", \"/srv/data\"]\nexclude = [\"*.iso\", \"~/Games\"]\n",
+    );
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(checked(cx, "Files in search results"), Some(false));
+    assert_eq!(checked(cx, "Hidden files"), Some(true));
+    assert_eq!(checked(cx, "Respect .gitignore"), Some(true));
+    assert!(has_text(cx, "~/Projects"));
+    assert!(has_text(cx, "/srv/data"));
+    assert!(has_label(cx, "Remove ~/Projects from Folders"));
+    assert!(has_label(cx, "Remove /srv/data from Folders"));
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+    assert!(has_label(cx, "Remove ~/Games from Excluded"));
+    assert!(has_label(cx, "Reset Folders"));
+    assert!(has_label(cx, "Reset Excluded"));
+    assert!(has_label(cx, "Reset Hidden files"));
+    assert!(!has_label(cx, "Reset Respect .gitignore"));
+}
+
+/// A folder picked under the home folder is written with `~`, after the list's entries; the
+/// file's comments stay.
+#[gpui_kit::test]
+fn files_add_folder_writes_tilde_path_keeping_comments(cx: &mut TestAppContext) {
+    let s = setup(cx, "# my files\n[files]\nroots = [\"~\"] # home\n");
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Add folder to Folders");
+    assert!(cx.did_prompt_for_paths());
+    let home = std::env::home_dir().expect("a home folder");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![home.join("Projects")])
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\n"
+    );
+    assert!(has_label(cx, "Remove ~/Projects from Folders"));
+
+    // The Excluded list's own picker; a cancelled one writes nothing.
+    click(cx, "Add folder to Excluded");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\n"
+    );
+    click(cx, "Add folder to Excluded");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/srv/cache")]));
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\nexclude = [\"/srv/cache\"]\n"
+    );
+}
+
+/// Removing writes the list without the entry; removing the last one writes an empty list,
+/// not the default.
+#[gpui_kit::test]
+fn files_remove_root_writes_list(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\n# where to look\nroots = [\"~\", \"/srv\"]\n");
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Remove ~ from Folders");
+    assert_eq!(
+        read(&s.config),
+        "[files]\n# where to look\nroots = [\"/srv\"]\n"
+    );
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    click(cx, "Remove /srv from Folders");
+    assert_eq!(read(&s.config), "[files]\n# where to look\nroots = []\n");
+
+    // Reset removes the key (its comment stays): the default list is back.
+    click(cx, "Reset Folders");
+    assert_eq!(read(&s.config), "[files]\n# where to look\n");
+    assert!(has_label(cx, "Remove ~ from Folders"));
+}
+
+/// A name pattern that does not parse is refused under the field and not written; a good one
+/// is added with Enter or the Add button.
+#[gpui_kit::test]
+fn files_bad_pattern_is_refused_and_not_written(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\nhidden = true\n");
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Name pattern");
+    type_text(cx, "[a");
+    click(cx, "Add pattern to Excluded");
+    assert_eq!(read(&s.config), "[files]\nhidden = true\n");
+    assert!(
+        labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: ")),
+        "{:?}",
+        labels(cx)
+    );
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some("[a"));
+
+    press(cx, "backspace");
+    press(cx, "backspace");
+    type_text(cx, "*.iso");
+    press(cx, "enter");
+    assert_eq!(
+        read(&s.config),
+        "[files]\nhidden = true\nexclude = [\"*.iso\"]\n"
+    );
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some(""));
+    assert!(
+        !labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: "))
+    );
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+}
+
+#[gpui_kit::test]
+fn files_outside_edit_updates_page(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(checked(cx, "Hidden files"), Some(false));
+    assert!(has_label(cx, "Remove ~ from Folders"));
+    std::fs::write(
+        &s.config,
+        "[files]\nhidden = true\nroots = [\"/srv\"]\nexclude = [\"*.iso\"]\n",
+    )
+    .unwrap();
+    config_changed(cx);
+    assert_eq!(checked(cx, "Hidden files"), Some(true));
+    assert!(has_label(cx, "Remove /srv from Folders"));
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+}
+
+/// iCloud Drive has a switch on macOS only, where it is indexed.
+#[gpui_kit::test]
+fn icloud_switch_only_on_macos(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\nicloud = false\n");
+    open(cx, Some(SettingsPage::Files));
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(has_label(cx, "iCloud Drive"), macos);
+    if macos {
+        assert_eq!(checked(cx, "iCloud Drive"), Some(false));
+        click(cx, "iCloud Drive");
+        assert_eq!(read(&s.config), "[files]\nicloud = true\n");
+    }
+}
+
+/// With no folder, the page says what is still indexed.
+#[gpui_kit::test]
+fn empty_roots_note(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\nroots = []\n");
+    open(cx, Some(SettingsPage::Files));
+    let note = if cfg!(target_os = "macos") {
+        "Nothing is indexed but iCloud Drive"
+    } else {
+        "Nothing is indexed"
+    };
+    assert!(has_label(cx, note));
+    std::fs::write(&s.config, "[files]\nroots = []\nicloud = false\n").unwrap();
+    config_changed(cx);
+    assert!(has_label(cx, "Nothing is indexed"));
+    assert!(!has_label(cx, "Nothing is indexed but iCloud Drive"));
+    std::fs::write(&s.config, "[files]\nroots = [\"/srv\"]\n").unwrap();
+    config_changed(cx);
+    assert!(!has_label(cx, "Nothing is indexed"));
+    assert!(!has_label(cx, "Nothing is indexed but iCloud Drive"));
+}
+
+#[gpui_kit::test]
+fn settings_search_finds_icloud_row(cx: &mut TestAppContext) {
+    let _s = setup(cx, "");
+    open(cx, None);
+    click(cx, "Search...");
+    type_text(cx, "icloud");
+    if cfg!(target_os = "macos") {
+        assert_eq!(pages(cx), ["Files"]);
+        assert!(has_label(cx, "iCloud Drive"));
+    } else {
+        assert!(pages(cx).is_empty());
+    }
 }

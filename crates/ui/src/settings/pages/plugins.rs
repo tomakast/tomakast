@@ -657,8 +657,8 @@ fn preference(
                 None => Rc::new(|_, _| div().into_any_element()),
             }
         }
-        // Plugins declare neither.
-        ValueKind::Hotkey | ValueKind::Leader | ValueKind::City => {
+        // Plugins declare none of these.
+        ValueKind::Hotkey | ValueKind::Leader | ValueKind::City | ValueKind::Strings => {
             Rc::new(|_, _| div().into_any_element())
         }
     };

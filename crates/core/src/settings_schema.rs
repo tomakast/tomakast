@@ -24,6 +24,8 @@ pub enum ValueKind {
     /// `system` for the desktop's, or a family name. Any string fits; a family that is not
     /// installed falls back to the bundled one.
     Font,
+    /// A list of strings (folders, patterns); the key's default is written as a TOML array.
+    Strings,
 }
 
 /// The bounds of a number value; `integer`: a float does not fit.
@@ -57,6 +59,7 @@ pub enum Page {
     Location,
     Appearance,
     Calendar,
+    Files,
 }
 
 /// What the parser does with a value of the wrong type: refuse the file, or warn and use the
@@ -67,7 +70,7 @@ pub enum OnInvalid {
     Warn,
 }
 
-/// One built-in scalar key of `config.toml`.
+/// One built-in key of `config.toml`: a single value, or a list of strings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingKey {
     /// The table and the key, `["launcher", "hotkey"]`.
@@ -369,10 +372,70 @@ static BUILTIN_KEYS: LazyLock<Vec<SettingKey>> = LazyLock::new(|| {
             keywords: &["font", "monospace", "mono", "code", "size"],
             on_invalid: OnInvalid::Warn,
         },
+        SettingKey {
+            path: &["files", "in_root"],
+            kind: ValueKind::Bool,
+            default: "true",
+            title: "Files in search results",
+            description: Some("Files and folders answer a search in the launcher."),
+            page: Page::Files,
+            keywords: &["files", "folders", "search", "results", "root"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["files", "icloud"],
+            kind: ValueKind::Bool,
+            default: "true",
+            title: "iCloud Drive",
+            description: Some("Index iCloud Drive and the apps' folders in it."),
+            page: Page::Files,
+            keywords: &["icloud", "cloud", "drive", "files"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["files", "hidden"],
+            kind: ValueKind::Bool,
+            default: "false",
+            title: "Hidden files",
+            description: None,
+            page: Page::Files,
+            keywords: &["hidden", "dotfiles", "files"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["files", "gitignore"],
+            kind: ValueKind::Bool,
+            default: "true",
+            title: "Respect .gitignore",
+            description: Some("Inside git repositories, leave out what git ignores."),
+            page: Page::Files,
+            keywords: &["gitignore", "git", "ignore", "repository", "files"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["files", "roots"],
+            kind: ValueKind::Strings,
+            default: "[\"~\"]",
+            title: "Folders",
+            description: Some("The folders whose files are indexed."),
+            page: Page::Files,
+            keywords: &["folders", "roots", "index", "files", "directories"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["files", "exclude"],
+            kind: ValueKind::Strings,
+            default: "[]",
+            title: "Excluded",
+            description: Some("Folders and name patterns left out of the index."),
+            page: Page::Files,
+            keywords: &["exclude", "ignore", "skip", "patterns", "files", "folders"],
+            on_invalid: OnInvalid::Warn,
+        },
     ]
 });
 
-/// Every built-in scalar key, in the order the window shows them.
+/// Every built-in key, in the order the window shows them.
 pub fn builtin_keys() -> &'static [SettingKey] {
     &BUILTIN_KEYS
 }
@@ -388,17 +451,6 @@ pub const COLLECTIONS: &[&[&str]] = &[
     &["home", "widgets"],
     &["plugins"],
     &[ENABLED_PLUGINS],
-];
-
-/// The keys of `[files]`: read by [`crate::Settings`] (`FilesSettings`, its parser warns about
-/// a wrong type), known to [`unrecognized`], but with no control in the settings window.
-pub const FILES_KEYS: &[&[&str]] = &[
-    &["files", "in_root"],
-    &["files", "roots"],
-    &["files", "exclude"],
-    &["files", "hidden"],
-    &["files", "gitignore"],
-    &["files", "icloud"],
 ];
 
 /// The keys of `[calendar]` with no control in the settings window: read by
@@ -436,7 +488,7 @@ pub fn read_key(file: &toml::Table, key: &SettingKey) -> KeyValue {
 /// Whether `value` is one of `kind`: a boolean for `Bool`, a string for `Text`, `City`,
 /// `TimeZone` and `Font`, a string that parses as a hotkey without `Leader` for `Hotkey` (a
 /// leader key, or blank, for `Leader`), an integer (or a float unless `integer`) within bounds
-/// for `Number`, one of the option values for `Choice`.
+/// for `Number`, one of the option values for `Choice`, an array of strings for `Strings`.
 pub fn value_fits(kind: &ValueKind, value: &toml::Value) -> bool {
     use toml::Value;
     match (kind, value) {
@@ -454,6 +506,7 @@ pub fn value_fits(kind: &ValueKind, value: &toml::Value) -> bool {
         (ValueKind::Number(range), Value::Integer(n)) => range.contains(*n as f64),
         (ValueKind::Number(range), Value::Float(f)) => !range.integer && range.contains(*f),
         (ValueKind::Choice(options), Value::String(s)) => options.iter().any(|o| o.value == *s),
+        (ValueKind::Strings, Value::Array(list)) => list.iter().all(Value::is_str),
         _ => false,
     }
 }
@@ -469,9 +522,9 @@ pub struct Unrecognized {
 
 /// The keys of `file` (a whole config file) outside the schema, sorted by path: top-level
 /// keys that are neither a built-in table nor a collection (the legacy `widgets` among them,
-/// as "no longer a setting"), and unknown keys inside `[launcher]`, `[location]` and
-/// `[home]`. A built-in table that is not a table is listed as [`NOT_A_TABLE`] when the
-/// parser skips it (`location`, `home`); one it refuses (`launcher`, `hotkeys`, `plugins`)
+/// as "no longer a setting"), and unknown keys inside `[launcher]`, `[location]`, `[home]`
+/// and `[files]`. A built-in table that is not a table is listed as [`NOT_A_TABLE`] when the
+/// parser skips it (`location`, `home`, `files`); one it refuses (`launcher`, `hotkeys`, `plugins`)
 /// makes the file an error instead.
 pub fn unrecognized(file: &toml::Table) -> Vec<Unrecognized> {
     let entry = |path: Vec<String>, value: &toml::Value, reason: &str| Unrecognized {
@@ -532,6 +585,5 @@ fn known_paths() -> impl Iterator<Item = &'static [&'static str]> {
         .iter()
         .map(|k| k.path)
         .chain(COLLECTIONS.iter().copied())
-        .chain(FILES_KEYS.iter().copied())
         .chain(CALENDAR_KEYS.iter().copied())
 }
