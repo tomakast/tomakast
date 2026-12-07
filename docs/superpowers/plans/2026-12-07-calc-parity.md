@@ -20,7 +20,7 @@
 - Specs, plans, notes and UI text in English. Error messages in the existing style (lowercase, no final period).
 - Test clock everywhere: `ctx()` in `engine/mod.rs` tests = 2026-11-19T14:42:00Z, zone Europe/Moscow ("Thu, 19 Nov 2026, 17:42 MSK").
 - Run engine tests with `cd plugins/calc && cargo test --lib`; the wasm build with `CARGO_TARGET_DIR=target/plugins cargo build --release --target wasm32-wasip2 --manifest-path plugins/calc/Cargo.toml` from the repo root; host tests with `cargo test -p tomakast-plugin-host --test calc`.
-- Commit after each task, message `calc-raycast: <task title>`, ending with the session's attribution lines.
+- Commit after each task, message `advanced-calc: <task title>`, ending with the session's attribution lines.
 
 ## Review Focus
 
@@ -80,7 +80,7 @@ Change the kelvin pins in `temperature_is_affine`: `("300 K in C", …)` → `("
   - Word forms in `name()`: `square root of <expr(7)>` → `Call(Sqrt)`, `cube root of` → cube root; `power` and `to the power of` are infix with `^`'s binding powers (8, 8).
 
 - [ ] **Step 4: Run** `cargo test --lib` — Expected: all PASS (the whole suite, not just the new test).
-- [ ] **Step 5: Commit** `calc-raycast: syntax conveniences`.
+- [ ] **Step 5: Commit** `advanced-calc: syntax conveniences`.
 
 ---
 
@@ -119,7 +119,7 @@ table(&[
 - [ ] **Step 2: Run** `cargo test --lib more_functions` — FAIL.
 - [ ] **Step 3: Implement.** Inverse trig returns `Value::Num` with unit `rad`. `min(` / `sec(` are functions only when followed by `(`; otherwise the unit, as today. Multi-arg: parse comma-separated `expr(0)` until `)`; all arguments must share one dimension (convert to the first argument's unit with `units::convert`, error `cannot add X and Y` as `binary` words it); the result is in the first argument's unit. `round` with two arguments: `(x * 10^n).round() / 10^n`, `n` a whole number. `to nearest <step>`: in `expr()`, `to` followed by `nearest` parses a step word (`whole|integer|one` 1, `ten(s)` 10, `hundred(s)` 100, `thousand(s)` 1000, `tenth(s)` 0.1, `hundredth(s)` 0.01, `thousandth(s)` 0.001, `half|halves` 0.5, `quarter(s)` 0.25) or a number; result `(x / step).round() * step`, printed through `format::number` (so `0.1`, not `0.1000000001`). `cube root of` → `Func::Cbrt`.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: more functions`.
+- [ ] **Step 5: Commit** `advanced-calc: more functions`.
 
 ---
 
@@ -176,7 +176,7 @@ fn output_forms() {
 - [ ] **Step 2: Run** `cargo test --lib percentage_phrases output_forms` — FAIL.
 - [ ] **Step 3: Implement.** Phrases are infix forms read in `expr()` after a percentage or value (`off`, `on`, `tip on`, `vat in`, `decrease from`, `increase from`, `is what % of`, `is what %`, `is X% of what`, `as % of`, `split`, `at R% for D compounded P`); all words are soft (a variable named so still works, as `split` above). Semantics: off `b·(1−p)`, on/tip `b·(1+p)`, vat `g − g/(1+p)`, decrease/increase `b·(1∓p)`, as % of `a/b` (same dimension, converted) → `Percent`, what % of → same, `is what %` → `Percent(a)`, of what `a/p`, split `a/n`, compound `P·(1+r/k)^(k·years)` where the duration converts to years (`k` = 1, 4, 12, 52, 365). Units and currencies flow through (`$80` keeps USD). Fraction: best rational approximation by continued fractions with denominator ≤ 10 000 whose value is within `1e-9 · max(1, |x|)` of `x`; `mixed` prints `w n/d` (sign before `w`), `improper` `n/d`; whole numbers print plain. `is_mathy`: every new `Expr` is math.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS. Also `cargo test --lib sheet_parity`.
-- [ ] **Step 5: Commit** `calc-raycast: percentage phrases and output forms`.
+- [ ] **Step 5: Commit** `advanced-calc: percentage phrases and output forms`.
 
 ---
 
@@ -241,7 +241,7 @@ fn day_counts_and_weeks() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** Weekday names (`monday`…`sunday`, `mon`…`sun` are **not** added: `sun`/`sat` are too common) are soft names resolved in `name_value` when no variable has the name, and are bare values in search (`is_mathy` true, as `today`). `Which::Next` = that weekday in the next Mon–Sun week, `Last` in the previous one; `Coming` = today or later. `<date> in N <time unit>` and `N <unit> from <date|now|today>` add; `N <unit> ago` subtracts from `now` (a day-or-longer unit from `today`'s midnight gives a date, shorter a date-time — mirror how `today + 3 days` vs `now + 2 h` print today). `in N <unit>` at the start of a line = `today`/`now` + N (same rule). `<clock> to <clock>` → duration, adding 24 h when the second is earlier; `from <unix> to <unix>` → duration in the largest unit that keeps it whole (`3600 s` → `1 h`), as `between` does. `[time] diff <zone>` → the zone's UTC offset minus the user's, in `h`. ISO timestamps: the lexer reads `YYYY-MM-DDTHH:MM(:SS)?(Z|±HH:MM)?` (no spaces) into `Tok::Stamp`; anything without `T` lexes as today (arithmetic). `time in N <unit> in <zone>` and `<zone moment> ± duration`: make `in`'s right side accept a following `+`/`-` duration when the target is a zone. `days since <date|month>`: a month alone is its 1st, the most recent not after today. `X left in this month|today|this year`: from now (hours) or today (days) to the start of the next period, days counted as `until` counts them, minus one for "this month/year" day counts so that the last day gives 0. Workdays: Mon–Fri; `in <year|month>` whole period, `until <date>` from tomorrow through the date, `left in this month` from tomorrow through the month's last day. `week N [year]`: ISO 8601 weeks.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: dates and times`.
+- [ ] **Step 5: Commit** `advanced-calc: dates and times`.
 
 ---
 
@@ -287,7 +287,7 @@ fn unit_conveniences() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** Sums: in `after_number`, after a unit, if the next tokens are `Num Unit` of the same dimension, build `Bin(Add)`; `in` as inch inside `6 ft 2 in in cm` is resolved by the existing `split_inch_conversion` once the sum consumes `2 in`. Quotes: a `'`/`′` right after a number is `ft`, `"`/`″` is `in` (lexer emits `Tok::Ident("ft")` / `Tok::Ident("in")` and the sum rule joins them); a `"` elsewhere stays an error. Area/volume words: in `merge_compound_units`, `sq|square <len>` → `<len>2`, `cu|cubic <len>` → `<len>3`, with plural length names; printed names `sq ft`, `sq mi`, `sq in` for the imperial squares (keep `m2`, `km2`, `cm2` as today). Lower-case `mb gb tb pb` are aliases of the byte units; `kb` stays `kbit`. Mixed: `in years and months`, `in h and min`, `in ft and in` (2 or 3 units joined by `and`, same dimension, largest first) → `Parts::Units`; `to mixed|timespan` → `Parts::Auto` (time: `day h min s`, skipping zero parts, no leading/trailing zero parts; other dims: error `mixed needs a duration`). Each part but the last is whole (floor), the last rounded to 10 significant digits; months are 1/12 year (the calendar-free factors already in `units.rs`). `transfer <data> at <rate>` = data ÷ rate shown `Parts::Auto`. Pace: a `Tok::Clock(m, s)` directly before `min/km|min/mi|min/mile` is `m + s/60` minutes; `format` prints pace units as `m:ss <name>` (rounded to whole seconds, `60` carries). More units: `rankine` (`°R`; affine factor 5/9, offset 0), `fortnight` (14 d), `decade`, `century` (10 and 100 years, plural forms), `chain` (20.1168 m), `furlong` (201.168 m), `nibble` (4 bit). All new names soft; extend `unit_names_collide_with_nothing_new`.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: unit conveniences`.
+- [ ] **Step 5: Commit** `advanced-calc: unit conveniences`.
 
 ---
 
@@ -319,7 +319,7 @@ fn screen_units() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** `rem`/`em` conversion scales by `ctx.rem / 16`. `px` ↔ length only through `at N ppi` (1 in = N px). `pt` stays the pint. Calc's `on_event(PreferencesChanged)` already redraws pads; keep its comment accurate ("the time zone or `rem_base` changed").
 - [ ] **Step 4: Run** `cargo test --lib` and `cargo test -p tomakast-plugin-host --test calc` — PASS (the manifest's new preference must load).
-- [ ] **Step 5: Commit** `calc-raycast: screen units`.
+- [ ] **Step 5: Commit** `advanced-calc: screen units`.
 
 ---
 
@@ -362,7 +362,7 @@ fn colour_operations() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** Verbs are soft words at the start of a value (`lighten X by P`, `darken`, `saturate`, `desaturate`: absolute ±P on HSL lightness/saturation, clamped; `invert X`: 1 − channel; `complementary X`: HSL hue + 180; `mix [P] X and Y`: P of X (default 50%), gamma-encoded sRGB, alpha mixed alike; `contrast X on Y`: WCAG 2 relative luminance, grade AAA ≥ 7, AA ≥ 4.5, AA Large ≥ 3, else Fail; `hue|saturation|lightness|alpha of X`: hue an angle in `deg`, saturation/lightness `Value::Percent`, alpha a plain number). `X at P%` sets alpha. The verb's result keeps the input's display form. Forms: CSS Color 4 `hwb(h w% b%)`, `lab(L a b)`, `lch(L C h)`, `oklab(L a b)`, plus `cmyk(c%, m%, y%, k%)` (naive: k = 1 − max(r,g,b)); outputs: hwb like hsl (≤1 decimal), lab/lch 2 decimals trimmed, oklab 3 decimals trimmed, cmyk whole percents. The existing four Copy as … actions stay; none are added.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: colour operations and forms`.
+- [ ] **Step 5: Commit** `advanced-calc: colour operations and forms`.
 
 ---
 
@@ -381,7 +381,7 @@ fn colour_operations() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** `refresh-rates` calls `rates::with(|f| f.refresh_now(now))` and returns no effect; when the requests it started answer (`answered`), `on_event(HttpDone)` adds `Effect::toast(Toast::success("Rates updated"))` (or `Toast::error("Rates not updated: <reason>")`) and `Effect::redraw_widget(ANSWER)` to the pad updates, once per manual refresh. Copy raw: recompute from the tile's input (`raw_for`), fall back to the shown result.
 - [ ] **Step 4: Run** `cargo test --lib` and `cargo test -p tomakast-plugin-host --test calc` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: copy raw result and refresh currencies`.
+- [ ] **Step 5: Commit** `advanced-calc: copy raw result and refresh currencies`.
 
 ---
 
@@ -415,7 +415,7 @@ fn distances() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** The words between `from`/`between` and `to`/`and` are one city (multi-word, any case, Cyrillic, via `Cities::find`); try the longest split first when the name itself contains `to`/`and` (rare; the first split that names two cities wins). `distance` is a soft word. Measure `cargo test --lib search_is_fast` stays within budget: build `Cities` lazily, only when a query contains `distance` or travel words.
 - [ ] **Step 4: Run** `cargo test --lib` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: distance between cities`.
+- [ ] **Step 5: Commit** `advanced-calc: distance between cities`.
 
 ---
 
@@ -454,7 +454,7 @@ fn travel_queries() {
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** Mirror the weather plugin's rest timer (`plugins/weather/src/lib.rs` `SEARCH_REST_MS`, `start_rest`/`stop_rest`): each search with a route stores it as pending and restarts a 300 ms one-shot timer; on fire, if not cached and no request for it is in flight, send the request (`Request` with the `user-agent` header). Cache by `(mode, from, to)` rounded to 4 decimals, for the session, both successes and errors (an error is retried on the next search of that route). `from: None`: call `location::request()` once per search rest; use the answer's coordinates; without one, the tile says `Location unknown`. A response whose key is not the current pending route is cached but redraws nothing. `HttpDone` must tell route answers from rate answers (keep a set of route request ids in `travel.rs`).
 - [ ] **Step 4: Run** `cargo test --lib`, `cargo test -p tomakast-plugin-host --test calc` — PASS.
-- [ ] **Step 5: Commit** `calc-raycast: travel time`.
+- [ ] **Step 5: Commit** `advanced-calc: travel time`.
 
 ---
 
@@ -469,4 +469,4 @@ fn travel_queries() {
 - [ ] **Step 2: Extend `sheet_parity`** with one line from each task's table, so search and sheets agree.
 - [ ] **Step 3: Run** `cargo test --lib`, `cargo test -p tomakast-plugin-host --test calc`, `cargo clippy --manifest-path plugins/calc/Cargo.toml --all-targets -- -D warnings`, and the wasm release build; record `ls -l target/plugins/wasm32-wasip2/release/calc.wasm` against the 16 MiB gate and the timings of `search_is_fast` / `sheet_of_1000_lines_is_fast` (run with `--release --ignored` if they are ignored in debug; check how the conversions note measured them).
 - [ ] **Step 4: Write the acceptance note**: size vs gate, timings, and a user checklist of 20–30 queries to type with `just try` (one or two per group), including travel time and Refresh Currencies.
-- [ ] **Step 5: Commit** `calc-raycast: search sweep and acceptance note`.
+- [ ] **Step 5: Commit** `advanced-calc: search sweep and acceptance note`.

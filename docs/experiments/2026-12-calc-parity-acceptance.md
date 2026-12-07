@@ -1,6 +1,6 @@
 # Calc parity: acceptance
 
-Date: 2026-12-07. Branch `calc-raycast`, measured at `38b2a30` (the final review fixes).
+Date: 2026-12-07. Branch `advanced-calc`, measured at `f8abcaf` (the final review fixes).
 Machine: macOS (Darwin 27.2.0, arm64). Spec:
 `docs/superpowers/specs/2026-12-07-calc-parity-design.md`.
 
@@ -72,7 +72,7 @@ tomakast-plugin-host --test calc`: 60 passed, 5 ignored (timing); 65 passed in r
   48/56 to 168 bytes, and every frame of the recursive parser grew with them (that nest needed
   288 KiB). `Parts::Units` now holds `&'static Unit` entries of the unit table: `Value` and
   `Expr` are 80 bytes (pinned by `values_and_expressions_stay_small`), and the test passes in
-  debug and release. Measured at `38b2a30` (native `--release`, the smallest thread stack, in
+  debug and release. Measured at `f8abcaf` (native `--release`, the smallest thread stack, in
   8 KiB steps, that runs both `Sheet::eval` and `eval_query` on the line): `sqrt(` × 63
   needs 120 KiB, `days until` × 90 136 KiB, and the worst shapes, now in the test too, 200
   KiB: `2(` × 63, `5! * (` × 63 and `(2)(` × 63 (implied multiplication and a factorial
