@@ -35,9 +35,13 @@ fn action_shortcut(selected: bool) -> Option<&'static str> {
     selected.then_some("↵")
 }
 
-/// The chips of an action's usable shortcut, labelled `Ctrl+Shift+C`.
+/// The chips of an action's usable shortcut, labelled `Ctrl+Shift+C`; the preview's are
+/// the launcher's preview key.
 fn shortcut_chips(ix: usize, action: &Action, palette: &Palette) -> Option<AnyElement> {
-    let chips = crate::shortcut::chips(&crate::shortcut::usable(action)?);
+    let chips = match action.id.as_str() {
+        tomakast_core::PREVIEW_ACTION => crate::preview::key_chips(),
+        _ => crate::shortcut::chips(&crate::shortcut::usable(action)?),
+    };
     Some(chips_element(ix, chips, palette))
 }
 
@@ -156,7 +160,7 @@ fn current_mark(ix: usize, palette: &Palette) -> AnyElement {
 }
 
 /// What the panel's actions act on.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelTarget {
     /// An item of the root list.
     Root(ItemId),

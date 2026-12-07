@@ -105,6 +105,11 @@ impl ListState {
         self.input = input;
     }
 
+    /// The search field.
+    pub(crate) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
     pub(crate) fn query(&self, cx: &Context<LauncherView>) -> String {
         self.input.read(cx).value().to_string()
     }

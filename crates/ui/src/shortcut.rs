@@ -3,7 +3,8 @@
 //!
 //! The core refuses shortcuts that take the keys the user types and
 //! navigates with (Ruling J). A valid one may still be a key the launcher
-//! binds on this platform (Cmd+K on macOS is Super+K) or a text-editing key
+//! binds on this platform (Cmd+K on macOS is Super+K; the preview's Cmd+Y,
+//! Ctrl+Y elsewhere, is the launcher's too) or a text-editing key
 //! of the kit's inputs (Ctrl+E, Ctrl+Shift+Z); such a shortcut, and one that
 //! is invalid after all, is ignored: it runs nothing and shows no chips, and
 //! the action is reached through the action panel.
@@ -332,6 +333,17 @@ mod tests {
             usable(&with_shortcut("ctrl+shift+c")),
             Some(hotkey("ctrl+shift+c"))
         );
+    }
+
+    #[test]
+    fn the_preview_key_is_not_usable() {
+        let preview = if cfg!(target_os = "macos") {
+            "super+y"
+        } else {
+            "ctrl+y"
+        };
+        assert!(collides(&hotkey(preview), crate::LAUNCHER_KEYS));
+        assert_eq!(usable(&with_shortcut(preview)), None);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub mod markdown;
 mod named_icon;
 mod open_settings;
 pub mod plugin_image;
+mod preview;
 mod root_sections;
 mod settings;
 mod shortcut;
@@ -50,12 +51,13 @@ pub use hotkeys::HotkeyRequests;
 pub use icons::assets;
 pub use launcher_view::{
     Confirm, Dismiss, LauncherView, OpenSettings, SelectLeft, SelectNext, SelectPrev, SelectRight,
-    StripNext, StripPrev, SubmitForm, ToggleActions,
+    StripNext, StripPrev, SubmitForm, ToggleActions, TogglePreview,
 };
 pub use leader_window::{CaptureEvent, CaptureSink, LeaderWindow};
 pub use markdown::LinkPolicy;
 pub(crate) use open_settings::open_settings_from_launcher;
 pub use open_settings::{OpenSettingsHook, open_settings};
+pub use preview::{Presenter, set_preview_presenter};
 pub use settings::{
     ConfigOpener, PlatformOpener, SettingsController, SettingsPage, SettingsWindow, TimeZoneSource,
 };
@@ -112,9 +114,15 @@ const OPEN_SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
 /// Key context of the kit's select (a form dropdown), as gpui-base names it.
 const SELECT_KEY_CONTEXT: &str = "Select";
 
+/// Key context of a text field of the launcher ([`KEY_CONTEXT`]), as gpui-base names the
+/// field's. A binding here matches as deep as the kit's own in the field, and wins over it
+/// by coming later.
+const FIELD_KEY_CONTEXT: &str = "Launcher > Input";
+
 /// The keys [`init`] binds, in its order: up, down, left, right, enter,
-/// escape, the action panel, form submit, settings. Action shortcuts may not take them.
-const LAUNCHER_KEYS: [&str; 9] = [
+/// escape, the action panel, form submit, settings, the preview. Action shortcuts may not
+/// take them.
+const LAUNCHER_KEYS: [&str; 10] = [
     "up",
     "down",
     "left",
@@ -124,6 +132,7 @@ const LAUNCHER_KEYS: [&str; 9] = [
     TOGGLE_ACTIONS_KEY,
     SUBMIT_FORM_KEY,
     OPEN_SETTINGS_KEY,
+    preview::PREVIEW_KEY,
 ];
 
 /// The keys that move between form fields; the form view handles them
@@ -152,6 +161,7 @@ pub fn init(cx: &mut App) {
         toggle,
         submit,
         settings,
+        preview_key,
     ] = LAUNCHER_KEYS;
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -164,6 +174,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(toggle, ToggleActions, context),
         KeyBinding::new(submit, SubmitForm, context),
         KeyBinding::new(settings, OpenSettings, context),
+        KeyBinding::new(preview_key, TogglePreview, context),
+        // In a text field too, where the kit binds the key to Redo off macOS: the preview
+        // takes it there (Ctrl+Shift+Z still redoes). Where nothing is previewed, a form's or
+        // a pad's field gets its Redo.
+        KeyBinding::new(preview_key, TogglePreview, Some(FIELD_KEY_CONTEXT)),
         // The kit's select takes the submit key to open itself; on a form
         // dropdown it submits the form, as on every other field. Its open
         // list's own binding is deeper and still chooses the option.

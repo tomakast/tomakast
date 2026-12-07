@@ -15,13 +15,15 @@ use gpui_kit::{
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
     Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, ItemId, LocalNow,
-    Pattern, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, View, ViewEvent,
+    PREVIEW_ACTION, Pattern, RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind,
+    View, ViewEvent,
 };
 
 use crate::chrome;
 use crate::hotkeys::{self, SharedHotkeys};
 use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
+use crate::preview::{self, PreviewState};
 use crate::root_sections::{RootRow, kind_label, root_rows};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
@@ -41,6 +43,7 @@ use strip_input::PendingKey;
 
 mod home_edit;
 mod panel_input;
+mod preview_input;
 mod strip_input;
 mod toolbar;
 
@@ -57,7 +60,8 @@ gpui_kit::actions!(
         SubmitForm,
         OpenSettings,
         StripNext,
-        StripPrev
+        StripPrev,
+        TogglePreview
     ]
 );
 
@@ -127,6 +131,8 @@ pub struct LauncherView {
     stack: ViewStack,
     /// The open action panel; it has the focus and the keys while open.
     panel: Option<ActionPanel>,
+    /// The open preview of the selection.
+    preview: Option<PreviewState>,
     /// Since when the view on top has been busy, for the moving line under the header.
     busy_since: std::cell::Cell<Option<std::time::Instant>>,
     /// When the pad on top stopped being busy, and where the busy line's glow was then.
@@ -215,6 +221,7 @@ impl LauncherView {
             pending: None,
             stack: ViewStack::default(),
             panel: None,
+            preview: None,
             menu_closed_by: None,
             busy_since: Default::default(),
             busy_end: Default::default(),
@@ -274,6 +281,7 @@ impl LauncherView {
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        self.close_preview(cx);
         self.recorder = None;
         self.pending = None;
         self.menu_closed_by = None;
@@ -515,6 +523,8 @@ impl LauncherView {
     /// deadline restarts only when fresh answers were shown, so held rows
     /// never outlive it while the user keeps typing.
     fn search(&mut self, cx: &mut Context<Self>) {
+        // Typing closes the preview: the selection goes back to the first row.
+        self.close_preview(cx);
         let query = self.input.read(cx).value();
         // A user edit is the only change that makes the field differ from the
         // recalled text: the edited query is a new one.
@@ -641,6 +651,8 @@ impl LauncherView {
     ) {
         // A view over the root ends the Home edit mode, whose keys it would take.
         self.leave_home_edit(window, cx);
+        // The preview is of the selection below.
+        self.close_preview(cx);
         if let Some(depth) = self.stack.position(provider, view.id()) {
             while self.stack.len() > depth + 1 {
                 self.pop_view(window, cx);
@@ -755,8 +767,9 @@ impl LauncherView {
         };
         self.close_view(top, cx);
         self.stack.pop();
-        // The panel belongs to the view that went.
+        // The panel and the preview belong to the view that went.
         self.panel = None;
+        self.close_preview(cx);
         match self.stack.top() {
             Some(entry) => entry.state.focus(window, cx),
             None => self.input.update(cx, |input, cx| input.focus(window, cx)),
@@ -816,6 +829,7 @@ impl LauncherView {
     /// comes after the next window searched never drops that one's tiles.
     pub(crate) fn close_all(&mut self, cx: &mut App) {
         self.panel = None;
+        self.close_preview(cx);
         self.forget_home_edit();
         while let Some(top) = self.stack.top().map(|entry| entry.instance) {
             self.close_view(top, cx);
@@ -874,6 +888,8 @@ impl LauncherView {
     /// The filter text of pushed list `instance` changed. As in the root
     /// list, the selection goes back to the first row.
     pub(crate) fn list_query_changed(&mut self, instance: u64, cx: &mut Context<Self>) {
+        // Typing closes the preview, as in the root list.
+        self.close_preview(cx);
         let Some(entry) = self.stack.get_mut(instance) else {
             return;
         };
@@ -911,16 +927,16 @@ impl LauncherView {
     }
 
     /// Sends `event` to the module that owns view `instance` and records it
-    /// in the ledger. Nothing is sent once the view is off the stack.
+    /// in the ledger; returns the request. Nothing is sent once the view is off the stack.
     fn issue_view_event(
         &mut self,
         instance: u64,
         event: ViewEvent,
         kind: RequestKind,
         cx: &App,
-    ) -> Result<(), String> {
+    ) -> Result<Option<RequestId>, String> {
         let Some(entry) = self.stack.get(instance) else {
-            return Ok(());
+            return Ok(None);
         };
         // Not `borrow_mut`: a view released while the core is borrowed must
         // not panic.
@@ -942,7 +958,7 @@ impl LauncherView {
         };
         let now = cx.background_executor().now();
         self.ledger.borrow_mut().issue(request, issuer, kind, now);
-        Ok(())
+        Ok(Some(request))
     }
 
     /// The text of scratchpad `instance` was edited: a new revision at once,
@@ -1259,6 +1275,10 @@ impl LauncherView {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.confirm_panel(window, cx);
+            return;
+        }
+        // On a placeholder, Enter asks for the file itself.
+        if self.fetch_preview(cx) {
             return;
         }
         match self.stack.top() {
@@ -1647,6 +1667,11 @@ impl LauncherView {
                     self.open_recorder(item, window, cx);
                 }
             }
+            // As the preview key opens it.
+            PanelEntry::Action(action) if action.id == PREVIEW_ACTION => {
+                self.close_panel(window, cx);
+                self.open_preview(target, cx);
+            }
             PanelEntry::Action(action) => {
                 // A pad action named as one of its toolbar buttons runs the button.
                 if let Some((instance, ix)) = self.toolbar_button_named(&target, &action.id) {
@@ -1725,6 +1750,10 @@ impl LauncherView {
         if event.is_held || self.home_editing() {
             return;
         }
+        if self.preview_space(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.panel.as_ref().is_none_or(ActionPanel::is_menu)
             && let Some((instance, ix)) = self.toolbar_shortcut(event)
         {
@@ -1774,11 +1803,14 @@ impl LauncherView {
         })
     }
 
-    /// Esc: closes the panel; else back to the view below, or hide on the
+    /// Esc: closes the panel, else the preview; else back to the view below, or hide on the
     /// root list.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.close_panel(window, cx);
+        } else if self.preview.is_some() {
+            // Only the preview: the selection stays where it is.
+            self.close_preview(cx);
         } else if self.strip_key(Key::Escape, "escape", window, cx) != Outcome::Unhandled {
             // Out of a canvas, or out of the strip.
         } else if self.stack.depth() > 1 {
@@ -2021,6 +2053,12 @@ impl Render for LauncherView {
             primary = Some(first.title.clone());
             primary_keys = shortcut::submit_chips();
         }
+        // The preview, while the selection has one: its action's title, with the
+        // launcher's key.
+        let preview_title = selection.as_ref().and_then(|(_, actions)| {
+            let action = actions.iter().find(|a| a.id == PREVIEW_ACTION)?;
+            Some(action.title.clone())
+        });
         // A list's footer action: its title and keys while the selected row has it.
         let extra = match self.stack.top() {
             Some(StackEntry {
@@ -2162,6 +2200,19 @@ impl Render for LauncherView {
                 key_context.add(ROOT_KEY_CONTEXT);
             }
         }
+        // After the primary action: the preview, then a list's footer action.
+        let preview_keys = preview::key_chips();
+        let preview_hint = preview_title.as_deref().map(|title| chrome::Hint {
+            id: "footer-preview",
+            title,
+            keys: &preview_keys,
+        });
+        let extra_hint = extra.as_ref().map(|(title, keys)| chrome::Hint {
+            id: "footer-extra",
+            title,
+            keys,
+        });
+        let hints: Vec<chrome::Hint> = preview_hint.into_iter().chain(extra_hint).collect();
         let unavailable = self.hotkeys.borrow().table.unavailable.is_some();
         let recorder = self
             .recorder
@@ -2171,16 +2222,36 @@ impl Render for LauncherView {
             .key_context(key_context)
             .on_action(cx.listener(Self::strip_next))
             .on_action(cx.listener(Self::strip_prev))
-            .on_action(cx.listener(Self::select_prev))
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
+            // An open preview follows every move of the selection.
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_prev(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_next(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_left(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_right(action, window, cx);
+                this.follow_preview(cx);
+            }))
             // The field's own Left and Right, before it moves its caret.
-            .capture_action(cx.listener(Self::field_left))
-            .capture_action(cx.listener(Self::field_right))
+            .capture_action(cx.listener(|this, action, window, cx| {
+                this.field_left(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .capture_action(cx.listener(|this, action, window, cx| {
+                this.field_right(action, window, cx);
+                this.follow_preview(cx);
+            }))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::toggle_actions))
+            .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::submit_top_form))
             .on_key_down(cx.listener(Self::shortcut_key))
@@ -2213,9 +2284,7 @@ impl Render for LauncherView {
                         &self.toasts,
                         primary.as_deref(),
                         &primary_keys,
-                        extra
-                            .as_ref()
-                            .map(|(title, chips)| (title.as_str(), chips.as_slice())),
+                        &hints,
                         has_panel,
                         &palette,
                     ))

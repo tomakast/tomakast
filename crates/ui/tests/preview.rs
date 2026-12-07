@@ -1,0 +1,745 @@
+//! Headless tests of the launcher's preview: its key and Space, following the selection,
+//! the placeholder of a file not downloaded, one request on its way, and the key hints.
+//!
+//! As in `stack.rs`, module calls run on real worker threads and the test thread hands
+//! each reply to the controller, as the daemon does. A recording presenter stands in for
+//! Quick Look and the Linux overlay.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, ElementId, QuitMode, Role,
+    TestAppContext,
+};
+use tomakast_core::index::Action;
+use tomakast_core::store::Store;
+use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::{
+    Core, CoreUpdate, Effect, Item, ItemId, ItemKind, ListRow, ListView, LocalNow, PREVIEW_ACTION,
+    Preview, PreviewBody, RankWeights, SearchMode, View, ViewEvent, ViewId,
+};
+use tomakast_ui::{LauncherController, Presenter};
+
+/// The preview key of this platform.
+const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-y"
+} else {
+    "ctrl-y"
+};
+
+/// The title of the files module's preview action on this platform.
+const PREVIEW_TITLE: &str = if cfg!(target_os = "macos") {
+    "Quick Look"
+} else {
+    "Preview"
+};
+
+/// What the presenter was asked to do.
+#[derive(Debug, PartialEq)]
+enum Drawn {
+    /// The preview's title, and whether as a placeholder.
+    Show(String, bool),
+    Hide,
+}
+
+fn show(title: &str) -> Drawn {
+    Drawn::Show(title.into(), false)
+}
+
+fn placeholder(title: &str) -> Drawn {
+    Drawn::Show(title.into(), true)
+}
+
+struct Recorder(Rc<RefCell<Vec<Drawn>>>);
+
+impl Presenter for Recorder {
+    fn show(&mut self, preview: &Preview, placeholder: bool) {
+        let drawn = Drawn::Show(preview.title.clone(), placeholder);
+        self.0.borrow_mut().push(drawn);
+    }
+
+    fn hide(&mut self) {
+        self.0.borrow_mut().push(Drawn::Hide);
+    }
+}
+
+type Log = Rc<RefCell<Vec<Drawn>>>;
+
+fn action(id: &str, title: &str) -> Action {
+    Action {
+        id: id.into(),
+        title: title.into(),
+        shortcut: None,
+    }
+}
+
+/// The actions of a file row: Open, then the preview.
+fn file_actions() -> Vec<Action> {
+    vec![
+        action("open", "Open"),
+        action(PREVIEW_ACTION, PREVIEW_TITLE),
+    ]
+}
+
+fn file(local: &str) -> Item {
+    Item {
+        id: ItemId::new("fake", local),
+        title: local.to_string(),
+        subtitle: None,
+        keywords: Vec::new(),
+        icon: None,
+        kind: ItemKind::File,
+        source: None,
+        actions: file_actions(),
+    }
+}
+
+/// Sorted by title with an empty query: alpha.txt, beta.txt.
+fn files() -> Vec<Item> {
+    vec![file("beta.txt"), file("alpha.txt")]
+}
+
+/// The answer to every root action: the same preview, whatever the item.
+fn root_preview() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::Preview(Box::new(preview(
+        "root preview",
+        false,
+    )))])
+}
+
+fn preview(title: &str, dataless: bool) -> Preview {
+    Preview {
+        path: PathBuf::from("/files").join(title),
+        title: title.to_string(),
+        size: Some(10),
+        modified: 0,
+        created: None,
+        dataless,
+        body: PreviewBody::System,
+    }
+}
+
+/// The rows of the pushed file list, in order: six files, one in iCloud only, and a row
+/// without a preview.
+const ROWS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "cloud", "plain"];
+
+fn rows() -> Vec<ListRow> {
+    ROWS.iter()
+        .map(|&id| ListRow {
+            id: id.to_string(),
+            section: None,
+            title: id.to_string(),
+            subtitle: None,
+            icon: None,
+            accessories: Vec::new(),
+            detail_markdown: None,
+            actions: match id {
+                "plain" => vec![action("open", "Open")],
+                _ => file_actions(),
+            },
+        })
+        .collect()
+}
+
+fn push_files() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(ListView {
+        id: ViewId("fake/files".into()),
+        title: "Files".into(),
+        placeholder: "Search files…".into(),
+        search: SearchMode::CoreFilter,
+        query: String::new(),
+        revision: 0,
+        rows: rows(),
+        show_detail: false,
+        layout: tomakast_core::ListLayout::Rows,
+        footer_action: None,
+        busy: false,
+    }))])
+}
+
+/// The preview of the chosen row: "cloud" is not downloaded. Other actions answer nothing.
+fn answer_rows(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    match event {
+        ViewEvent::ActionChosen { row_id, action_id } if action_id == PREVIEW_ACTION => {
+            let dataless = row_id == "cloud";
+            Ok(vec![Effect::Preview(Box::new(preview(&row_id, dataless)))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+fn new_core(store: Store) -> Core {
+    Core::new(store, RankWeights::default(), LocalNow::now()).unwrap()
+}
+
+/// Initializes the UI over a core with `module` once it has published its items, with a
+/// recording presenter, and shows the launcher. `before_init` binds keys before the
+/// launcher's, as the kit's own are.
+fn setup_with(
+    cx: &mut TestAppContext,
+    module: FakeModule,
+    store: Store,
+    before_init: impl FnOnce(&mut gpui_kit::App),
+) -> (Rc<RefCell<Core>>, Log) {
+    let mut core = new_core(store);
+    core.register(Box::new(module));
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    let log = Log::default();
+    let presenter = Box::new(Recorder(log.clone()));
+    cx.update(|cx| {
+        cx.set_quit_mode(QuitMode::Explicit);
+        before_init(cx);
+        tomakast_ui::init(cx);
+        tomakast_ui::set_preview_presenter(cx, presenter);
+        cx.set_global(LauncherController::new(core.clone()));
+    });
+    show_launcher(cx);
+    (core, log)
+}
+
+/// The launcher over the root files.
+fn root(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Calls) {
+    let module = FakeModule::new(files(), root_preview);
+    let calls = module.calls.clone();
+    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), |_| {});
+    (core, log, calls)
+}
+
+type Calls = Arc<Mutex<Vec<(ItemId, String)>>>;
+type Events = Arc<Mutex<Vec<(ViewId, ViewEvent)>>>;
+
+/// The launcher on the pushed file list, its first row selected.
+fn list(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Events) {
+    let search = Item {
+        kind: ItemKind::Command,
+        actions: vec![action("run", "Run")],
+        ..file("Search Files")
+    };
+    let module = FakeModule::new(vec![search], push_files).with_view_events(answer_rows);
+    let events = module.view_events.clone();
+    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), |_| {});
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    (core, log, events)
+}
+
+/// The rows the list's preview was asked for, in order.
+fn asked(events: &Events) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, event)| match event {
+            ViewEvent::ActionChosen { row_id, action_id } if action_id == PREVIEW_ACTION => {
+                Some(row_id.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The actions run on root items, as `item action`.
+fn ran(calls: &Calls) -> Vec<String> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(item, action)| format!("{} {action}", item.as_str()))
+        .collect()
+}
+
+/// Gives the module worker time to answer what it was sent, then checks that nothing
+/// came: no request is on its way.
+fn assert_nothing_asked(core: &Rc<RefCell<Core>>) {
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        core.borrow().events().try_recv().is_err(),
+        "a request was sent"
+    );
+}
+
+fn next_update(core: &Rc<RefCell<Core>>) -> CoreUpdate {
+    let ev = wait_event(&core.borrow().events());
+    core.borrow_mut().apply(ev, LocalNow::now())
+}
+
+fn hand(cx: &mut TestAppContext, update: CoreUpdate) {
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.core_update(update, cx)));
+    cx.run_until_parked();
+}
+
+/// Waits for the next reply of a module worker and hands it to the UI.
+fn deliver(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
+    let update = next_update(core);
+    hand(cx, update);
+}
+
+fn show_launcher(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.show(cx)));
+    cx.run_until_parked();
+}
+
+fn hide_launcher(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.hide(cx)));
+    cx.run_until_parked();
+}
+
+fn is_visible(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| cx.global::<LauncherController>().is_visible())
+}
+
+fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1, "expected exactly the launcher window");
+    windows[0]
+}
+
+fn type_text(cx: &mut TestAppContext, text: &str) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn press(cx: &mut TestAppContext, key: &str) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| window.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn label_of(cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<String> {
+    let id = id.into();
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .map(|e| e.label().unwrap_or_default().to_string())
+    })
+    .unwrap()
+}
+
+fn value_of(cx: &mut TestAppContext, id: &'static str) -> String {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).value().unwrap_or_default().to_string()
+    })
+    .unwrap()
+}
+
+/// The text of the form's first field.
+fn form_text(cx: &mut TestAppContext) -> String {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        let field = window.find(("form-field", 0usize));
+        field.value().unwrap_or_default().to_string()
+    })
+    .unwrap()
+}
+
+fn header(cx: &mut TestAppContext) -> Option<String> {
+    label_of(cx, "view-header")
+}
+
+/// The text of the list's search field.
+fn list_query(cx: &mut TestAppContext) -> String {
+    value_of(cx, "list-input")
+}
+
+fn row_titles(cx: &mut TestAppContext) -> Vec<String> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::ListItem)
+            .iter()
+            .filter_map(|e| e.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Presses Down `n` times.
+fn down(cx: &mut TestAppContext, n: usize) {
+    for _ in 0..n {
+        press(cx, "down");
+    }
+}
+
+/// Opens the preview on the selection with the preview key, and shows its answer.
+fn open(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
+    press(cx, PREVIEW_KEY);
+    deliver(cx, core);
+}
+
+#[gpui_kit::test]
+fn mod_y_opens_preview_of_selected_file(cx: &mut TestAppContext) {
+    let (core, log, calls) = root(cx);
+    open(cx, &core);
+    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(*log.borrow(), [show("root preview")]);
+    assert!(is_visible(cx), "a preview never closes the launcher");
+}
+
+#[gpui_kit::test]
+fn space_on_empty_field_opens_and_types_nothing(cx: &mut TestAppContext) {
+    let (core, log, calls) = root(cx);
+    press(cx, "space");
+    deliver(cx, &core);
+    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(*log.borrow(), [show("root preview")]);
+    assert_eq!(value_of(cx, "launcher-input"), "");
+}
+
+#[gpui_kit::test]
+fn space_with_text_types_a_space_and_opens_nothing(cx: &mut TestAppContext) {
+    let (core, log, calls) = root(cx);
+    type_text(cx, "al");
+    press(cx, "space");
+    assert_eq!(value_of(cx, "launcher-input"), "al ");
+    assert_nothing_asked(&core);
+    assert!(ran(&calls).is_empty());
+    assert!(log.borrow().is_empty());
+}
+
+/// Types "ab" in two edits (a caret move between them, or they undo as one), undoes, and
+/// presses the preview key: the field keeps "a" and the preview is asked for.
+fn preview_key_does_not_redo(
+    cx: &mut TestAppContext,
+    undo: &str,
+    before_init: fn(&mut gpui_kit::App),
+) {
+    let module = FakeModule::new(files(), root_preview);
+    let calls = module.calls.clone();
+    let (core, log) = setup_with(cx, module, Store::open_in_memory().unwrap(), before_init);
+    type_text(cx, "a");
+    press(cx, "end");
+    type_text(cx, "b");
+    press(cx, undo);
+    let undone = value_of(cx, "launcher-input");
+    press(cx, PREVIEW_KEY);
+    deliver(cx, &core);
+    assert_eq!(value_of(cx, "launcher-input"), undone, "no redo");
+    assert_eq!(undone, "a");
+    assert_eq!(ran(&calls).len(), 1);
+    assert!(ran(&calls)[0].ends_with(" preview"));
+    assert_eq!(*log.borrow(), [show("root preview")]);
+}
+
+/// The kit binds Ctrl+Y to Redo in its text fields here; the preview key wins.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn ctrl_y_does_not_redo_in_the_field(cx: &mut TestAppContext) {
+    preview_key_does_not_redo(cx, "ctrl-z", |_| {});
+}
+
+/// The kit does not bind Cmd+Y here, but lists it among its editing keys: as on Linux, a
+/// Redo bound to the key in the text fields, before the launcher's keys, must lose.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn cmd_y_does_not_redo_in_the_field(cx: &mut TestAppContext) {
+    preview_key_does_not_redo(cx, "cmd-z", kit_redo_on_the_preview_key);
+}
+
+/// Off macOS the kit's Redo key; here one bound as on Linux, before the launcher's keys.
+fn kit_redo_on_the_preview_key(cx: &mut gpui_kit::App) {
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            PREVIEW_KEY,
+            gpui_kit::component::input::Redo,
+            Some("Input"),
+        )]);
+    }
+}
+
+fn push_form() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::Form(
+        tomakast_core::FormView {
+            id: ViewId("fake/form".into()),
+            title: "Form".into(),
+            fields: vec![tomakast_core::FormField {
+                id: "t".into(),
+                label: "Text".into(),
+                kind: tomakast_core::FieldKind::Text {
+                    value: String::new(),
+                    placeholder: String::new(),
+                },
+                error: None,
+            }],
+            submit_title: "Save".into(),
+        },
+    ))])
+}
+
+/// Where nothing is previewed, a form's text field keeps its Redo on the key.
+#[gpui_kit::test]
+fn the_preview_key_redoes_in_a_form_field(cx: &mut TestAppContext) {
+    let module = FakeModule::new(files(), push_form);
+    let store = Store::open_in_memory().unwrap();
+    let (core, log) = setup_with(cx, module, store, kit_redo_on_the_preview_key);
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Form"));
+    type_text(cx, "a");
+    press(cx, "end");
+    type_text(cx, "b");
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    press(cx, undo);
+    assert_eq!(form_text(cx), "a");
+    press(cx, PREVIEW_KEY);
+    assert_eq!(form_text(cx), "ab");
+    assert_nothing_asked(&core);
+    assert!(log.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn rapid_arrows_keep_one_request_in_flight(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    open(cx, &core);
+    down(cx, 5);
+    assert_nothing_asked_but_one(&core, &events, &["a", "b"]);
+    // The answer for b is for a row left since: dropped, and the latest is asked for.
+    deliver(cx, &core);
+    assert_eq!(*log.borrow(), [show("a")]);
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["a", "b", "f"]);
+    assert_eq!(*log.borrow(), [show("a"), show("f")]);
+    assert_nothing_asked(&core);
+}
+
+/// The module was asked for `expected` and nothing more: only one reply is waiting.
+fn assert_nothing_asked_but_one(core: &Rc<RefCell<Core>>, events: &Events, expected: &[&str]) {
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(asked(events), expected);
+    assert_eq!(core.borrow().events().len(), 1, "one reply on its way");
+}
+
+#[gpui_kit::test]
+fn arrow_while_open_follows_selection(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    press(cx, "up");
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["a", "b", "a"]);
+    assert_eq!(*log.borrow(), [show("a"), show("b"), show("a")]);
+}
+
+#[gpui_kit::test]
+fn follow_onto_dataless_shows_placeholder_and_enter_fetches(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    down(cx, 5);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(*log.borrow(), [show("f"), placeholder("cloud")]);
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["f", "cloud", "cloud"]);
+    assert_eq!(
+        *log.borrow(),
+        [show("f"), placeholder("cloud"), show("cloud")]
+    );
+    let opened = events.lock().unwrap().iter().any(
+        |(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, .. } if action_id == "open"),
+    );
+    assert!(!opened, "Enter on the placeholder opens nothing");
+    // Enter on a file that is shown opens it, as always.
+    press(cx, "enter");
+    std::thread::sleep(Duration::from_millis(50));
+    let opened = events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, row_id } if action_id == "open" && row_id == "cloud"));
+    assert!(opened);
+}
+
+#[gpui_kit::test]
+fn mod_y_on_a_placeholder_fetches(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    down(cx, 5);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    press(cx, PREVIEW_KEY);
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["f", "cloud", "cloud"]);
+    assert_eq!(
+        *log.borrow(),
+        [show("f"), placeholder("cloud"), show("cloud")]
+    );
+}
+
+#[gpui_kit::test]
+fn explicit_open_of_dataless_is_not_placeholder(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    down(cx, 6);
+    open(cx, &core);
+    assert_eq!(asked(&events), ["cloud"]);
+    assert_eq!(*log.borrow(), [show("cloud")]);
+}
+
+#[gpui_kit::test]
+fn esc_space_and_mod_y_close(cx: &mut TestAppContext) {
+    let (core, log, _) = list(cx);
+    for close in ["escape", "space", PREVIEW_KEY] {
+        open(cx, &core);
+        press(cx, close);
+        assert_eq!(log.borrow().last(), Some(&Drawn::Hide), "{close}");
+        assert_eq!(
+            header(cx).as_deref(),
+            Some("Files"),
+            "{close} closes the preview only"
+        );
+        assert_eq!(list_query(cx), "", "{close} types nothing");
+    }
+    assert_eq!(log.borrow().len(), 6);
+    // Closed, Esc is Esc again.
+    press(cx, "escape");
+    assert_eq!(header(cx), None);
+}
+
+#[gpui_kit::test]
+fn typing_closes_and_types(cx: &mut TestAppContext) {
+    let (core, log, _) = list(cx);
+    open(cx, &core);
+    type_text(cx, "b");
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+    assert_eq!(list_query(cx), "b");
+    assert_eq!(row_titles(cx), ["b"]);
+    // Closed: moving asks for nothing.
+    press(cx, "down");
+    assert_nothing_asked(&core);
+}
+
+#[gpui_kit::test]
+fn hide_closes_preview(cx: &mut TestAppContext) {
+    let (core, log, _) = root(cx);
+    open(cx, &core);
+    hide_launcher(cx);
+    assert_eq!(*log.borrow(), [show("root preview"), Drawn::Hide]);
+    show_launcher(cx);
+    press(cx, "down");
+    assert_nothing_asked(&core);
+}
+
+#[gpui_kit::test]
+fn stale_reply_is_dropped(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    open(cx, &core);
+    press(cx, "down");
+    press(cx, "up");
+    // The answer for b comes after the selection went back to a, which is shown.
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["a", "b"]);
+    assert_eq!(*log.borrow(), [show("a")]);
+    assert_nothing_asked(&core);
+    // An answer that comes after the preview closed shows nothing.
+    press(cx, "down");
+    press(cx, "escape");
+    deliver(cx, &core);
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+}
+
+#[gpui_kit::test]
+fn row_without_preview_action_hides_presenter(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    down(cx, 6);
+    open(cx, &core);
+    press(cx, "down");
+    assert_nothing_asked(&core);
+    assert_eq!(*log.borrow(), [show("cloud"), Drawn::Hide]);
+    // Still open: back on a file, it is shown again.
+    press(cx, "up");
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["cloud", "cloud"]);
+    assert_eq!(
+        *log.borrow(),
+        [show("cloud"), Drawn::Hide, placeholder("cloud")]
+    );
+}
+
+#[gpui_kit::test]
+fn preview_runs_record_no_usage(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.db");
+    let module = FakeModule::new(files(), root_preview);
+    let (core, log) = setup_with(cx, module, Store::open(&path).unwrap(), |_| {});
+    type_text(cx, "beta");
+    open(cx, &core);
+    assert_eq!(*log.borrow(), [show("root preview")]);
+    assert!(
+        Store::open(&path)
+            .unwrap()
+            .load_usage(0)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(core.borrow().history().len(), 0);
+    // An open is counted: the log is the one the core writes.
+    press(cx, "escape");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(Store::open(&path).unwrap().load_usage(0).unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_footer_shows_the_preview_key_after_the_primary_action(cx: &mut TestAppContext) {
+    let (_, _, _) = list(cx);
+    let chips = if cfg!(target_os = "macos") {
+        "⌘+Y"
+    } else {
+        "Ctrl+Y"
+    };
+    assert_eq!(label_of(cx, "footer-primary").as_deref(), Some("⏎ Open"));
+    assert_eq!(
+        label_of(cx, "footer-preview"),
+        Some(format!("{chips} {PREVIEW_TITLE}"))
+    );
+    down(cx, 7);
+    assert_eq!(label_of(cx, "footer-preview"), None, "plain has no preview");
+}
+
+#[gpui_kit::test]
+fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) {
+    let (core, log, calls) = root(cx);
+    let panel = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    press(cx, panel);
+    let chips = if cfg!(target_os = "macos") {
+        "⌘+Y"
+    } else {
+        "Ctrl+Y"
+    };
+    assert_eq!(
+        label_of(cx, ("action-keys", 1usize)).as_deref(),
+        Some(chips)
+    );
+    // Run from the panel, it opens the preview as the key does.
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(*log.borrow(), [show("root preview")]);
+}
