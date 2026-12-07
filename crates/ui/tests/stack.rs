@@ -787,7 +787,8 @@ fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
         },
     );
 
-    cx.executor().advance_clock(Duration::from_secs(60));
+    // It stays past any other toast's time, up to its 60 s.
+    cx.executor().advance_clock(Duration::from_secs(59));
     cx.run_until_parked();
     let shown = toast(cx).expect("a progress toast");
     assert!(shown.starts_with("Syncing"), "toast: {shown:?}");
@@ -948,6 +949,33 @@ fn a_toast_while_hidden_expires_hidden(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(4));
     cx.run_until_parked();
     show(cx);
+    assert_eq!(toast(cx), None);
+}
+
+/// Nothing ends the work (the module failed on the way): the progress toast goes after 60 s.
+#[gpui_kit::test]
+fn a_progress_toast_that_nothing_ends_goes_after_a_minute(cx: &mut TestAppContext) {
+    progress_shown(cx);
+    cx.executor().advance_clock(Duration::from_secs(59));
+    cx.run_until_parked();
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(toast(cx), None);
+}
+
+/// A progress toast replaced within its minute: the new toast keeps its own time.
+#[gpui_kit::test]
+fn a_progress_toast_replaced_in_time_gives_way(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    cx.executor().advance_clock(Duration::from_secs(58));
+    cx.run_until_parked();
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
     assert_eq!(toast(cx), None);
 }
 

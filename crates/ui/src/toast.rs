@@ -27,8 +27,7 @@ enum Current {
 #[derive(Default)]
 pub(crate) struct ToastBar {
     current: Option<Current>,
-    /// Clears `current`; replacing the toast cancels it. `None` for progress
-    /// toasts, which stay until replaced.
+    /// Clears `current`; replacing the toast cancels it.
     expiry: Option<Task<()>>,
 }
 
@@ -40,9 +39,9 @@ impl ToastBar {
 
     pub(crate) fn show(&mut self, toast: Toast, cx: &mut Context<Self>) {
         let ttl = match toast.kind {
-            ToastKind::Success => Some(theme::SUCCESS_TTL),
-            ToastKind::Error => Some(theme::ERROR_TTL),
-            ToastKind::Progress => None,
+            ToastKind::Success => theme::SUCCESS_TTL,
+            ToastKind::Error => theme::ERROR_TTL,
+            ToastKind::Progress => theme::PROGRESS_TTL,
         };
         self.replace(Current::Plain(toast), ttl, cx);
     }
@@ -56,9 +55,9 @@ impl ToastBar {
         cx: &mut Context<Self>,
     ) {
         let ttl = match kind {
-            ToastKind::Success => Some(theme::UNDO_TOAST_TTL),
-            ToastKind::Error => Some(theme::ERROR_TTL),
-            ToastKind::Progress => None,
+            ToastKind::Success => theme::UNDO_TOAST_TTL,
+            ToastKind::Error => theme::ERROR_TTL,
+            ToastKind::Progress => theme::PROGRESS_TTL,
         };
         self.replace(Current::Keys(kind, parts), ttl, cx);
     }
@@ -73,23 +72,16 @@ impl ToastBar {
         }
     }
 
-    fn replace(
-        &mut self,
-        current: Current,
-        ttl: Option<std::time::Duration>,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace(&mut self, current: Current, ttl: std::time::Duration, cx: &mut Context<Self>) {
         self.current = Some(current);
-        self.expiry = ttl.map(|ttl| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(ttl).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.current = None;
-                    this.expiry = None;
-                    cx.notify();
-                });
-            })
-        });
+        self.expiry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ttl).await;
+            let _ = this.update(cx, |this, cx| {
+                this.current = None;
+                this.expiry = None;
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 }

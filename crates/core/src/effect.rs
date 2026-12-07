@@ -92,5 +92,6 @@ pub struct Toast {
 pub enum ToastKind {
     Success,
     Error,
+    /// Work under way: shown until another toast replaces it, up to 60 s.
     Progress,
 }

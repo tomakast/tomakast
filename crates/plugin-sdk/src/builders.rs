@@ -828,7 +828,7 @@ impl Toast {
         Toast::new(ToastKind::Error, title)
     }
 
-    /// A progress toast, shown until another toast replaces it.
+    /// A progress toast, shown until another toast replaces it, up to 60 s.
     pub fn progress(title: impl Into<String>) -> Toast {
         Toast::new(ToastKind::Progress, title)
     }

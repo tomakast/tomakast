@@ -113,6 +113,9 @@ const _: () = assert!(ROW_GUTTER + ROW_PADDING_X == EDGE_PADDING);
 pub(crate) const SUCCESS_TTL: Duration = Duration::from_secs(3);
 /// How long an error toast stays.
 pub(crate) const ERROR_TTL: Duration = Duration::from_secs(5);
+/// How long a progress toast stays at most: the toast that ends the work replaces it first,
+/// unless the work failed on the way.
+pub(crate) const PROGRESS_TTL: Duration = Duration::from_secs(60);
 /// How long the toast that offers to restore a removed Home tile stays: long
 /// enough to read its keys and press them.
 pub(crate) const UNDO_TOAST_TTL: Duration = Duration::from_secs(5);
