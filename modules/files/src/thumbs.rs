@@ -162,11 +162,16 @@ pub(crate) fn prune(dir: &Path, cap: u64) -> bool {
 }
 
 /// A file the module makes thumbnails of. On macOS any regular file (the system knows the
-/// types); the check reads only the file's metadata, which downloads nothing from iCloud.
-/// On Linux a [`decodable`] image; others (videos, PDFs) only get one another app made.
+/// types), and a package (an app, an `.rtfd`) that is downloaded: what the system makes of
+/// one not downloaded is untested, and might download it. The check reads only metadata,
+/// which downloads nothing from iCloud. On Linux a [`decodable`] image; others (videos,
+/// PDFs) only get one another app made.
 fn supported(path: &Path) -> bool {
     if cfg!(target_os = "macos") {
-        return std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+        return std::fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_file()
+                || (m.is_dir() && !crate::cloud::is_dataless(&m) && crate::rules::is_package(path))
+        });
     }
     decodable(path)
 }
@@ -320,9 +325,24 @@ impl Thumbs {
         self.shared.lock().tried.len()
     }
 
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn queued(&self) -> usize {
         self.shared.lock().jobs.len()
+    }
+
+    /// The files waiting, in order.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn queued_paths(&self) -> Vec<PathBuf> {
+        let queue = self.shared.lock();
+        queue.jobs.iter().map(|job| job.path.clone()).collect()
+    }
+
+    /// A cache whose thread never starts: the queue keeps what was asked for.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn held(cache_root: PathBuf) -> Thumbs {
+        let thumbs = Thumbs::new(cache_root);
+        thumbs.thread.call_once(|| {});
+        thumbs
     }
 
     fn start(&self) {
@@ -1177,25 +1197,31 @@ mod own_cache_tests {
         assert_eq!(thumbs.cached(file, 0), None);
     }
 
-    /// Only a regular file is asked for: not a folder, not a link (whose target may be
-    /// anything), not a file that is gone.
+    /// Only a regular file or a package is asked for: not a folder, not a link (whose
+    /// target may be anything), not a file that is gone.
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_requests_regular_files_only() {
+    fn macos_requests_regular_files_and_packages_only() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let thumbs = Thumbs::new(tmp.path().join("thumbnails"));
-        // The thread is never started: the queue keeps what was asked for.
-        thumbs.thread.call_once(|| {});
+        let thumbs = Thumbs::held(tmp.path().join("thumbnails"));
         let file = tmp.path().join("paper.pdf");
         fs::write(&file, b"%PDF-1.4").unwrap();
         let folder = tmp.path().join("folder");
         fs::create_dir(&folder).unwrap();
+        let package = tmp.path().join("Notes.rtfd");
+        fs::create_dir(&package).unwrap();
         let link = tmp.path().join("link.pdf");
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        for path in [&folder, &link, &tmp.path().join("gone.pdf"), &file] {
+        for path in [
+            &folder,
+            &link,
+            &tmp.path().join("gone.pdf"),
+            &file,
+            &package,
+        ] {
             thumbs.request(path, 1, || {});
         }
-        assert_eq!(thumbs.queued(), 1);
+        assert_eq!(thumbs.queued_paths(), [file, package]);
     }
 
     /// Through the queue and the real system thumbnailer; run by hand (`-- --ignored`).
@@ -1217,6 +1243,31 @@ mod own_cache_tests {
         let thumb = root.join(cache_name(&pic, mtime));
         assert_eq!(thumbs.cached(&pic, mtime), Some(thumb.clone()));
         assert_eq!(image::image_dimensions(&thumb).unwrap(), (256, 128));
+    }
+
+    /// A package's thumbnail, through the queue and the real system thumbnailer: an `.rtfd`
+    /// is drawn as its text. Run by hand (`-- --ignored`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "asks the system's QuickLook service"]
+    fn macos_request_makes_a_packages_thumbnail() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let notes = tmp.path().join("Notes.rtfd");
+        fs::create_dir(&notes).unwrap();
+        fs::write(
+            notes.join("TXT.rtf"),
+            r"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\fs48 A package's own words.}",
+        )
+        .unwrap();
+        let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&notes).unwrap());
+        let thumbs = Thumbs::new(root.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        thumbs.request(&notes, mtime, move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let thumb = root.join(cache_name(&notes, mtime));
+        assert_eq!(thumbs.cached(&notes, mtime), Some(thumb.clone()));
+        assert!(image::image_dimensions(&thumb).is_ok());
     }
 
     /// Writes `bytes` bytes at `dir/name`, modified `secs` after the epoch.

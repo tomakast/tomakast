@@ -606,8 +606,9 @@ impl FilesModule {
     }
 
     /// The screen's rows for `query`: up to [`screen::LIMIT`], the recent files for a blank
-    /// one. Their paths are remembered for their actions. In the grid, a file shows its
-    /// cached thumbnail, and one is asked for when it has none (Linux: an image).
+    /// one. Their paths are remembered for their actions. In the grid, a file (a package
+    /// too) shows its cached thumbnail, and one is asked for when it has none (Linux: an
+    /// image).
     fn screen_rows(&mut self, query: &str) -> Vec<ListRow> {
         // The rows asked for before are gone (or asked for again below).
         if let Some(thumbs) = &self.thumbs {
@@ -652,9 +653,12 @@ impl FilesModule {
                 } = info;
                 let dataless = self.is_dataless(&path, cloud);
                 let id = item_id(&path);
-                let thumb = (layout == Layout::Grid && !is_dir)
-                    .then(|| self.thumbnail(&path, mtime))
-                    .flatten();
+                // A package shows as a file, with its thumbnail; not one that is not
+                // downloaded, which asking might download.
+                let thumbed = layout == Layout::Grid
+                    && shown_as_file(&path, is_dir, dataless)
+                    && !(is_dir && dataless);
+                let thumb = thumbed.then(|| self.thumbnail(&path, mtime)).flatten();
                 let icon = match thumb {
                     Some(thumb) => Icon::File(thumb),
                     None => self.icon_of(&path, &name, is_dir, dataless),
@@ -2351,6 +2355,31 @@ mod tests {
             assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
             marked(&env, &icon_of(grid, &fire));
             assert_type_icon(&env, &icon_of(grid, &plain), "text-plain");
+        }
+
+        /// The grid shows a package (an `.rtfd`) as a file, with its thumbnail: one is asked
+        /// for, but not for a package not downloaded (it might be), nor for a folder.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn grid_asks_for_a_packages_thumbnail_unless_dataless() {
+            let env = Env::new();
+            let notes = env.home.join("docs/Notes.rtfd");
+            let old = env.home.join("docs/Old.rtfd");
+            let folder = env.home.join("docs/rtfd things");
+            for dir in [&notes, &old, &folder] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let mut module = env.start(&notes);
+            wait_for("all three", || {
+                module.indexed(&old) && module.indexed(&folder)
+            });
+            module.dataless_at = |path| Some(path.ends_with("Old.rtfd"));
+            module.thumbs = Some(crate::thumbs::Thumbs::held(env.thumbnail_root()));
+            module.push_screen();
+            let listed = module.type_in(1, "rtfd");
+            assert_eq!(listed.rows.len(), 3);
+            module.choose(&local(&notes), TOGGLE).unwrap();
+            assert_eq!(module.thumbs.as_ref().unwrap().queued_paths(), [notes]);
         }
 
         /// The icon and kind follow the disk, not only the index: a folder that went dataless
