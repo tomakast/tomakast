@@ -278,6 +278,11 @@ impl RequestLedger {
         self.requests.get(&request).map(|p| p.window)
     }
 
+    /// The pushed view that issued `request`; `None` for the root list or no such request.
+    pub(crate) fn view_of(&self, request: RequestId) -> Option<u64> {
+        self.requests.get(&request).and_then(|p| p.view)
+    }
+
     fn claim(&mut self, request: RequestId) -> Option<Pending> {
         self.requests.remove(&request)
     }

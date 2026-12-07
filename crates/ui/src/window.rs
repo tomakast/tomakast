@@ -21,7 +21,9 @@ use gpui_kit::{
     WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use tomakast_core::hotkeys::HotkeyTable;
-use tomakast_core::{Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast};
+use tomakast_core::{
+    Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast, ToastKind,
+};
 
 use crate::hotkeys::{HotkeyRequests, SharedHotkeys};
 use crate::launcher_view::LauncherView;
@@ -554,7 +556,14 @@ impl LauncherController {
         let update = match (&self.open, &mut self.kept) {
             (None, Some(kept)) => {
                 let mut toasts = Vec::new();
-                let sorted = hidden_update(update, kept.number, &self.ledger, &mut toasts, cx);
+                let sorted = hidden_update(
+                    update,
+                    &kept.view,
+                    kept.number,
+                    &self.ledger,
+                    &mut toasts,
+                    cx,
+                );
                 // On the kept screen now: each replaces the toast there (a progress toast it
                 // ends) and runs its time out while hidden.
                 for toast in toasts {
@@ -629,37 +638,31 @@ enum Hidden {
     Keep(CoreUpdate),
 }
 
-/// Sorts an update that arrives while the screen numbered `number` is kept: the replies to
-/// its requests and the views modules update on their own wait for it, with what is only
-/// about now taken out (a copy is made now, a toast goes to `toasts` for the kept screen, a
-/// close has nothing to close); the rest is applied now. The root list and the tiles are
-/// searched again at the show.
+/// Sorts an update that arrives while `kept`, the screen numbered `number`, is kept: the
+/// replies to its requests and the views modules update on their own wait for it, with what
+/// is only about now taken out (a copy is made now, a toast goes to `toasts` for the kept
+/// screen as the open window would show it, a close has nothing to close); the rest is
+/// applied now. The root list and the tiles are searched again at the show.
 fn hidden_update(
     update: CoreUpdate,
+    kept: &Entity<LauncherView>,
     number: u64,
     ledger: &SharedLedger,
     toasts: &mut Vec<Toast>,
     cx: &mut App,
 ) -> Hidden {
-    // The effects that wait for the screen; a copy is made now.
-    let mut held = |effects: Vec<Effect>| -> Vec<Effect> {
-        effects
-            .into_iter()
-            .filter_map(|effect| match effect {
-                Effect::CopyText(text) => {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-                    None
-                }
-                Effect::Toast(toast) => {
-                    toasts.push(toast);
-                    None
-                }
-                Effect::CloseWindow => None,
-                other => Some(other),
-            })
-            .collect()
-    };
     let ours = |request| ledger.borrow().window_of(request) == Some(number);
+    // The open window drops a reply for a popped view whole (`stack::apply_effects`): its
+    // toast is not shown either. The reply still waits for the show, which claims it.
+    let on_stack = |request, cx: &mut App| {
+        let view = ledger.borrow().view_of(request);
+        view.is_some_and(|instance| kept.read(cx).has_view(instance))
+    };
+    let error = |message: String| Toast {
+        kind: ToastKind::Error,
+        title: message,
+        message: None,
+    };
     match update {
         CoreUpdate::ActionDone {
             request,
@@ -671,7 +674,7 @@ fn hidden_update(
             request,
             provider,
             module_instance,
-            effects: held(effects),
+            effects: held(effects, Some(toasts), cx),
             items_changed,
         }),
         CoreUpdate::ViewEffects {
@@ -681,14 +684,17 @@ fn hidden_update(
             view,
             effects,
             items_changed,
-        } if ours(request) => Hidden::Keep(CoreUpdate::ViewEffects {
-            request,
-            provider,
-            module_instance,
-            view,
-            effects: held(effects),
-            items_changed,
-        }),
+        } if ours(request) => {
+            let toasts = on_stack(request, cx).then_some(toasts);
+            Hidden::Keep(CoreUpdate::ViewEffects {
+                request,
+                provider,
+                module_instance,
+                view,
+                effects: held(effects, toasts, cx),
+                items_changed,
+            })
+        }
         CoreUpdate::WidgetEffects {
             request: Some(request),
             provider,
@@ -699,9 +705,57 @@ fn hidden_update(
             request: Some(request),
             provider,
             module_instance,
-            effects: held(effects),
+            effects: held(effects, Some(toasts), cx),
             items_changed,
         }),
+        // Failures are an error toast in the open window (the view's, while it is on the
+        // stack); applied now they claim the request and log.
+        CoreUpdate::ActionFailed { request, message } if ours(request) => {
+            toasts.push(error(message.clone()));
+            Hidden::Now(CoreUpdate::ActionFailed { request, message })
+        }
+        CoreUpdate::ViewFailed {
+            request,
+            provider,
+            view,
+            message,
+        } if ours(request) => {
+            if on_stack(request, cx) {
+                toasts.push(error(message.clone()));
+            }
+            Hidden::Now(CoreUpdate::ViewFailed {
+                request,
+                provider,
+                view,
+                message,
+            })
+        }
+        // A tile's own toasts land on the kept screen, as a module's own do.
+        CoreUpdate::WidgetEffects {
+            request: None,
+            provider,
+            module_instance,
+            effects,
+            items_changed,
+        } => {
+            let effects = effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Toast(toast) => {
+                        toasts.push(toast);
+                        None
+                    }
+                    other => Some(other),
+                })
+                .collect();
+            Hidden::Now(CoreUpdate::WidgetEffects {
+                request: None,
+                provider,
+                module_instance,
+                effects,
+                items_changed,
+            })
+        }
         // A module's own updates of its views; the rest of them needs a window.
         CoreUpdate::ModuleEffects {
             provider,
@@ -709,7 +763,7 @@ fn hidden_update(
             effects,
             items_changed,
         } => {
-            let effects: Vec<Effect> = held(effects)
+            let effects: Vec<Effect> = held(effects, Some(toasts), cx)
                 .into_iter()
                 .filter(|e| matches!(e, Effect::UpdateView(_) | Effect::PushView(_)))
                 .collect();
@@ -731,6 +785,28 @@ fn hidden_update(
         }
         other => Hidden::Now(other),
     }
+}
+
+/// The effects that wait for the kept screen: a copy is made now, a toast goes to `toasts`
+/// (dropped when `None`), a close has nothing to close.
+fn held(effects: Vec<Effect>, mut toasts: Option<&mut Vec<Toast>>, cx: &mut App) -> Vec<Effect> {
+    effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::CopyText(text) => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                None
+            }
+            Effect::Toast(toast) => {
+                if let Some(toasts) = toasts.as_deref_mut() {
+                    toasts.push(toast);
+                }
+                None
+            }
+            Effect::CloseWindow => None,
+            other => Some(other),
+        })
+        .collect()
 }
 
 /// Hides the launcher through the global controller; used by the view, deferred

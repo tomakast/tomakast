@@ -823,6 +823,14 @@ fn toast_of(kind: ToastKind, title: &str) -> Effect {
 
 /// A module's progress toast on a screen kept on hide; returns the module's instance.
 fn progress_then_hide(cx: &mut TestAppContext) -> u64 {
+    let (_core, module_instance) = progress_shown(cx);
+    hide_launcher(cx);
+    module_instance
+}
+
+/// A module's progress toast, on a screen to be kept on hide; returns the core and the
+/// module's instance.
+fn progress_shown(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, u64) {
     let core = setup(cx, FakeModule::new(items(), nothing));
     set_pop_to_root(cx, KEEP);
     press(cx, "enter");
@@ -841,8 +849,7 @@ fn progress_then_hide(cx: &mut TestAppContext) -> u64 {
         },
     );
     assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
-    hide_launcher(cx);
-    module_instance
+    (core, module_instance)
 }
 
 fn work_ends(cx: &mut TestAppContext, module_instance: u64) {
@@ -877,6 +884,60 @@ fn a_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     show(cx);
     assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// An action of the kept screen that fails while hidden: its error toast replaces the
+/// progress toast, as it would in the open window.
+#[gpui_kit::test]
+fn a_failure_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let (core, _) = progress_shown(cx);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    hide_launcher(cx);
+    hand(
+        cx,
+        CoreUpdate::ActionFailed {
+            request,
+            message: "Cannot refresh".into(),
+        },
+    );
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Cannot refresh"));
+}
+
+/// A tile's own toast while hidden lands on the kept screen, like a module's.
+#[gpui_kit::test]
+fn a_tile_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    hand(
+        cx,
+        CoreUpdate::WidgetEffects {
+            request: None,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
+        },
+    );
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// A reply for a view popped before the hide is dropped whole, its toast too, as in the open
+/// window.
+#[gpui_kit::test]
+fn a_reply_for_a_popped_view_while_hidden_has_no_toast(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_module_list).with_view_events(noisy_reply);
+    let core = pushed(cx, module);
+    set_pop_to_root(cx, KEEP);
+    type_text(cx, "a");
+    press(cx, "escape");
+    hide_launcher(cx);
+    deliver(cx, &core);
+    show(cx);
+    assert_eq!(toast(cx), None);
 }
 
 /// A toast that came while hidden runs its time out hidden, too.
