@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use tomakast_plugin::{RequestId, TimerId};
 
 use crate::engine::places::{self, Point};
-use crate::engine::{Mode, Route, group};
+use crate::engine::{Mode, Route, km_unit, rounded_distance};
 use crate::json::{self, Json};
 
 /// How long the query must rest before its route is fetched, as the weather plugin waits.
@@ -103,14 +103,10 @@ pub fn format(seconds: f64, metres: f64) -> String {
 }
 
 /// A distance in km: whole km grouped by 3 (`1 051 km`), one decimal below 10 km (`4.2 km`),
-/// by the distance rounded to that decimal (9.96 km is `10 km`).
+/// by the distance rounded to that decimal (9.96 km is `10 km`), as a city distance is shown
+/// ([`rounded_distance`]).
 pub fn km_text(km: f64) -> String {
-    let tenths = (km * 10.0).round() / 10.0;
-    if tenths < 10.0 {
-        format!("{tenths:.1} km")
-    } else {
-        format!("{} km", group(&format!("{km:.0}")))
-    }
+    rounded_distance(km, km_unit())
 }
 
 /// The mode in words, as the tile's caption.

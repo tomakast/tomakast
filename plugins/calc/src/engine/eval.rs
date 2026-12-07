@@ -184,7 +184,10 @@ fn value(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
-        Expr::Distance(a, b) => Ok(Value::with_unit(places::km(*a, *b), units::lookup("km"))),
+        Expr::Distance(a, b) => Ok(Value::Distance {
+            number: places::km(*a, *b),
+            unit: super::km_unit(),
+        }),
         // Only the whole line is a travel time (see `eval`): nothing calculates with one.
         Expr::Route(_) => Err(ROUTE.into()),
         Expr::Clock { hour, minute, zone } => {
@@ -580,8 +583,18 @@ fn home(ctx: &Context) -> ZoneId {
     ctx.zone
 }
 
-/// `in` / `to` / `as` a target.
+/// `in` / `to` / `as` a target. A city distance converted to another length stays one
+/// (shown rounded); in any other target it is its number and unit.
 fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String> {
+    if let Value::Distance { number, unit } = value {
+        return match convert(ctx, Value::with_unit(number, Some(unit)), target)? {
+            Value::Num {
+                number,
+                unit: Some(unit),
+            } if unit.dim == Dim::Length => Ok(Value::Distance { number, unit }),
+            other => Ok(other),
+        };
+    }
     if let Target::UnitAt(to, ppi) = target {
         return match value {
             Value::Num {

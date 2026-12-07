@@ -46,6 +46,30 @@ pub fn format(value: &Value) -> String {
         Value::Contrast(ratio) => super::color::format_contrast(ratio),
         // A route's text is its fetched travel time, which the plugin holds, not the engine.
         Value::Route(_) => "…".into(),
+        Value::Distance { number: n, unit } => {
+            // Too small to show rounded (`in au`) or too large to write whole (`in nm`): as
+            // any number.
+            if (n != 0.0 && (n * 10.0).round() == 0.0) || n.abs() >= MAX_PLAIN_INTEGER {
+                format!("{} {}", number(n), units::display(unit, n))
+            } else {
+                rounded_distance(n, unit)
+            }
+        }
+    }
+}
+
+/// A distance rounded as a trip's is shown: whole units grouped by 3 (`1 051 km`), one
+/// decimal below 10 (`4.2 km`), by the distance rounded to that decimal (9.96 km is `10 km`).
+pub fn rounded_distance(n: f64, unit: Unit) -> String {
+    let tenths = (n * 10.0).round() / 10.0;
+    if tenths < 10.0 {
+        format!("{tenths:.1} {}", units::display(unit, tenths))
+    } else {
+        format!(
+            "{} {}",
+            group(&format!("{n:.0}")),
+            units::display(unit, n.round())
+        )
     }
 }
 
@@ -60,6 +84,9 @@ pub fn raw(value: &Value) -> String {
             Some(unit) => format!("{} {}", raw_number(n), units::display(unit, n)),
             None => raw_number(n),
         },
+        Value::Distance { number: n, unit } => {
+            format!("{} {}", raw_number(n), units::display(unit, n))
+        }
         Value::Percent(share) => format!("{}%", raw_number(share * 100.0)),
         _ => format(value),
     }
