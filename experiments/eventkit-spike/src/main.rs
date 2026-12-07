@@ -25,7 +25,10 @@ fn log(line: impl AsRef<str>) {
 }
 
 fn main() {
-    let open = std::env::args().any(|a| a == "open");
+    // `open` uses calendarItemExternalIdentifier, `open-eid` eventIdentifier, `open-item`
+    // calendarItemIdentifier.
+    let mode = std::env::args().find(|a| a.starts_with("open"));
+    let open = mode.is_some();
     log(format!("--- spike start (open={open})"));
     // SAFETY: a class method without side effects.
     let status = unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) };
@@ -82,7 +85,15 @@ fn main() {
         // SAFETY: getters of an event the store handed over.
         unsafe {
             let id = event.calendarItemExternalIdentifier().map(|s| s.to_string());
-            first_id = first_id.or(id.clone());
+            let eid = event.eventIdentifier().map(|s| s.to_string());
+            let item = event.calendarItemIdentifier().to_string();
+            let chosen = match mode.as_deref() {
+                Some("open-eid") => eid.clone(),
+                Some("open-item") => Some(item.clone()),
+                _ => id.clone(),
+            };
+            first_id = first_id.or(chosen);
+            log(format!("  eventIdentifier {eid:?} | calendarItemIdentifier {item:?}"));
             log(format!(
                 "event: {:?} | start {} | calendar {:?} | id {:?} | url {:?} | location {:?}",
                 event.title().to_string(),
