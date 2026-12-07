@@ -122,6 +122,7 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         tiles: widgets::Memo::default(),
         eventkit: false,
         refreshing: false,
+        just_added: None,
     };
     (calendar, NextEventModule { shared })
 }
@@ -148,6 +149,9 @@ pub struct CalendarModule {
     eventkit: bool,
     /// "Refresh" was chosen: the next finished pass replaces its progress toast.
     refreshing: bool,
+    /// The link the add-link form saved, until a new form opens: a second submit of it,
+    /// queued while the first was checked, is ignored.
+    just_added: Option<String>,
 }
 
 impl CalendarModule {
@@ -432,7 +436,10 @@ impl CalendarModule {
 
     fn calendars_action(&mut self, row_id: &str, action_id: &str) -> Vec<Effect> {
         match action_id {
-            "add" => return vec![Effect::PushView(View::Form(views::add_link_view(None)))],
+            "add" => {
+                self.just_added = None;
+                return vec![Effect::PushView(View::Form(views::add_link_view(None)))];
+            }
             "refresh" => return self.refresh(),
             _ => {}
         }
@@ -526,6 +533,10 @@ impl CalendarModule {
             Err(LinkError::NotHttps) => return fail("Only https calendar links are supported"),
             Err(LinkError::NotALink) => return fail("This is not a calendar link"),
         };
+        if self.just_added.as_ref() == Some(&link) {
+            // Enter pressed again while the first submit ran; that one popped the form.
+            return Vec::new();
+        }
         let (env, listed) = {
             let state = state::lock(&self.shared);
             (state.env, state.settings.links.contains(&link))
@@ -557,6 +568,7 @@ impl CalendarModule {
             return fail("Could not save the link to the config file");
         }
         self.reload();
+        self.just_added = Some(link.clone());
         let name = feed.name.clone();
         {
             let mut state = state::lock(&self.shared);

@@ -351,6 +351,22 @@ fn adding_link_saves_after_fetch() {
     });
 }
 
+/// Enter pressed twice while the link is checked: the second submit, queued behind the first,
+/// answers nothing (the form is gone), not "already added". A new form does refuse it.
+#[test]
+fn a_second_submit_of_the_link_just_added_is_ignored() {
+    let mut s = setup("");
+    assert!(submit(&mut s.cal, NEW_LINK).contains(&Effect::PopView));
+    assert_eq!(submit(&mut s.cal, NEW_LINK), Vec::<Effect>::new());
+    assert_eq!(links_in(&s.config_file), [NEW_LINK]);
+
+    chosen(&mut s.cal, "calendar/calendars", "", "add");
+    assert_eq!(
+        form_error(&submit(&mut s.cal, NEW_LINK)).as_deref(),
+        Some("This calendar is already added")
+    );
+}
+
 #[test]
 fn adding_bad_link_keeps_form() {
     let mut s = setup("");
