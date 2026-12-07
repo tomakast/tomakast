@@ -1426,6 +1426,38 @@ impl Parser<'_> {
         }
     }
 
+    /// A word at the start of a primary: a call, a soft-word phrase, or a plain name. This is
+    /// the one place that lists the readings, and the order carries meaning: the first that
+    /// matches wins, and every phrase detector (`phrases.rs`) returns `None` without moving
+    /// the cursor when the words around the name make no phrase, so the name falls through to
+    /// the next reading and, last, to a variable. In order:
+    ///
+    /// 1. Calls: a colour function, `max(…)`-style functions and the one-argument functions.
+    ///    First because a `(` after the name settles the reading whatever else the name could
+    ///    be (`lab (2)`, `sec(x)`); the soft function names are calls only before `(` or a
+    ///    number, so a variable of that name survives elsewhere.
+    /// 2. `square root of`, `cube root of`: two fixed words, no overlap with a later reading.
+    /// 3. Calendar counts after a time unit's name (`days until …`, `workdays in 2026`,
+    ///    `workhours …`). Before the date words, which also start with unit and date names
+    ///    (`week 44`, `in 3 days`): the unit reading takes `until`/`since`/`left in`/`in
+    ///    <month|year>` and otherwise declines.
+    /// 4. Date words (`in 3 days`, `week 44`, `time diff <zone>`, `next friday`, `from <a> to
+    ///    <b>`). Before the city phrases, so that `time diff` is a zone difference and `from
+    ///    <a> to <b>` is an interval whenever it reads as two dates; `from` is a date phrase
+    ///    only before a value and a later `to`; `from A to B` with cities belongs to
+    ///    `distance` and `travel`, which look for their own head word.
+    /// 5. Colour verbs (`lighten`, `mix … and …`, `hue of …`): the verbs are soft words,
+    ///    so with no operand after them the name falls through.
+    /// 6. `distance from A to B` and `distance between A and B`, then `travel` (`time from A
+    ///    to B by car`, `driving time to B`): `travel` declines before looking up any city
+    ///    unless it finds a mode, so `time to Berlin` stays Berlin's time.
+    /// 7. `transfer <data> at <rate>`.
+    /// 8. A month name before a day (`dec 31`); alone it is a name. Late, so the phrases
+    ///    above get the first look at any word they share with a month.
+    /// 9. A currency symbol before a number (`$100`).
+    /// 10. What no reading claimed: a soft unit name is left to the evaluator (a variable of
+    ///     that name, or "is a unit"), `of`/`mod`/`to`/`until` are errors, and anything else
+    ///     is a name.
     fn name(&mut self, name: String) -> Result<(Expr, usize), String> {
         // A colour function's name before `(` is the call, as with `rgb`/`hsl`: a variable
         // followed by `(` never multiplied (an implied `*` needs a number or `)` before
