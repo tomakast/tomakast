@@ -1,9 +1,11 @@
 //! Pratt parser: tokens to an expression tree.
 //!
-//! Binding powers, loosest first: `in`/`to` (1), `+ -` (2), `* / mod of` (4), unary minus
-//! (6), `^` (8, right-associative). A postfix `%` and a unit directly after a number literal
-//! bind tighter than any operator, and so do the words of a date (`31 dec 2026`) or a clock
-//! time (`5pm London`). `days until <expr>` takes the sum after it (`+ -` and tighter).
+//! Binding powers, loosest first: `in`/`to` (1), `+ -` (2), `* / mod of` and an implied `*`
+//! (4), unary minus (6), a function's argument written without parentheses (7), `^` and the
+//! words `power` and `to the power of` (8, right-associative). A postfix `%` or `!`, a unit
+//! and a multiplier directly after a number literal bind tighter than any operator, and so do
+//! the words of a date (`31 dec 2026`) or a clock time (`5pm London`). `days until <expr>`
+//! takes the sum after it (`+ -` and tighter).
 
 use super::color::{self, Form};
 use super::currency;
@@ -40,6 +42,8 @@ pub enum Func {
     Sin,
     Cos,
     Tan,
+    /// The real cube root, sign kept; written `cube root of 27` (no name of its own yet).
+    Cbrt,
 }
 
 impl Func {
@@ -71,6 +75,7 @@ impl Func {
             Func::Sin => "sin",
             Func::Cos => "cos",
             Func::Tan => "tan",
+            Func::Cbrt => "cbrt",
         }
     }
 }
@@ -85,6 +90,11 @@ pub enum Expr {
     Bin(Op, Box<Expr>, Box<Expr>),
     /// `15%`: a fraction on its own, a share of the left side after `+`/`-`.
     Percent(Box<Expr>),
+    /// `5!`.
+    Factorial(Box<Expr>),
+    /// The name in `2x` or `2pi`, multiplied by the number or `)` before it: a variable or
+    /// `pi`; any other word there is unexpected, as it was before (`5 apples`).
+    Juxtaposed(String),
     /// `15% of 80`.
     Of(Box<Expr>, Box<Expr>),
     Call(Func, Box<Expr>),
@@ -139,6 +149,32 @@ impl ColorFn {
             ColorFn::Oklch => "oklch",
         }
     }
+}
+
+/// The multipliers a number may take: the suffixes are written right after its digits (`10k`,
+/// `2bn`, read by the lexer), the words with or without a space (`5 million`).
+pub const MULTIPLIERS: [(&str, f64); 9] = [
+    ("k", 1e3),
+    ("K", 1e3),
+    ("M", 1e6),
+    ("bn", 1e9),
+    ("T", 1e12),
+    ("thousand", 1e3),
+    ("million", 1e6),
+    ("billion", 1e9),
+    ("trillion", 1e12),
+];
+
+/// The suffixes of [`MULTIPLIERS`], and its words.
+pub const SUFFIXES: &[(&str, f64)] = MULTIPLIERS.split_at(5).0;
+const MULTIPLIER_WORDS: &[(&str, f64)] = MULTIPLIERS.split_at(5).1;
+
+/// The factor a multiplier word (`million`) stands for.
+fn multiplier_word(word: &str) -> Option<f64> {
+    MULTIPLIER_WORDS
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map(|(_, factor)| *factor)
 }
 
 /// What `in` / `to` converts to.
@@ -247,7 +283,7 @@ fn reserved(name: &str) -> Option<String> {
 
 /// Parses one line's tokens: an assignment `name = expr`, or an expression.
 pub fn parse(toks: Vec<Tok>) -> Result<Stmt, String> {
-    let toks = split_inch_conversion(merge_compound_units(toks));
+    let toks = split_inch_conversion(merge_compound_units(split_times(merge_thousands(toks))));
     let mut p = Parser {
         toks: &toks,
         pos: 0,
@@ -271,6 +307,75 @@ pub fn parse(toks: Vec<Tok>) -> Result<Stmt, String> {
         Some(name) => Stmt::Assign(name, expr),
         None => Stmt::Expr(expr),
     })
+}
+
+/// `1,234,567.5`: a comma between a whole number and a group of exactly three digits (the
+/// last may have a fraction) is a thousands separator, outside any parentheses; inside them a
+/// comma separates arguments (`rgb(1,000,0)`), and `(1,000)` stays an error.
+fn merge_thousands(toks: Vec<Tok>) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i] {
+            Tok::LParen => open += 1,
+            Tok::RParen => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if open == 0
+            && let [Tok::Comma, Tok::Num(_, group)] = &toks[i..toks.len().min(i + 2)]
+            && is_group(group)
+            && let Some(Tok::Num(_, whole)) = out.last()
+            && whole.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            && let text = format!("{whole},{group}")
+            && let Ok(number) = text.replace(',', "").parse::<f64>()
+            && number.is_finite()
+        {
+            *out.last_mut().expect("matched above") = Tok::Num(number, text);
+            i += 2;
+            continue;
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Three digits, then maybe a fraction: a group after a thousands comma.
+fn is_group(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    whole.len() == 3 && all_digits(whole) && fraction.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `3x4`: the lexer reads `x4` as one word; after a number it is `x` and the number (`3x4.5`
+/// too), so that `x` stands between two numbers and multiplies them.
+fn split_times(toks: Vec<Tok>) -> Vec<Tok> {
+    let mut out = Vec::with_capacity(toks.len() + 1);
+    let mut i = 0;
+    while i < toks.len() {
+        if matches!(out.last(), Some(Tok::Num(..)))
+            && let Tok::Ident(word) = &toks[i]
+            && let Some(digits) = word.strip_prefix('x')
+            && all_digits(digits)
+        {
+            let fraction = match toks.get(i + 1) {
+                Some(Tok::Num(_, text)) if text.starts_with('.') => Some(text.as_str()),
+                _ => None,
+            };
+            let text = format!("{digits}{}", fraction.unwrap_or(""));
+            if let Ok(number) = text.parse::<f64>()
+                && number.is_finite()
+            {
+                out.push(Tok::Ident("x".into()));
+                out.push(Tok::Num(number, text));
+                i += if fraction.is_some() { 2 } else { 1 };
+                continue;
+            }
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// `km / h` and `m/s` are speed units: `Ident(a) Slash Ident(b)` becomes `Ident("a/b")` when
@@ -341,30 +446,66 @@ impl Parser<'_> {
 
     /// Parses an expression and returns it with the depth of its tree.
     fn expr(&mut self, min_bp: u8) -> Result<(Expr, usize), String> {
-        let (mut lhs, mut depth) = self.prefix()?;
-        loop {
-            let (lbp, rbp, op) = match self.peek() {
-                Some(Tok::Plus) => (2, 3, Infix::Op(Op::Add)),
-                Some(Tok::Minus) => (2, 3, Infix::Op(Op::Sub)),
-                Some(Tok::Star) => (4, 5, Infix::Op(Op::Mul)),
-                Some(Tok::Slash) => (4, 5, Infix::Op(Op::Div)),
-                Some(Tok::Caret) => (8, 8, Infix::Op(Op::Pow)),
-                Some(Tok::Ident(w)) => match w.as_str() {
-                    "mod" => (4, 5, Infix::Op(Op::Mod)),
-                    "of" => (4, 5, Infix::Of),
-                    "in" | "to" => (1, 2, Infix::Convert),
-                    _ => break,
-                },
-                _ => break,
-            };
+        let (lhs, depth) = self.prefix()?;
+        self.operators(lhs, depth, min_bp)
+    }
+
+    /// The operator at the cursor: its binding powers, what it is, and how many tokens it
+    /// takes (none for an implied `*` before a `(`).
+    fn infix(&self) -> Option<(u8, u8, Infix, usize)> {
+        let op = |lbp, rbp, op| Some((lbp, rbp, Infix::Op(op), 1));
+        match self.peek()? {
+            Tok::Plus => op(2, 3, Op::Add),
+            Tok::Minus => op(2, 3, Op::Sub),
+            Tok::Star => op(4, 5, Op::Mul),
+            Tok::Slash => op(4, 5, Op::Div),
+            Tok::Caret => op(8, 8, Op::Pow),
+            // `2(3+4)`, `(1+2)(3+4)`.
+            Tok::LParen if self.after_factor() => Some((4, 5, Infix::Op(Op::Mul), 0)),
+            Tok::Ident(w) => match w.as_str() {
+                "mod" => op(4, 5, Op::Mod),
+                "of" => Some((4, 5, Infix::Of, 1)),
+                "power" => op(8, 8, Op::Pow),
+                "to" if self.words_at(1, &["the", "power", "of"]) => {
+                    Some((8, 8, Infix::Op(Op::Pow), 4))
+                }
+                "in" | "to" => Some((1, 2, Infix::Convert, 1)),
+                // `3 x 4`: `x` multiplies only between two numbers.
+                "x" if matches!(self.prev(), Some(Tok::Num(..)))
+                    && matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..))) =>
+                {
+                    op(4, 5, Op::Mul)
+                }
+                w if self.after_factor() && juxtaposable(w) => Some((4, 5, Infix::Juxtaposed, 1)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The operators after `lhs` that bind at least as tightly as `min_bp`.
+    fn operators(
+        &mut self,
+        mut lhs: Expr,
+        mut depth: usize,
+        min_bp: u8,
+    ) -> Result<(Expr, usize), String> {
+        while let Some((lbp, rbp, op, len)) = self.infix() {
             if lbp < min_bp {
                 break;
             }
-            let word = self.bump().map(|t| t.describe()).unwrap_or_default();
+            let word = self.peek().map(Tok::describe).unwrap_or_default();
+            self.pos += len;
             lhs = match op {
                 Infix::Convert => {
                     depth = up(depth)?;
                     Expr::Convert(Box::new(lhs), self.target_after(&word)?)
+                }
+                Infix::Juxtaposed => {
+                    let (factor, d) = self.postfix(Expr::Juxtaposed(word), 1)?;
+                    let (rhs, rhs_depth) = self.nested(|p| p.operators(factor, d, rbp))?;
+                    depth = up(depth.max(rhs_depth))?;
+                    Expr::Bin(Op::Mul, Box::new(lhs), Box::new(rhs))
                 }
                 Infix::Of | Infix::Op(_) => {
                     let (rhs, rhs_depth) = if matches!(op, Infix::Op(Op::Pow)) {
@@ -382,6 +523,27 @@ impl Parser<'_> {
             };
         }
         Ok((lhs, depth))
+    }
+
+    /// The token before the cursor.
+    fn prev(&self) -> Option<&Tok> {
+        self.pos.checked_sub(1).and_then(|i| self.toks.get(i))
+    }
+
+    /// Whether the token before the cursor ends a factor that a `(` or a name right after it
+    /// multiplies: a number or a `)`.
+    fn after_factor(&self) -> bool {
+        matches!(self.prev(), Some(Tok::Num(..) | Tok::RParen))
+    }
+
+    /// Whether the words `words` come `offset` tokens after the cursor.
+    fn words_at(&self, offset: usize, words: &[&str]) -> bool {
+        let at = self.pos + offset;
+        self.toks.get(at..at + words.len()).is_some_and(|toks| {
+            toks.iter()
+                .zip(words)
+                .all(|(tok, word)| matches!(tok, Tok::Ident(w) if w == word))
+        })
     }
 
     /// The target that must follow `in` / `to`: a keyword (`hex`, `decimal`, `date`,
@@ -462,9 +624,9 @@ impl Parser<'_> {
     }
 
     /// A value: a number (with its unit), a name, a call, a parenthesised expression or a
-    /// negation, followed by any number of `%`.
+    /// negation, followed by any number of `%` and `!`.
     fn prefix(&mut self) -> Result<(Expr, usize), String> {
-        let (mut e, mut depth) = match self.bump() {
+        let (e, depth) = match self.bump() {
             Some(Tok::Num(number, text)) if is_radix(&text) => (Expr::Radix(number), 1),
             Some(Tok::Hex(digits)) => {
                 let color = color::from_hex(&digits).ok_or_else(|| "not a color".to_string())?;
@@ -481,20 +643,45 @@ impl Parser<'_> {
             Some(tok) => return Err(format!("unexpected '{}'", tok.describe())),
             None => return Err("expected a value at the end of the line".into()),
         };
-        while self.peek() == Some(&Tok::Percent) {
-            self.pos += 1;
-            depth = up(depth)?;
-            e = Expr::Percent(Box::new(e));
-        }
-        Ok((e, depth))
+        self.postfix(e, depth)
     }
 
-    /// After a decimal number: its unit (`5 km`), a clock time (`5pm`), a date (`31 dec`), or
-    /// the number alone.
+    /// Any number of `%` and `!` after a value; they bind tighter than `^` (`2^3!` is 2^6).
+    fn postfix(&mut self, mut e: Expr, mut depth: usize) -> Result<(Expr, usize), String> {
+        loop {
+            let wrap = match self.peek() {
+                Some(Tok::Percent) => Expr::Percent,
+                Some(Tok::Bang) => Expr::Factorial,
+                _ => return Ok((e, depth)),
+            };
+            self.pos += 1;
+            depth = up(depth)?;
+            e = wrap(Box::new(e));
+        }
+    }
+
+    /// A function's argument written without parentheses (`sqrt 16 * 2` is 8): binds tighter
+    /// than unary minus and `* /`, looser than `^` (`sqrt 2^2` is 2).
+    fn call_arg(&mut self) -> Result<(Expr, usize), String> {
+        self.nested(|p| p.expr(7))
+    }
+
+    /// After a decimal number: a multiplier (`5 million`), its unit (`5 km`), a clock time
+    /// (`5pm`), a date (`31 dec`), or the number alone.
     fn after_number(&mut self, number: f64, text: &str) -> Result<(Expr, usize), String> {
         let Some(Tok::Ident(word)) = self.peek() else {
             return Ok((Expr::Lit(Value::plain(number)), 1));
         };
+        if let Some(factor) = multiplier_word(word) {
+            // With the word the text is no day or hour: `3 thousand dec` is no date.
+            let text = format!("{text} {word}");
+            self.pos += 1;
+            let number = number * factor;
+            if !number.is_finite() {
+                return Err("too large".into());
+            }
+            return self.after_number(number, &text);
+        }
         if self.conversion_follows() {
             return Ok((Expr::Lit(Value::plain(number)), 1));
         }
@@ -533,15 +720,29 @@ impl Parser<'_> {
             return self.nested(|p| p.color_call(func));
         }
         if let Some(func) = Func::lookup(&name) {
-            // `tan in hex`: a function name alone may be a colour.
-            if self.peek() != Some(&Tok::LParen) && color::named(&name).is_some() {
-                return Ok((Expr::Name(name), 1));
-            }
-            if self.peek() != Some(&Tok::LParen) {
-                return Err(format!("'{name}' needs parentheses"));
-            }
-            self.pos += 1;
-            let (arg, depth) = self.parenthesised()?;
+            let (arg, depth) = match self.peek() {
+                Some(Tok::LParen) => {
+                    self.pos += 1;
+                    self.parenthesised()?
+                }
+                // `tan in hex`: a function name with no number after it may be a colour.
+                Some(Tok::Num(..) | Tok::Minus) => self.call_arg()?,
+                _ if color::named(&name).is_some() => return Ok((Expr::Name(name), 1)),
+                _ => self.call_arg()?,
+            };
+            return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
+        }
+        // `square root of 625`, `cube root of 27`.
+        let root = match name.as_str() {
+            "square" => Some(Func::Sqrt),
+            "cube" => Some(Func::Cbrt),
+            _ => None,
+        };
+        if let Some(func) = root
+            && self.words_at(0, &["root", "of"])
+        {
+            self.pos += 2;
+            let (arg, depth) = self.call_arg()?;
             return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
         }
         // `days until 31 dec`.
@@ -667,6 +868,22 @@ fn target_at(toks: &[Tok]) -> Option<(Target, usize)> {
     zone.map(|(zone, len)| (Target::Zone(zone), len))
 }
 
+/// Whether a word right after a number or `)` may be a factor (`2x`, `2pi`): not a word that
+/// already means something there (a unit, a currency, a function, a multiplier, a month,
+/// `am`/`pm`, an operator word).
+fn juxtaposable(word: &str) -> bool {
+    units::lookup(word).is_none()
+        && currency::lookup(word).is_none()
+        && Func::lookup(word).is_none()
+        && ColorFn::lookup(word).is_none()
+        && multiplier_word(word).is_none()
+        && time::month(word).is_none()
+        && !matches!(
+            word,
+            "am" | "pm" | "in" | "to" | "as" | "of" | "mod" | "until" | "power"
+        )
+}
+
 fn all_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
@@ -689,6 +906,8 @@ enum Infix {
     Op(Op),
     Of,
     Convert,
+    /// A name that multiplies the factor before it (`2x`).
+    Juxtaposed,
 }
 
 #[cfg(test)]
@@ -730,6 +949,41 @@ mod tests {
                 Box::new(Expr::Bin(Op::Pow, lit(3.0), lit(4.0)))
             )))
         );
+    }
+
+    #[test]
+    fn convenience_shapes() {
+        let mul = |l, r| Expr::Bin(Op::Mul, l, r);
+        // `!` binds tighter than `^`.
+        assert_eq!(
+            parse_str("2^3!"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Pow,
+                lit(2.0),
+                Box::new(Expr::Factorial(lit(3.0)))
+            )))
+        );
+        // A name after a number multiplies it, binding like `*`.
+        assert_eq!(
+            parse_str("2x + 1"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Add,
+                Box::new(mul(lit(2.0), Box::new(Expr::Juxtaposed("x".into())))),
+                lit(1.0)
+            )))
+        );
+        assert_eq!(parse_str("3x4"), Ok(Stmt::Expr(mul(lit(3.0), lit(4.0)))));
+        assert_eq!(parse_str("2(3)"), Ok(Stmt::Expr(mul(lit(2.0), lit(3.0)))));
+        // A bare argument binds tighter than `*`.
+        assert_eq!(
+            parse_str("sqrt 16 * 2"),
+            Ok(Stmt::Expr(mul(
+                Box::new(Expr::Call(Func::Sqrt, lit(16.0))),
+                lit(2.0)
+            )))
+        );
+        assert_eq!(parse_str("1,000"), Ok(Stmt::Expr(*lit(1000.0))));
+        assert_eq!(parse_str("(1,000)"), Err("expected ')'".into()));
     }
 
     #[test]

@@ -70,12 +70,22 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Lit(v) => Ok(*v),
         Expr::Radix(n) => plain(*n),
         Expr::Name(name) => name_value(env, ctx, name),
+        Expr::Juxtaposed(name) if name == "pi" || env.vars.contains_key(name) => {
+            name_value(env, ctx, name)
+        }
+        Expr::Juxtaposed(name) => Err(format!("unexpected '{name}'")),
         Expr::Neg(inner) => {
             let v = eval(env, ctx, inner)?;
             let what = if is_color(&v) { "color" } else { "date" };
             let (n, unit) = quantity(&v, &format!("cannot negate a {what}"))?;
             with_unit(-n, unit)
         }
+        Expr::Factorial(inner) => match eval(env, ctx, inner)?.quantity() {
+            Some((n, None)) if n.fract() == 0.0 && (0.0..=170.0).contains(&n) => {
+                plain((1..=n as u32).map(f64::from).product())
+            }
+            _ => Err("factorial needs a whole number from 0 to 170".into()),
+        },
         Expr::Percent(inner) => {
             let (n, unit) = quantity(&eval(env, ctx, inner)?, PERCENT_PLAIN)?;
             if unit.is_some() {
@@ -512,6 +522,7 @@ fn call(func: Func, (n, unit): Quantity) -> Result<Value, String> {
         Func::Sin => plain(n.sin()),
         Func::Cos => plain(n.cos()),
         Func::Tan => plain(n.tan()),
+        Func::Cbrt => plain(n.cbrt()),
         Func::Abs | Func::Round | Func::Floor | Func::Ceil => unreachable!("returned above"),
     }
 }

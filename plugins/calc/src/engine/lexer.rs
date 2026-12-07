@@ -1,6 +1,7 @@
 //! Hand-written lexer.
 
 use super::currency;
+use super::parser;
 
 /// A lexical token. Words (`sqrt`, `km`, `of`, `x`) are all `Ident`; the parser decides.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,8 @@ pub enum Tok {
     LParen,
     RParen,
     Percent,
+    /// `5!`, a factorial.
+    Bang,
     Assign,
     Comma,
     /// `#ff8800`: the hex digits of a colour, without the `#` (only from [`lex_colors`]).
@@ -39,6 +42,7 @@ impl Tok {
             Tok::LParen => "(".into(),
             Tok::RParen => ")".into(),
             Tok::Percent => "%".into(),
+            Tok::Bang => "!".into(),
             Tok::Assign => "=".into(),
             Tok::Comma => ",".into(),
             Tok::Hex(digits) => format!("#{digits}"),
@@ -75,12 +79,13 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             c if c.is_whitespace() => i += 1,
             '+' => push(&mut toks, Tok::Plus, &mut i),
             '-' => push(&mut toks, Tok::Minus, &mut i),
-            '*' => push(&mut toks, Tok::Star, &mut i),
-            '/' => push(&mut toks, Tok::Slash, &mut i),
+            '*' | '×' => push(&mut toks, Tok::Star, &mut i),
+            '/' | '÷' => push(&mut toks, Tok::Slash, &mut i),
             '^' => push(&mut toks, Tok::Caret, &mut i),
             '(' => push(&mut toks, Tok::LParen, &mut i),
             ')' => push(&mut toks, Tok::RParen, &mut i),
             '%' => push(&mut toks, Tok::Percent, &mut i),
+            '!' => push(&mut toks, Tok::Bang, &mut i),
             '=' => push(&mut toks, Tok::Assign, &mut i),
             c if c.is_ascii_digit() && clock(&chars, i).is_some() => {
                 let (hour, minute, end) = clock(&chars, i).expect("checked by the guard");
@@ -90,7 +95,7 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             c if c.is_ascii_digit() || (c == '.' && next_is_digit(&chars, i)) => {
                 let (n, end) = match radix_literal(&chars, i)? {
                     Some(found) => found,
-                    None => number(&chars, i)?,
+                    None => suffixed(&chars, number(&chars, i)?)?,
                 };
                 toks.push(Tok::Num(n, chars[i..end].iter().collect()));
                 i = end;
@@ -228,6 +233,19 @@ fn number(chars: &[char], start: usize) -> Result<(f64, usize), String> {
     }
 }
 
+/// A multiplier suffix written right after a number's digits (`10k`, `2bn`) and followed by
+/// no letter, digit or `_`, folded into the number; with a space between, it is a word.
+fn suffixed(chars: &[char], (n, end): (f64, usize)) -> Result<(f64, usize), String> {
+    match parser::SUFFIXES
+        .iter()
+        .find(|(suffix, _)| word_at(chars, end, suffix))
+    {
+        Some((suffix, factor)) if (n * factor).is_finite() => Ok((n * factor, end + suffix.len())),
+        Some(_) => Err("too large".into()),
+        None => Ok((n, end)),
+    }
+}
+
 /// Appends a run of digits, allowing a single `_` between two digits.
 fn digits(chars: &[char], i: &mut usize, text: &mut String) {
     while let Some(&c) = chars.get(*i) {
@@ -264,6 +282,17 @@ mod tests {
             Ok(vec![Tok::Num(2.0, "2".into()), Tok::Ident("e".into())])
         );
         assert_eq!(lex("1e999"), Err("too large".into()));
+        assert_eq!(lex("10k"), Ok(vec![Tok::Num(10_000.0, "10k".into())]));
+        assert_eq!(lex("2bn"), Ok(vec![Tok::Num(2e9, "2bn".into())]));
+        // Only a whole word is a suffix, and only with no space before it.
+        assert_eq!(
+            lex("10kg"),
+            Ok(vec![Tok::Num(10.0, "10".into()), Tok::Ident("kg".into())])
+        );
+        assert_eq!(
+            lex("5 M"),
+            Ok(vec![Tok::Num(5.0, "5".into()), Tok::Ident("M".into())])
+        );
         assert_eq!(
             lex("1__0"),
             Ok(vec![Tok::Num(1.0, "1".into()), Tok::Ident("__0".into())])
@@ -323,6 +352,17 @@ mod tests {
             ])
         );
         assert_eq!(lex("@"), Err("unexpected character '@'".into()));
+        assert_eq!(
+            lex("3 × 4 ÷ 2!"),
+            Ok(vec![
+                Tok::Num(3.0, "3".into()),
+                Tok::Star,
+                Tok::Num(4.0, "4".into()),
+                Tok::Slash,
+                Tok::Num(2.0, "2".into()),
+                Tok::Bang,
+            ])
+        );
         assert_eq!(lex("$"), Ok(vec![Tok::Ident("$".into())]));
     }
 }
