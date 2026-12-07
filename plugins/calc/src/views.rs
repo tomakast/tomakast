@@ -170,6 +170,7 @@ fn result_caption(value: &Value) -> &'static str {
         Value::Color(_) => "Color",
         Value::Percent(_) => "Percentage",
         Value::Fraction { .. } => "Fraction",
+        Value::Contrast(_) => "Contrast",
         Value::Num { unit: None, .. } | Value::Based { .. } | Value::Sci(_) => "Number",
     }
 }
@@ -692,6 +693,8 @@ mod tests {
         assert_eq!(parts("50 is what % of 200", &ctx()).3, "Percentage");
         assert_eq!(parts("1.75 as fraction", &ctx()).3, "Fraction");
         assert_eq!(parts("1500000 as sci", &ctx()).3, "Number");
+        assert_eq!(parts("contrast black on white", &ctx()).3, "Contrast");
+        assert_eq!(parts("contrast black on white", &ctx()).1, "21:1 AAA");
         assert_eq!(parts("20% off 80", &ctx()).2, "Expression");
         assert_eq!(parts("now", &ctx()).3, "Date and time");
         assert_eq!(parts("1 h to min", &ctx()).3, "Duration");

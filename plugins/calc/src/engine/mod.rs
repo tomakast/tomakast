@@ -42,6 +42,9 @@ pub enum Value {
     Fraction { number: f64, improper: bool },
     /// A plain number shown in scientific notation (`1.5e6`).
     Sci(f64),
+    /// A WCAG 2 contrast ratio, shown with its grade (`4.5:1 AA`); a plain number in
+    /// arithmetic.
+    Contrast(f64),
     /// A quantity shown in parts (`2 h 25 min`, `6 ft 3 in`); its number and unit in
     /// arithmetic, which drops the parts.
     Mixed {
@@ -158,7 +161,8 @@ impl Value {
             Value::Based { number, .. }
             | Value::Percent(number)
             | Value::Fraction { number, .. }
-            | Value::Sci(number) => Some((number, None)),
+            | Value::Sci(number)
+            | Value::Contrast(number) => Some((number, None)),
             Value::Moment(_) | Value::Span(..) | Value::Color(_) => None,
         }
     }
@@ -296,7 +300,7 @@ fn is_mathy(e: &Expr) -> bool {
         // A colour written in hex is a conversion, as `0xff` is.
         Expr::Lit(Value::Color(_)) => true,
         Expr::Lit(_) | Expr::Clock { .. } | Expr::Date { .. } => false,
-        Expr::Radix(_) | Expr::Until(..) | Expr::ColorCall { .. } => true,
+        Expr::Radix(_) | Expr::Until(..) | Expr::ColorCall { .. } | Expr::ColorOp(..) => true,
         // The date words and phrases, and a timestamp (shown in the user's zone).
         Expr::Since(..)
         | Expr::Left(..)
@@ -2031,6 +2035,132 @@ mod tests {
             ),
             ("255 in hex", "0xff"),
         ]);
+    }
+
+    #[test]
+    fn colour_operations() {
+        table(&[
+            ("tomato at 50%", "#ff634780"),
+            ("lighten #12F999 by 10%", "#44faae"),
+            // The formula gives 152.48 for blue: the round trip lands one step off.
+            ("darken #44faae by 10%", "#12f998"),
+            ("invert #12F999", "#ed0666"),
+            ("complementary rebeccapurple", "#669933"),
+            ("mix 30% red and blue", "#4d00b3"),
+            ("mix red and blue", "#800080"),
+            ("contrast #fff on #12F999", "1.4:1 Fail"),
+            ("contrast black on white", "21:1 AAA"),
+            ("contrast #777 on white", "4.5:1 AA Large"),
+            ("hue of #12F999", "155.0649351 deg"),
+            ("hue of #12F999 + 180 deg", "335.0649351 deg"),
+            ("lightness of #12F999", "52.35294118%"),
+            ("alpha of tomato at 50%", "0.5"),
+            ("#ff0000 in hwb", "hwb(0 0% 0%)"),
+            ("hwb(0 0% 0%)", "#ff0000"),
+            ("#ff0000 in oklab", "oklab(0.628 0.225 0.126)"),
+            ("#ff0000 in lab", "lab(54.29 80.8 69.89)"),
+            // A hue shows 1 decimal in every form (the spec).
+            ("#ff0000 in lch", "lch(54.29 106.84 40.9)"),
+            ("#ff0000 in cmyk", "cmyk(0%, 100%, 100%, 0%)"),
+            ("cmyk(0%, 100%, 100%, 0%)", "#ff0000"),
+            ("lab(54.29 80.8 69.89)", "#ff0000"),
+            // The mix is (0.5, 0, 0.5); inverted, (0.5, 1, 0.5).
+            ("invert (mix red and blue) in hsl", "hsl(120, 100%, 75%)"),
+            ("invert 5", "error: invert needs a color"),
+            ("mix red and 5", "error: mix needs two colors"),
+        ]);
+        assert_eq!(
+            run("mix = 2\nmix * 3\ninvert = 4\ninvert"),
+            ["mix = 2", "6", "invert = 4", "4"]
+        );
+    }
+
+    #[test]
+    fn colour_operation_details() {
+        table(&[
+            // The new forms, alpha, greys and round trips.
+            ("#fff in lab", "lab(100 0 0)"),
+            ("#fff in lch", "lch(100 0 0)"),
+            ("#808080 in hwb", "hwb(0 50.2% 49.8%)"),
+            ("#000 in cmyk", "cmyk(0%, 0%, 0%, 100%)"),
+            ("tomato at 50% in lab", "lab(62.99 59.36 47.88 / 0.5)"),
+            ("tomato at 50% in cmyk", "cmyk(0%, 61%, 72%, 0%, 0.5)"),
+            ("tomato at 50% in hwb", "hwb(9.1 27.8% 0% / 0.5)"),
+            ("lch(54.29 106.84 40.85)", "#ff0000"),
+            ("oklab(0.628 0.225 0.126)", "#ff0000"),
+            ("oklab(62.8% 56.25% 31.5%)", "#ff0000"),
+            ("lab(54.29% 64.64% 55.91%)", "#ff0000"),
+            ("hwb(120deg 0% 0%)", "#00ff00"),
+            ("hwb(0 60% 60%)", "#808080"),
+            ("cmyk(0, 100, 100, 0)", "#ff0000"),
+            ("cmyk(0% 100% 100% 0% / 50%)", "#ff000080"),
+            ("cmyk(0, 1, 2)", "error: cmyk needs 4 or 5 values"),
+            ("lab(1, 2)", "error: lab needs 3 or 4 values"),
+            ("orange in lab in hex", "#ffa500"),
+            ("255 in cmyk", "error: cmyk needs a color"),
+            // Adjustments, clamped, in the input's form.
+            (
+                "saturate hsl(0, 50%, 50%) by 20% in hsl",
+                "hsl(0, 70%, 50%)",
+            ),
+            (
+                "desaturate hsl(0, 50%, 50%) by 80% in hsl",
+                "hsl(0, 0%, 50%)",
+            ),
+            ("lighten white by 10%", "#ffffff"),
+            (
+                "lighten (#12F999 in hsl) by 10%",
+                "hsl(155.1, 95.1%, 62.4%)",
+            ),
+            ("complementary (rebeccapurple in hsl)", "hsl(90, 50%, 40%)"),
+            ("invert #12F999 at 50%", "#ed066680"),
+            ("mix #ff000000 and blue", "#80008080"),
+            ("mix 0% red and blue", "#0000ff"),
+            ("lighten red by 5", "error: lighten needs a percentage"),
+            ("mix 30 red and blue", "error: mix needs a percentage"),
+            ("contrast red on 5", "error: contrast needs two colors"),
+            ("hue of 5", "error: hue needs a color"),
+            ("5 at 50%", "error: 'at' needs a color"),
+            // Components.
+            ("saturation of #12F999", "95.0617284%"),
+            ("hue of #12F999 in rad", "2.706393671 rad"),
+            ("alpha of tomato", "1"),
+            ("hue of white", "0 deg"),
+            ("contrast black on white", "21:1 AAA"),
+            ("contrast white on black", "21:1 AAA"),
+            ("contrast #767676 on white", "4.5:1 AA"),
+            ("contrast #949494 on white", "3:1 AA Large"),
+            ("contrast #12F999 on black", "15:1 AAA"),
+        ]);
+        // A variable named like a word wins; the old phrases keep their answers.
+        assert_eq!(
+            run("hue = 20%\nhue of 80\nalpha = 50%\nalpha of 10\nlab = 3\n2 lab\nlab + 1"),
+            ["hue = 0.2", "16", "alpha = 0.5", "5", "lab = 3", "6", "4"]
+        );
+        assert_eq!(
+            run("lighten = 2\nlighten * 2\ncontrast = 3\ncontrast + 1\nhue = 4\nhue"),
+            ["lighten = 2", "4", "contrast = 3", "4", "hue = 4", "4"]
+        );
+        // A colour kept in a variable keeps its own form; a hex literal shows hex.
+        assert_eq!(
+            run("c = #12F999\nlighten c by 10%\ninvert c in hex"),
+            ["c = rgb(18, 249, 153)", "rgb(68, 250, 174)", "#ed0666"]
+        );
+        // `at` before a percentage alone is opacity; the phrases with `at` keep theirs.
+        assert_eq!(
+            one("$1000 at 5% for 10 years compounded annually"),
+            "1 628.89 USD"
+        );
+        assert_eq!(one("transfer 1 TB at 100 Mbps"), "22 h 13 min 20 s");
+        // Operations answer in search.
+        let answer = |q: &str| eval_query(q, &ctx()).map(|v| format(&v));
+        assert_eq!(answer("mix red and blue").as_deref(), Some("#800080"));
+        assert_eq!(
+            answer("contrast black on white").as_deref(),
+            Some("21:1 AAA")
+        );
+        assert_eq!(answer("tomato at 50%").as_deref(), Some("#ff634780"));
+        assert_eq!(answer("invert"), None);
     }
 
     #[test]

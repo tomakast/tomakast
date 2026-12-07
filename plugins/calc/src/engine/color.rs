@@ -1,5 +1,6 @@
-//! Colours: sRGB channels read from hex, `rgb()`, `hsl()`, `oklch()` and CSS names, and
-//! written back in any of those forms.
+//! Colours: sRGB channels read from hex, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`,
+//! `oklab()`, `oklch()`, `cmyk()` and CSS names, written back in any of those forms, and
+//! the operations on them (lighten, mix, contrast, …).
 
 /// A colour: sRGB channels and alpha, each in 0–1, and the form it is shown in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,7 +18,12 @@ pub enum Form {
     Hex,
     Rgb,
     Hsl,
+    Hwb,
+    Lab,
+    Lch,
+    Oklab,
     Oklch,
+    Cmyk,
 }
 
 /// `#` and 3, 4, 6 or 8 hex digits (any case), without the `#`. Shown as `rgb()` when
@@ -86,12 +92,23 @@ pub fn from_hsl(h: f64, s: f64, l: f64, a: f64) -> Color {
     from_rgb((r + m) * 255.0, (g + m) * 255.0, (b + m) * 255.0, a)
 }
 
-/// OKLCH: lightness 0–1, chroma, hue in degrees. A colour outside sRGB is clipped per
+/// HWB: hue in degrees, whiteness and blackness in 0–1 (clamped; when they sum to 1 or
+/// more, a grey of their ratio).
+pub fn from_hwb(h: f64, w: f64, b: f64, a: f64) -> Color {
+    let (w, b) = (w.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    if w + b >= 1.0 {
+        let grey = w / (w + b) * 255.0;
+        return from_rgb(grey, grey, grey, a);
+    }
+    let pure = from_hsl(h, 1.0, 0.5, 1.0);
+    let ch = |x: f64| (x * (1.0 - w - b) + w) * 255.0;
+    from_rgb(ch(pure.r), ch(pure.g), ch(pure.b), a)
+}
+
+/// OKLab: lightness 0–1 and the a and b axes. A colour outside sRGB is clipped per
 /// channel.
-pub fn from_oklch(l: f64, c: f64, h: f64, a: f64) -> Color {
-    let (l, c) = (l.clamp(0.0, 1.0), c.max(0.0));
-    let (sin, cos) = h.to_radians().sin_cos();
-    let (oa, ob) = (c * cos, c * sin);
+pub fn from_oklab(l: f64, oa: f64, ob: f64, a: f64) -> Color {
+    let l = l.clamp(0.0, 1.0);
     let l_ = l + 0.396_337_777_4 * oa + 0.215_803_757_3 * ob;
     let m_ = l - 0.105_561_345_8 * oa - 0.063_854_172_8 * ob;
     let s_ = l - 0.089_484_177_5 * oa - 1.291_485_548 * ob;
@@ -100,6 +117,129 @@ pub fn from_oklch(l: f64, c: f64, h: f64, a: f64) -> Color {
     let g = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
     let b = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3;
     from_rgb(encode(r) * 255.0, encode(g) * 255.0, encode(b) * 255.0, a)
+}
+
+/// OKLCH: lightness 0–1, chroma, hue in degrees. A colour outside sRGB is clipped per
+/// channel.
+pub fn from_oklch(l: f64, c: f64, h: f64, a: f64) -> Color {
+    let (sin, cos) = h.to_radians().sin_cos();
+    let c = c.max(0.0);
+    from_oklab(l, c * cos, c * sin, a)
+}
+
+/// CIE Lab (D50, as CSS Color 4): lightness 0–100 and the a and b axes. A colour outside
+/// sRGB is clipped per channel.
+pub fn from_lab(l: f64, la: f64, lb: f64, a: f64) -> Color {
+    let l = l.clamp(0.0, 100.0);
+    let fy = (l + 16.0) / 116.0;
+    let fx = la / 500.0 + fy;
+    let fz = fy - lb / 200.0;
+    let inverse = |f: f64| {
+        let cube = f * f * f;
+        if cube > EPSILON {
+            cube
+        } else {
+            (116.0 * f - 16.0) / KAPPA
+        }
+    };
+    let y = if l > KAPPA * EPSILON {
+        fy * fy * fy
+    } else {
+        l / KAPPA
+    };
+    let d50 = [inverse(fx) * D50[0], y * D50[1], inverse(fz) * D50[2]];
+    let [r, g, b] = mul(&XYZ_TO_LINEAR_SRGB, mul(&D50_TO_D65, d50));
+    from_rgb(encode(r) * 255.0, encode(g) * 255.0, encode(b) * 255.0, a)
+}
+
+/// CIE LCH (D50): lightness 0–100, chroma, hue in degrees.
+pub fn from_lch(l: f64, c: f64, h: f64, a: f64) -> Color {
+    let (sin, cos) = h.to_radians().sin_cos();
+    let c = c.max(0.0);
+    from_lab(l, c * cos, c * sin, a)
+}
+
+/// Naive CMYK: cyan, magenta, yellow and black in 0–1 (clamped).
+pub fn from_cmyk(c: f64, m: f64, y: f64, k: f64, a: f64) -> Color {
+    let unit = |x: f64| x.clamp(0.0, 1.0);
+    let ch = |x: f64| (1.0 - unit(x)) * (1.0 - unit(k)) * 255.0;
+    from_rgb(ch(c), ch(m), ch(y), a)
+}
+
+/// The CIE constants of CSS Color 4: ε = 216/24389 and κ = 24389/27.
+const EPSILON: f64 = 216.0 / 24389.0;
+const KAPPA: f64 = 24389.0 / 27.0;
+
+/// The D50 white point in XYZ.
+const D50: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
+
+/// Linear sRGB to XYZ (D65), and back; CSS Color 4's matrices.
+const LINEAR_SRGB_TO_XYZ: [[f64; 3]; 3] = [
+    [
+        506_752.0 / 1_228_815.0,
+        87_881.0 / 245_763.0,
+        12_673.0 / 70_218.0,
+    ],
+    [
+        87_098.0 / 409_605.0,
+        175_762.0 / 245_763.0,
+        12_673.0 / 175_545.0,
+    ],
+    [
+        7_918.0 / 409_605.0,
+        87_881.0 / 737_289.0,
+        1_001_167.0 / 1_053_270.0,
+    ],
+];
+const XYZ_TO_LINEAR_SRGB: [[f64; 3]; 3] = [
+    [12_831.0 / 3_959.0, -329.0 / 214.0, -1_974.0 / 3_959.0],
+    [
+        -851_781.0 / 878_810.0,
+        1_648_619.0 / 878_810.0,
+        36_519.0 / 878_810.0,
+    ],
+    [705.0 / 12_673.0, -2_585.0 / 12_673.0, 705.0 / 667.0],
+];
+
+/// Bradford chromatic adaptation between the D65 and D50 whites; CSS Color 4's matrices.
+const D65_TO_D50: [[f64; 3]; 3] = [
+    [
+        1.047_929_792_544_997,
+        0.022_946_870_601_609_652,
+        -0.050_192_266_289_205_24,
+    ],
+    [
+        0.029_627_808_770_055_99,
+        0.990_434_426_753_879_9,
+        -0.017_073_799_063_418_826,
+    ],
+    [
+        -0.009_243_040_646_204_504,
+        0.015_055_191_490_298_152,
+        0.751_874_281_428_137_1,
+    ],
+];
+const D50_TO_D65: [[f64; 3]; 3] = [
+    [
+        0.955_473_421_488_075,
+        -0.023_098_454_948_764_71,
+        0.063_259_243_200_570_72,
+    ],
+    [
+        -0.028_369_709_333_863_7,
+        1.009_995_398_081_304_1,
+        0.021_041_441_191_917_323,
+    ],
+    [
+        0.012_314_014_864_481_998,
+        -0.020_507_649_298_898_964,
+        1.330_365_926_242_124,
+    ],
+];
+
+/// A 3×3 matrix times a vector.
+fn mul(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
 }
 
 /// sRGB transfer: linear light to the encoded channel.
@@ -120,8 +260,8 @@ fn decode(x: f64) -> f64 {
     }
 }
 
-/// Lightness, chroma and hue (degrees) in OKLCH.
-fn oklch(c: &Color) -> (f64, f64, f64) {
+/// Lightness and the a and b axes in OKLab.
+fn oklab(c: &Color) -> (f64, f64, f64) {
     let (r, g, b) = (decode(c.r), decode(c.g), decode(c.b));
     let l = 0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b;
     let m = 0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b;
@@ -130,13 +270,32 @@ fn oklch(c: &Color) -> (f64, f64, f64) {
     let ll = 0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s;
     let oa = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
     let ob = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
-    let chroma = oa.hypot(ob);
-    let hue = ob.atan2(oa).to_degrees().rem_euclid(360.0);
-    (ll, chroma, hue)
+    (ll, oa, ob)
+}
+
+/// Lightness (0–100) and the a and b axes in CIE Lab (D50).
+fn lab(c: &Color) -> (f64, f64, f64) {
+    let linear = [decode(c.r), decode(c.g), decode(c.b)];
+    let xyz = mul(&D65_TO_D50, mul(&LINEAR_SRGB_TO_XYZ, linear));
+    let f = |i: usize| {
+        let x = xyz[i] / D50[i];
+        if x > EPSILON {
+            x.cbrt()
+        } else {
+            (KAPPA * x + 16.0) / 116.0
+        }
+    };
+    let (fx, fy, fz) = (f(0), f(1), f(2));
+    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+}
+
+/// Lightness, and the chroma and hue (degrees) of the a and b axes.
+fn polar((l, a, b): (f64, f64, f64)) -> (f64, f64, f64) {
+    (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
 }
 
 /// Hue (degrees), saturation and lightness (0–1).
-fn hsl(c: &Color) -> (f64, f64, f64) {
+pub fn hsl(c: &Color) -> (f64, f64, f64) {
     let max = c.r.max(c.g).max(c.b);
     let min = c.r.min(c.g).min(c.b);
     let l = (max + min) / 2.0;
@@ -155,7 +314,96 @@ fn hsl(c: &Color) -> (f64, f64, f64) {
     ((h * 60.0).rem_euclid(360.0), s, l)
 }
 
-/// Chroma below this is a grey: its hue shows as 0.
+/// Hue (degrees), whiteness and blackness (0–1).
+fn hwb(c: &Color) -> (f64, f64, f64) {
+    let (h, _, _) = hsl(c);
+    (h, c.r.min(c.g).min(c.b), 1.0 - c.r.max(c.g).max(c.b))
+}
+
+/// Naive CMYK: cyan, magenta, yellow and black (0–1).
+fn cmyk(c: &Color) -> [f64; 4] {
+    let k = 1.0 - c.r.max(c.g).max(c.b);
+    if k >= 1.0 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let ch = |x: f64| (1.0 - x - k) / (1.0 - k);
+    [ch(c.r), ch(c.g), ch(c.b), k]
+}
+
+/// The colour with `step` (a share, either sign) added to its HSL lightness, clamped.
+pub fn lighten(c: &Color, step: f64) -> Color {
+    let (h, s, l) = hsl(c);
+    with_form(from_hsl(h, s, l + step, c.a), c.form)
+}
+
+/// The colour with `step` (a share, either sign) added to its HSL saturation, clamped.
+pub fn saturate(c: &Color, step: f64) -> Color {
+    let (h, s, l) = hsl(c);
+    with_form(from_hsl(h, s + step, l, c.a), c.form)
+}
+
+/// Each channel taken from 1; alpha kept.
+pub fn invert(c: &Color) -> Color {
+    Color {
+        r: 1.0 - c.r,
+        g: 1.0 - c.g,
+        b: 1.0 - c.b,
+        ..*c
+    }
+}
+
+/// The HSL hue turned half a turn.
+pub fn complement(c: &Color) -> Color {
+    let (h, s, l) = hsl(c);
+    with_form(from_hsl(h + 180.0, s, l, c.a), c.form)
+}
+
+/// `share` (0–1, clamped) of `x` and the rest of `y`, channel by channel in gamma-encoded
+/// sRGB, alpha alike; in `x`'s form.
+pub fn mix(x: &Color, y: &Color, share: f64) -> Color {
+    let p = share.clamp(0.0, 1.0);
+    let blend = |a: f64, b: f64| a * p + b * (1.0 - p);
+    Color {
+        r: blend(x.r, y.r),
+        g: blend(x.g, y.g),
+        b: blend(x.b, y.b),
+        a: blend(x.a, y.a),
+        form: x.form,
+    }
+}
+
+/// The WCAG 2 contrast ratio of two colours (1 to 21), lighter over darker; alpha is not
+/// considered.
+pub fn contrast(x: &Color, y: &Color) -> f64 {
+    let (a, b) = (luminance(x) + 0.05, luminance(y) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// WCAG 2 relative luminance.
+fn luminance(c: &Color) -> f64 {
+    0.2126 * decode(c.r) + 0.7152 * decode(c.g) + 0.0722 * decode(c.b)
+}
+
+/// A contrast ratio and its WCAG 2 grade: `4.5:1 AA`. The grade reads the exact ratio,
+/// not the one shown.
+pub fn format_contrast(ratio: f64) -> String {
+    let grade = if ratio >= 7.0 {
+        "AAA"
+    } else if ratio >= 4.5 {
+        "AA"
+    } else if ratio >= 3.0 {
+        "AA Large"
+    } else {
+        "Fail"
+    };
+    format!("{}:1 {grade}", fixed(ratio, 1))
+}
+
+fn with_form(c: Color, form: Form) -> Color {
+    Color { form, ..c }
+}
+
+/// Chroma below this is a grey: its hue shows as 0 (in OKLCH; a hundredfold in LCH).
 const GREY_CHROMA: f64 = 0.000_5;
 
 /// The colour written in `form`.
@@ -178,16 +426,54 @@ pub fn format(c: &Color, form: Form) -> String {
                 format!("hsl({h}, {s}%, {l}%)")
             }
         }
+        Form::Hwb => {
+            let (h, w, b) = hwb(c);
+            let (h, w, b) = (fixed(hue(h), 1), fixed(w * 100.0, 1), fixed(b * 100.0, 1));
+            slashed("hwb", format!("{h} {w}% {b}%"), alpha.then_some(a))
+        }
+        Form::Lab => {
+            let (l, la, lb) = lab(c);
+            let body = format!("{} {} {}", fixed(l, 2), fixed(la, 2), fixed(lb, 2));
+            slashed("lab", body, alpha.then_some(a))
+        }
+        Form::Lch => {
+            let (l, ch, h) = polar(lab(c));
+            let h = if ch < GREY_CHROMA * 100.0 {
+                0.0
+            } else {
+                hue(h)
+            };
+            let body = format!("{} {} {}", fixed(l, 2), fixed(ch, 2), fixed(h, 1));
+            slashed("lch", body, alpha.then_some(a))
+        }
+        Form::Oklab => {
+            let (l, la, lb) = oklab(c);
+            let body = format!("{} {} {}", fixed(l, 3), fixed(la, 3), fixed(lb, 3));
+            slashed("oklab", body, alpha.then_some(a))
+        }
         Form::Oklch => {
-            let (l, ch, h) = oklch(c);
+            let (l, ch, h) = polar(oklab(c));
             let h = if ch < GREY_CHROMA { 0.0 } else { hue(h) };
             let body = format!("{} {} {}", fixed(l, 3), fixed(ch, 3), fixed(h, 1));
+            slashed("oklch", body, alpha.then_some(a))
+        }
+        Form::Cmyk => {
+            let [cy, m, y, k] = cmyk(c).map(|x| fixed(x * 100.0, 0));
+            let body = format!("{cy}%, {m}%, {y}%, {k}%");
             if alpha {
-                format!("oklch({body} / {a})")
+                format!("cmyk({body}, {a})")
             } else {
-                format!("oklch({body})")
+                format!("cmyk({body})")
             }
         }
+    }
+}
+
+/// `name(body)`, or `name(body / alpha)`: CSS Color 4's space-separated syntax.
+fn slashed(name: &str, body: String, alpha: Option<String>) -> String {
+    match alpha {
+        Some(a) => format!("{name}({body} / {a})"),
+        None => format!("{name}({body})"),
     }
 }
 
@@ -493,6 +779,34 @@ mod tests {
             format(&from_rgb(255.0, 136.0, 0.0, 2.0), Form::Hex),
             "#ff8800"
         );
+    }
+
+    #[test]
+    fn cie_and_cmyk_forms() {
+        // CSS Color 4's values for red (D50, Bradford); white is L 100 with no chroma.
+        assert_eq!(format(&hex("ff0000"), Form::Lab), "lab(54.29 80.8 69.89)");
+        assert_eq!(format(&hex("ffffff"), Form::Lab), "lab(100 0 0)");
+        assert_eq!(format(&hex("000000"), Form::Lch), "lch(0 0 0)");
+        assert_eq!(
+            format(&hex("ff0000"), Form::Oklab),
+            "oklab(0.628 0.225 0.126)"
+        );
+        assert_eq!(format(&hex("ff8800"), Form::Hwb), "hwb(32 0% 0%)");
+        assert_eq!(
+            format(&hex("ff8800"), Form::Cmyk),
+            "cmyk(0%, 47%, 100%, 0%)"
+        );
+        for c in ["ff8800", "123456", "663399", "0a0b0c"] {
+            let c = hex(c);
+            let (l, a, b) = lab(&c);
+            assert_eq!(rgba8(&from_lab(l, a, b, 1.0)), rgba8(&c));
+            let (l, a, b) = oklab(&c);
+            assert_eq!(rgba8(&from_oklab(l, a, b, 1.0)), rgba8(&c));
+            let (h, w, b) = hwb(&c);
+            assert_eq!(rgba8(&from_hwb(h, w, b, 1.0)), rgba8(&c));
+            let [cy, m, y, k] = cmyk(&c);
+            assert_eq!(rgba8(&from_cmyk(cy, m, y, k, 1.0)), rgba8(&c));
+        }
     }
 
     #[test]

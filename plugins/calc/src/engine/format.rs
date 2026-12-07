@@ -40,6 +40,7 @@ pub fn format(value: &Value) -> String {
             improper,
         } => fraction(n, improper).unwrap_or_else(|()| number(n)),
         Value::Sci(n) => sci(n),
+        Value::Contrast(ratio) => super::color::format_contrast(ratio),
     }
 }
 
