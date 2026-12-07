@@ -182,6 +182,18 @@ fn search_offers_tiles() {
         "next meeting",
         "Cal",
         "next m",
+        "today",
+        "Today",
+        "tod",
+        "today's",
+        "todays events",
+        "next events",
+        "next ev",
+        "upcoming",
+        "upcoming events",
+        "my schedule",
+        "events",
+        "meeting",
     ] {
         let answer = search(&mut s.cal, query);
         let widgets: Vec<_> = answer.widgets.iter().map(|w| w.widget.as_str()).collect();
@@ -189,7 +201,17 @@ fn search_offers_tiles() {
         assert!(answer.items.is_empty(), "{query}");
         assert!(answer.widgets.iter().all(|w| w.params.is_empty()));
     }
-    for query in ["calc", "ca", "", "weather"] {
+    // A word the phrase lacks, or words out of order, answer nothing.
+    for query in [
+        "calc",
+        "ca",
+        "",
+        "   ",
+        "weather",
+        "today weather",
+        "events next",
+        "my",
+    ] {
         assert!(search(&mut s.cal, query).widgets.is_empty(), "{query}");
     }
 }
@@ -205,6 +227,14 @@ fn search_reads_other_layouts() {
         script: tomakast_core::Scripts::LATIN,
     };
     let answer = s.cal.search_with("кфдутвфк", &[reading]).unwrap();
+    assert_eq!(answer.widgets.len(), 2);
+    // A reading of two words.
+    let reading = QueryReading {
+        kind: ReadingKind::Layout,
+        text: "next events".into(),
+        script: tomakast_core::Scripts::LATIN,
+    };
+    let answer = s.cal.search_with("туче умутеы", &[reading]).unwrap();
     assert_eq!(answer.widgets.len(), 2);
 }
 

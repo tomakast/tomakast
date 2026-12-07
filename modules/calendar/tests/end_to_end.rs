@@ -225,3 +225,18 @@ fn a_refresh_chosen_mid_pass_counts_the_next_pass() {
         ]
     );
 }
+
+#[test]
+fn the_commands_are_found_by_their_keywords() {
+    let mut run = start("three.example");
+    run.until("commands", |run| {
+        run.core
+            .indexed_items()
+            .any(|item| item.id.as_str() == "calendar/schedule")
+    });
+    for query in ["today", "agenda", "events", "schedule for today"] {
+        let hits = run.core.search_items(query, LocalNow::now());
+        let titles: Vec<&str> = hits.iter().map(|h| h.item.title.as_str()).collect();
+        assert_eq!(titles.first(), Some(&"My Schedule"), "{query}: {titles:?}");
+    }
+}

@@ -35,15 +35,21 @@ const ROW: &str = "row:";
 /// The Join button of the `single` next tile, and its action.
 const JOIN: &str = "join";
 
-/// Words the search tiles answer to.
+/// Phrases the search tiles answer to. A query answers when each of its words starts a word
+/// of one phrase, in order, so a phrase covers its shorter forms ("next events" covers "next",
+/// "next ev", "events"); a query with a word the phrase lacks does not answer, hence the
+/// longer phrases ("upcoming events", "my schedule"). Apostrophes are dropped on both sides:
+/// "todays" finds "today's".
 const TERMS: &[&str] = &[
     "calendar",
-    "schedule",
+    "my schedule",
     "agenda",
-    "next meeting",
-    "next event",
-    "meeting",
-    "events",
+    "today's schedule",
+    "today's events",
+    "upcoming events",
+    "next events",
+    "next meetings",
+    "meetings",
 ];
 
 pub fn decls() -> Vec<WidgetDecl> {
@@ -63,12 +69,21 @@ pub fn decls() -> Vec<WidgetDecl> {
     ]
 }
 
-/// Whether `text` (three characters or more) starts a term or a word of one.
+/// Lowercase, without apostrophes.
+fn normalized(text: &str) -> String {
+    text.to_lowercase().replace(['\'', '\u{2019}'], "")
+}
+
+/// Whether `text` (three characters or more) answers one of the [`TERMS`]: each of its words
+/// starts a word of the term, in order.
 fn matches_text(text: &str) -> bool {
-    let text = text.trim().to_lowercase();
+    let text = normalized(text.trim());
     text.chars().count() >= 3
         && TERMS.iter().any(|term| {
-            term.starts_with(&text) || term.split(' ').any(|word| word.starts_with(&text))
+            let term = normalized(term);
+            let mut words = term.split_whitespace();
+            text.split_whitespace()
+                .all(|query| words.any(|word| word.starts_with(query)))
         })
 }
 
@@ -95,7 +110,7 @@ fn schedule_actions() -> Vec<Action> {
     }]
 }
 
-/// Both tiles when the query, or a reading of it, starts one of the [`TERMS`].
+/// Both tiles when the query, or a reading of it, answers one of the [`TERMS`].
 pub fn answers(query: &str, readings: &[QueryReading], state: &State) -> Vec<WidgetAnswer> {
     let hit = std::iter::once(query)
         .chain(readings.iter().map(|r| r.text.as_str()))
