@@ -8,11 +8,11 @@ use tomakast_core::{
     Settings, ToastKind, View, ViewEvent, ViewId,
 };
 use tomakast_module_calendar::views::{
-    add_link_view, calendars_view, detail_markdown, event_view, schedule_view,
+    add_link_view, calendars_view, detail_markdown, details_text, event_view, schedule_view,
 };
 use tomakast_module_calendar::{
     Access, Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus,
-    Occurrence, OpenWith, State, SystemCalendar, link_key, modules_with,
+    Occurrence, OpenWith, State, SystemCalendar, find_meeting, link_key, modules_with,
 };
 
 const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
@@ -528,7 +528,7 @@ fn a_meeting_link_in_the_notes_is_a_link() {
 #[test]
 fn text_around_a_link_stays_text() {
     let notes = "1. Join *here*: https://zoom.us/j/1?pwd=a_b&x=1 (or [dial](in)) _now_!\n\
-                 - item <b>https://example.com/a\\b</b> &amp; https://e.com/?q=&amp;r";
+                 - item <q>https://example.com/a\\b</q> &amp; https://e.com/?q=&amp;r";
     let (links, shown) = notes_links(notes);
     assert_eq!(
         links,
@@ -587,14 +587,69 @@ fn markdown_in_the_notes_makes_no_link() {
 }
 
 #[test]
-fn an_html_anchor_gives_clean_links() {
+fn an_html_anchor_shows_its_url_once() {
     let notes = "Join: <a href=\"https://meet.google.com/x\">https://meet.google.com/x</a>";
     let (links, shown) = notes_links(notes);
-    assert_eq!(
-        links,
-        ["https://meet.google.com/x", "https://meet.google.com/x"]
+    assert_eq!(links, ["https://meet.google.com/x"]);
+    assert_eq!(shown, "Join: https://meet.google.com/x");
+}
+
+/// A description as Google writes it: `<br>`, `<p>`, `<b>`, an anchor showing its own URL.
+const GOOGLE_NOTES: &str = "<p>Agenda: the <b>launcher</b>, part 2</p>Bring the numbers&nbsp;\
+                            &amp; charts<br><br/><br>Join with Google Meet: <a \
+                            href=\"https://meet.google.com/abc-defg-hij\" id=\"ow1\" \
+                            __is_owner=\"true\">https://meet.google.com/abc-defg-hij</a><br>";
+
+#[test]
+fn html_notes_read_as_lines() {
+    let mut o = occ("x", "Sync", now(), 30);
+    o.location = None;
+    o.meeting = None;
+    o.notes = Some(GOOGLE_NOTES.into());
+    let (links, text) = parsed(&detail_markdown(&o, Berlin));
+    let url = "https://meet.google.com/abc-defg-hij";
+    assert_eq!(links, [(url.to_owned(), url.to_owned())]);
+    let lines = format!(
+        "Agenda: the launcher, part 2\nBring the numbers & charts\n\nJoin with Google Meet: {url}"
     );
-    assert_eq!(shown, notes);
+    assert!(text.ends_with(&format!("{lines}\n\n")), "{text}");
+    // Copy Event Details gets the same plain text.
+    let copied = details_text(&o, Berlin);
+    assert!(copied.ends_with(&format!("\n\n{lines}")), "{copied}");
+    // Meeting detection reads the raw notes.
+    assert_eq!(find_meeting(&[GOOGLE_NOTES]).as_deref(), Some(url));
+}
+
+#[test]
+fn an_anchor_with_other_text_shows_its_url_after_it() {
+    let notes = "Slides: <a href=\"https://docs.example.com/d/1?a=1&amp;b=2\">deck</a><br>";
+    let (links, shown) = notes_links(notes);
+    assert_eq!(links, ["https://docs.example.com/d/1?a=1&b=2"]);
+    assert_eq!(shown, "Slides: deck (https://docs.example.com/d/1?a=1&b=2)");
+}
+
+#[test]
+fn html_entities_are_decoded_and_stay_inert() {
+    let notes =
+        "<b>Q&amp;A</b>: &lt;img src=x&gt; &quot;a&quot; &#39;b&#39; &#x2014; &amp;lt;i&gt;";
+    // `parsed` fails on any HTML in the markdown.
+    let (links, shown) = notes_links(notes);
+    assert!(links.is_empty());
+    assert_eq!(shown, "Q&A: <img src=x> \"a\" 'b' \u{2014} &lt;i>");
+}
+
+#[test]
+fn a_script_in_html_notes_is_dropped() {
+    let notes = "<p>Hi</p><script>alert(1)</script><img src=x onerror=alert(2)>there";
+    let (links, shown) = notes_links(notes);
+    assert!(links.is_empty());
+    assert_eq!(shown, "Hi\nthere");
+}
+
+#[test]
+fn plain_notes_with_angle_brackets_are_unchanged() {
+    let (_, shown) = notes_links("a < b and c > d");
+    assert_eq!(shown, "a < b and c > d");
 }
 
 #[test]

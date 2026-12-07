@@ -25,6 +25,10 @@ chrono-tz = "=0.10.4"
 linkify = "=0.12.0"
 # The local zone (all-day and floating times, the schedule); the version the UI uses.
 iana-time-zone = "=0.1.65"
+# HTML notes (Google descriptions, some EventKit notes) as plain text; the versions gpui
+# already pulls in.
+html5ever = "=0.27.0"
+markup5ever_rcdom = "=0.3.0"
 
 # EventKit: calendar access, the system calendars and their events.
 [target.'cfg(target_os = "macos")'.dependencies]

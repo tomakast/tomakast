@@ -15,6 +15,7 @@ pub mod macos;
 pub mod meeting;
 pub mod model;
 pub mod next;
+pub mod notes;
 pub mod refresh;
 pub mod state;
 pub mod views;

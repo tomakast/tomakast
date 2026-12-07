@@ -1,7 +1,8 @@
 //! The module's views: My Schedule, Calendars, the add-link form and the event detail.
 //!
-//! Feed text (titles, locations, notes) is untrusted and plain text: [`escape`] makes it inert
-//! in the views' markdown. The one markdown it gets is in the event detail: [`escape_linked`]
+//! Feed text (titles, locations, notes) is untrusted and plain text (notes that are HTML are
+//! made plain first, see [`crate::notes::plain`]): [`escape`] makes it inert in the views'
+//! markdown. The one markdown it gets is in the event detail: [`escape_linked`]
 //! turns the URLs in its location, meeting line and notes into links that show the URL itself.
 
 use std::ops::Range;
@@ -18,6 +19,7 @@ use crate::agenda::{schedule, time_range};
 use crate::fetch::link_key;
 use crate::model::{Access, Occurrence};
 use crate::next::{calendar_icon, color_icon, event_actions};
+use crate::notes;
 use crate::state::{State, link_host};
 
 /// View ids.
@@ -167,7 +169,8 @@ pub fn when(o: &Occurrence, tz: Tz) -> String {
     format!("{} \u{b7} {}", day(o.start), time_range(o, tz))
 }
 
-/// What "Copy Event Details" copies: title, time, calendar, location, meeting link, notes.
+/// What "Copy Event Details" copies: title, time, calendar, location, meeting link, notes
+/// (as plain text, see [`notes::plain`]).
 pub fn details_text(o: &Occurrence, tz: Tz) -> String {
     let mut lines = vec![o.title.clone(), when(o, tz)];
     if !o.calendar.name.is_empty() {
@@ -180,7 +183,7 @@ pub fn details_text(o: &Occurrence, tz: Tz) -> String {
         lines.push(format!("Meeting: {meeting}"));
     }
     let mut text = lines.join("\n");
-    if let Some(notes) = o.notes.as_deref().filter(|n| !n.trim().is_empty()) {
+    if let Some(notes) = plain_notes(o) {
         text.push_str("\n\n");
         text.push_str(notes.trim());
     }
@@ -201,10 +204,18 @@ pub fn detail_markdown(o: &Occurrence, tz: Tz) -> String {
     if let Some(meeting) = &o.meeting {
         paragraphs.push(format!("Meeting: {}", escape_linked(meeting)));
     }
-    if let Some(notes) = o.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-        paragraphs.push(escape_linked(notes));
+    if let Some(notes) = plain_notes(o) {
+        paragraphs.push(escape_linked(&notes));
     }
     paragraphs.join("\n\n")
+}
+
+/// The event's notes as plain text, if they show anything.
+fn plain_notes(o: &Occurrence) -> Option<std::borrow::Cow<'_, str>> {
+    o.notes
+        .as_deref()
+        .map(notes::plain)
+        .filter(|n| !n.trim().is_empty())
 }
 
 /// The detail "Open Event" pushes for an event with no URL to open.
