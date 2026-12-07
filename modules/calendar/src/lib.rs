@@ -14,6 +14,7 @@ pub mod next;
 pub mod refresh;
 pub mod state;
 pub mod views;
+pub mod widgets;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -22,8 +23,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use tomakast_core::{
-    Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, Module, ModuleContext, Settings,
-    Toast, ToastKind, View, ViewEvent, ViewId,
+    Action, Effect, FieldValue, Frame, Icon, Item, ItemId, ItemKind, Module, ModuleContext, Params,
+    QueryReading, SearchAnswer, Settings, Toast, ToastKind, View, ViewEvent, ViewId, WidgetContext,
+    WidgetDecl, WidgetEvent,
 };
 
 pub use fetch::{Cache, FetchError, LinkError, fetch, link_key, normalize_link};
@@ -509,6 +511,39 @@ impl Module for CalendarModule {
             ("calendar/calendars", "open") => Ok(vec![self.push_calendars()]),
             _ => anyhow::bail!("calendar: {} has no action {action_id:?}", item.id.as_str()),
         }
+    }
+
+    fn is_dynamic_source(&self) -> bool {
+        true
+    }
+
+    /// Only the widget tiles; the commands are indexed items.
+    fn search_with(
+        &mut self,
+        query: &str,
+        readings: &[QueryReading],
+    ) -> anyhow::Result<SearchAnswer> {
+        Ok(SearchAnswer {
+            widgets: widgets::answers(query, readings),
+            ..SearchAnswer::from(Vec::new())
+        })
+    }
+
+    fn widgets(&self) -> Vec<WidgetDecl> {
+        widgets::decls()
+    }
+
+    fn render_widget(&mut self, widget: &str, ctx: &WidgetContext) -> anyhow::Result<Frame> {
+        widgets::render(widget, ctx, &state::lock(&self.shared))
+    }
+
+    fn on_widget_event(
+        &mut self,
+        widget: &str,
+        _params: &Params,
+        event: WidgetEvent,
+    ) -> anyhow::Result<Vec<Effect>> {
+        widgets::on_event(widget, &event, &state::lock(&self.shared))
     }
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
