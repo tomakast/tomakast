@@ -607,6 +607,22 @@ fn until_next_minute(now: SystemTime) -> Duration {
     (Duration::from_secs(60) - into + Duration::from_millis(50)).max(Duration::from_secs(1))
 }
 
+/// The longest the tick thread waits at once. A wait does not count time asleep, the wall
+/// clock does: after a wake the tick (and its publish) comes at the end of this slice.
+// ponytail: up to 5 s late after a wake; a system wake notification (NSWorkspace on macOS,
+// logind on Linux) would make it exact.
+const TICK_SLICE: Duration = Duration::from_secs(5);
+
+/// How long to wait before looking at the wall clock again, `None` once it reached `due` (a
+/// minute boundary at most a minute ahead), or went back past it (the clock was set back).
+fn tick_wait(now: SystemTime, due: SystemTime) -> Option<Duration> {
+    let left = due
+        .duration_since(now)
+        .ok()
+        .filter(|left| !left.is_zero())?;
+    (left <= Duration::from_secs(61)).then(|| left.min(TICK_SLICE))
+}
+
 /// Starts the `calendar-tick` thread: wakes the module with [`TICK`] at every minute boundary,
 /// and pokes the refresher when the wall clock jumped (the machine slept). It ends when the
 /// returned sender is dropped.
@@ -616,11 +632,13 @@ fn start_tick(ctx: ModuleContext, refresher: Refresher) -> mpsc::Sender<()> {
         .name("calendar-tick".into())
         .spawn(move || {
             loop {
-                let wait = until_next_minute(SystemTime::now());
-                let expected = SystemTime::now() + wait;
-                match rx.recv_timeout(wait) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                let now = SystemTime::now();
+                let expected = now + until_next_minute(now);
+                while let Some(wait) = tick_wait(SystemTime::now(), expected) {
+                    match rx.recv_timeout(wait) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
                 if SystemTime::now()
                     .duration_since(expected)
@@ -807,5 +825,24 @@ mod tests {
         assert_eq!(until_next_minute(at(20, 0)), Duration::from_millis(40_050));
         // Never a busy loop right before the boundary.
         assert_eq!(until_next_minute(at(59, 990)), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn tick_waits_in_slices_until_the_wall_clock_is_due() {
+        let due = UNIX_EPOCH + Duration::from_secs(60 * 1000);
+        // Far from the minute: a short slice, so a wake from sleep is seen at its end.
+        assert_eq!(
+            tick_wait(due - Duration::from_secs(40), due),
+            Some(TICK_SLICE)
+        );
+        assert_eq!(
+            tick_wait(due - Duration::from_secs(2), due),
+            Some(Duration::from_secs(2))
+        );
+        // The wall clock is at or past the minute (asleep in between counts): tick now.
+        assert_eq!(tick_wait(due, due), None);
+        assert_eq!(tick_wait(due + Duration::from_secs(3600), due), None);
+        // The clock was set back an hour: tick now rather than wait the hour out.
+        assert_eq!(tick_wait(due - Duration::from_secs(3600), due), None);
     }
 }
