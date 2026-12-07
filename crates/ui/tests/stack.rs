@@ -813,11 +813,16 @@ fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
     assert_eq!(toast(cx).as_deref(), Some("Synced"));
 }
 
-/// A progress toast does not outlive a hide: the toast that ends it may come while the
-/// launcher is hidden, when a toast has nothing to show in, and it would stay on the kept
-/// screen for good.
-#[gpui_kit::test]
-fn a_progress_toast_goes_with_the_hide(cx: &mut TestAppContext) {
+fn toast_of(kind: ToastKind, title: &str) -> Effect {
+    Effect::Toast(Toast {
+        kind,
+        title: title.into(),
+        message: None,
+    })
+}
+
+/// A module's progress toast on a screen kept on hide; returns the module's instance.
+fn progress_then_hide(cx: &mut TestAppContext) -> u64 {
     let core = setup(cx, FakeModule::new(items(), nothing));
     set_pop_to_root(cx, KEEP);
     press(cx, "enter");
@@ -825,13 +830,6 @@ fn a_progress_toast_goes_with_the_hide(cx: &mut TestAppContext) {
         panic!("expected ActionDone");
     };
     let module_instance = core.borrow().module_instance("fake").unwrap();
-    let toast_of = |kind, title: &str| {
-        Effect::Toast(Toast {
-            kind,
-            title: title.into(),
-            message: None,
-        })
-    };
     hand(
         cx,
         CoreUpdate::ActionDone {
@@ -843,9 +841,11 @@ fn a_progress_toast_goes_with_the_hide(cx: &mut TestAppContext) {
         },
     );
     assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
-
     hide_launcher(cx);
-    // The end of the work, while hidden: dropped.
+    module_instance
+}
+
+fn work_ends(cx: &mut TestAppContext, module_instance: u64) {
     hand(
         cx,
         CoreUpdate::ModuleEffects {
@@ -855,6 +855,37 @@ fn a_progress_toast_goes_with_the_hide(cx: &mut TestAppContext) {
             effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
         },
     );
+}
+
+/// Hidden and shown again while the work runs: the progress toast is still there, and the
+/// end replaces it.
+#[gpui_kit::test]
+fn a_progress_toast_outlives_a_hide(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+    work_ends(cx, module_instance);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// The work ends while the launcher is hidden: the toast that ends it replaces the progress
+/// toast on the kept screen, and shows at the show while it lasts.
+#[gpui_kit::test]
+fn a_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// A toast that came while hidden runs its time out hidden, too.
+#[gpui_kit::test]
+fn a_toast_while_hidden_expires_hidden(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
     show(cx);
     assert_eq!(toast(cx), None);
 }

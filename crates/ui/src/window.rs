@@ -21,7 +21,7 @@ use gpui_kit::{
     WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use tomakast_core::hotkeys::HotkeyTable;
-use tomakast_core::{Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice};
+use tomakast_core::{Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast};
 
 use crate::hotkeys::{HotkeyRequests, SharedHotkeys};
 use crate::launcher_view::LauncherView;
@@ -548,20 +548,30 @@ impl LauncherController {
     /// a pushed view, or toast in it. Effects a module sends on its own
     /// (`ModuleEffects`) never open, hide or pop: they update the module's
     /// views, push over the module's own top view, toast while the window is
-    /// open, and copy text.
+    /// open (or on the screen kept while it is hidden), and copy text. While
+    /// hidden, the toasts of replies to the kept screen go to it at once.
     pub fn core_update(&mut self, update: CoreUpdate, cx: &mut App) {
         let update = match (&self.open, &mut self.kept) {
-            (None, Some(kept)) => match hidden_update(update, kept.number, &self.ledger, cx) {
-                Hidden::Keep(update) => {
-                    kept.queue.push(update);
-                    if kept.queue.len() > KEPT_QUEUE_LIMIT {
-                        tracing::debug!("too much for a kept launcher screen; it goes");
-                        self.drop_kept(cx);
-                    }
-                    return;
+            (None, Some(kept)) => {
+                let mut toasts = Vec::new();
+                let sorted = hidden_update(update, kept.number, &self.ledger, &mut toasts, cx);
+                // On the kept screen now: each replaces the toast there (a progress toast it
+                // ends) and runs its time out while hidden.
+                for toast in toasts {
+                    kept.view.update(cx, |view, cx| view.show_toast(toast, cx));
                 }
-                Hidden::Now(update) => update,
-            },
+                match sorted {
+                    Hidden::Keep(update) => {
+                        kept.queue.push(update);
+                        if kept.queue.len() > KEPT_QUEUE_LIMIT {
+                            tracing::debug!("too much for a kept launcher screen; it goes");
+                            self.drop_kept(cx);
+                        }
+                        return;
+                    }
+                    Hidden::Now(update) => update,
+                }
+            }
             _ => update,
         };
         stack::apply_update(self, update, cx);
@@ -621,11 +631,18 @@ enum Hidden {
 
 /// Sorts an update that arrives while the screen numbered `number` is kept: the replies to
 /// its requests and the views modules update on their own wait for it, with what is only
-/// about now taken out (a copy is made now, a toast or a close has nothing to show in);
-/// the rest is applied now. The root list and the tiles are searched again at the show.
-fn hidden_update(update: CoreUpdate, number: u64, ledger: &SharedLedger, cx: &mut App) -> Hidden {
+/// about now taken out (a copy is made now, a toast goes to `toasts` for the kept screen, a
+/// close has nothing to close); the rest is applied now. The root list and the tiles are
+/// searched again at the show.
+fn hidden_update(
+    update: CoreUpdate,
+    number: u64,
+    ledger: &SharedLedger,
+    toasts: &mut Vec<Toast>,
+    cx: &mut App,
+) -> Hidden {
     // The effects that wait for the screen; a copy is made now.
-    let held = |effects: Vec<Effect>| -> Vec<Effect> {
+    let mut held = |effects: Vec<Effect>| -> Vec<Effect> {
         effects
             .into_iter()
             .filter_map(|effect| match effect {
@@ -633,7 +650,11 @@ fn hidden_update(update: CoreUpdate, number: u64, ledger: &SharedLedger, cx: &mu
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
                     None
                 }
-                Effect::Toast(_) | Effect::CloseWindow => None,
+                Effect::Toast(toast) => {
+                    toasts.push(toast);
+                    None
+                }
+                Effect::CloseWindow => None,
                 other => Some(other),
             })
             .collect()

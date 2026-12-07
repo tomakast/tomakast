@@ -73,21 +73,6 @@ impl ToastBar {
         }
     }
 
-    /// Clears a progress toast. Called when the screen is hidden: the toast that would end it
-    /// may come while hidden, with nothing to show in, and a progress toast never expires.
-    pub(crate) fn clear_progress(&mut self, cx: &mut Context<Self>) {
-        let progress = match &self.current {
-            Some(Current::Plain(toast)) => toast.kind == ToastKind::Progress,
-            Some(Current::Keys(kind, _)) => *kind == ToastKind::Progress,
-            None => false,
-        };
-        if progress {
-            self.current = None;
-            self.expiry = None;
-            cx.notify();
-        }
-    }
-
     fn replace(
         &mut self,
         current: Current,
