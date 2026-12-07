@@ -4,8 +4,10 @@
 //! - Search: a query that is clearly math gets one double tile, the widget `answer`: the
 //!   input on the left and the result on the right, each with a caption. Its params `result`
 //!   and `input` are what search computed; `copy` copies the result and `copy-both` the input
-//!   and the result (`2+2 = 4`). Added to Home it evaluates its input afresh on each render
-//!   (currencies and times move on), falling back to the stored result when it cannot.
+//!   and the result (`2+2 = 4`), a route's or a currency answer's as it is now (its travel
+//!   time came, the rates were refreshed). Added to Home it evaluates its input afresh on
+//!   each render (currencies and times move on), falling back to the stored result when it
+//!   cannot.
 //! - The "Calculator" command opens the current sheet as a scratchpad, `sheet:<id>`, with one
 //!   annotation per non-empty line. Edits are evaluated on every `text-changed` and saved
 //!   (see [`sheets`] for when); `closed` saves what is left.
@@ -169,12 +171,12 @@ impl Plugin for Calc {
 
 export_plugin!(Calc);
 
-/// An action on the answer tile: `copy` copies the result of its params, `copy-both` the
-/// input and the result, `copy-raw` the unrounded result; on a Home tile `copy-live`,
-/// `copy-both-live` and `copy-raw-live` copy the same of what it shows now.
-/// `refresh-rates` fetches the exchange rates now (the toast comes with the answers, see
-/// `on_event`). A colour's `copy-hex`, `copy-rgb`, `copy-hsl` and `copy-oklch` copy
-/// its input's colour in that form, on either tile.
+/// An action on the answer tile: `copy` copies the result of its params (of a route or a
+/// currency answer, its result now), `copy-both` the input and the result, `copy-raw` the
+/// unrounded result; on a Home tile `copy-live`, `copy-both-live` and `copy-raw-live` copy
+/// the same of what it shows now. `refresh-rates` fetches the exchange rates now (the toast
+/// comes with the answers, see `on_event`). A colour's `copy-hex`, `copy-rgb`, `copy-hsl`
+/// and `copy-oklch` copy its input's colour in that form, on either tile.
 fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     let WidgetTarget {
         widget_id,
@@ -190,9 +192,10 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     if widget_id != ANSWER {
         return Vec::new();
     }
-    // A route's params were set before its travel time came: copy what it is now.
-    let routed = with_context(|ctx| views::route_copy(input, ctx)).0;
-    let result = routed.as_deref().unwrap_or(result);
+    // A route's params were set before its travel time came, a currency answer's before
+    // the rates last changed: copy what it is now.
+    let live_result = with_context(|ctx| views::live_copy(input, ctx)).0;
+    let result = live_result.as_deref().unwrap_or(result);
     // A Home tile's actions copy what it shows now.
     let live = || with_context(|ctx| views::home_parts(result, input, ctx)).0;
     match action_id.as_str() {
@@ -277,7 +280,8 @@ fn fetch_route(key: travel::Key) -> bool {
     }
 }
 
-/// The answer to a route's request: kept, and the search's tile redrawn when it is its.
+/// The answer to a route's request: kept, and the search's tile redrawn when it is its. The
+/// search's route that waited for this request to finish is fetched now.
 fn route_answered(done: HttpDone) -> Vec<Effect> {
     let answer = match &done.response {
         Ok(response) => travel::parse(response.status, &response.body),
@@ -286,7 +290,9 @@ fn route_answered(done: HttpDone) -> Vec<Effect> {
             Err("Routing server unreachable".into())
         }
     };
-    redraw_if(travel::with(|t| t.answered(done.request, answer)) == Some(true))
+    let shown = travel::with(|t| t.answered(done.request, answer)) == Some(true);
+    let failed = travel::with(|t| t.next_due()).is_some_and(fetch_route);
+    redraw_if(shown || failed)
 }
 
 /// The launcher told where the computer is (or why it cannot): the route waiting for it is

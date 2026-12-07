@@ -51,8 +51,8 @@ pub fn format(value: &Value) -> String {
 
 /// The value as `Copy Raw Result` copies it: a number (plain, or with a unit or currency)
 /// unrounded to 15 significant digits, trailing zeros trimmed, no grouping, the unit after a
-/// space (`9312.5 RUB`); any other kind of value (a date, a colour, a percentage, a fraction,
-/// parts, a base) its shown form, as [`format`] writes it.
+/// space (`9312.5 RUB`), a percentage the same before its `%`; any other kind of value (a
+/// date, a colour, a fraction, parts, a base) its shown form, as [`format`] writes it.
 pub fn raw(value: &Value) -> String {
     match *value {
         Value::Num { number: n, unit } => match unit {
@@ -60,6 +60,7 @@ pub fn raw(value: &Value) -> String {
             Some(unit) => format!("{} {}", raw_number(n), units::display(unit, n)),
             None => raw_number(n),
         },
+        Value::Percent(share) => format!("{}%", raw_number(share * 100.0)),
         _ => format(value),
     }
 }
@@ -331,6 +332,7 @@ mod tests {
             ("#ff8800", "rgb(255, 136, 0)"),
             ("now", "Thu, 19 Nov 2026, 17:42 MSK"),
             ("0.35 as %", "35%"),
+            ("1/3 as %", "33.3333333333333%"),
             ("255 in hex", "0xff"),
         ] {
             assert_eq!(raw_of(query), want, "{query}");
