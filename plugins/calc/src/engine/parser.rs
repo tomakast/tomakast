@@ -1563,6 +1563,9 @@ impl Parser<'_> {
     }
 
     fn name(&mut self, name: String) -> Result<(Expr, usize), String> {
+        // A colour function's name before `(` is the call, as with `rgb`/`hsl`: a variable
+        // followed by `(` never multiplied (an implied `*` needs a number or `)` before
+        // it), so `lab = 3` then `lab (2)` loses nothing; elsewhere the variable wins.
         if let Some(func) = ColorFn::lookup(&name)
             && self.peek() == Some(&Tok::LParen)
         {

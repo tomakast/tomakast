@@ -2137,6 +2137,19 @@ mod tests {
             run("hue = 20%\nhue of 80\nalpha = 50%\nalpha of 10\nlab = 3\n2 lab\nlab + 1"),
             ["hue = 0.2", "16", "alpha = 0.5", "5", "lab = 3", "6", "4"]
         );
+        // Before `(` a colour function's name is the call, as `rgb` is; a variable before
+        // `(` never multiplied, whatever its name.
+        assert_eq!(
+            run("lab = 3\nlab (2)\nx = 3\nx (2)"),
+            [
+                "lab = 3",
+                "error: lab needs 3 or 4 values",
+                "x = 3",
+                "error: unexpected '('"
+            ]
+        );
+        // `at` with a percentage and no `compounded` is opacity, which needs a colour.
+        assert_eq!(one("$1000 at 5%"), "error: 'at' needs a color");
         assert_eq!(
             run("lighten = 2\nlighten * 2\ncontrast = 3\ncontrast + 1\nhue = 4\nhue"),
             ["lighten = 2", "4", "contrast = 3", "4", "hue = 4", "4"]
