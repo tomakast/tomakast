@@ -462,6 +462,67 @@ fn a_home_tile_without_rates_still_draws() {
     assert_eq!(effects, [Effect::CopyText("1.08 USD".into())]);
 }
 
+/// Copy Raw Result copies the unrounded value of the input, on the search tile and on Home;
+/// with no value now (no rates yet) it copies the result shown.
+#[test]
+fn copy_raw_copies_the_unrounded_value_else_what_is_shown() {
+    let action = |id: &str| WidgetEvent::Action {
+        node: None,
+        action: id.into(),
+    };
+    let mut calc = start();
+    let tile = &calc.search_answer("1/3").widgets[0];
+    assert_eq!(
+        param(&tile.params, "result"),
+        Some("0.3333333333"),
+        "{tile:?}"
+    );
+    let effects = calc.widget_event(ANSWER, action("copy-raw")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("0.333333333333333".into())]);
+    let mut home = start();
+    home.set_home(vec![home_entry(
+        ID,
+        ANSWER,
+        &[("result", "0.3333333333"), ("input", "1/3")],
+    )]);
+    home.render(ANSWER).expect("the tile's frame");
+    let effects = home.widget_event(ANSWER, action("copy-raw-live")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("0.333333333333333".into())]);
+    // No rates: the conversion is no value now, and the shown result is copied.
+    let mut home = start();
+    home.set_home(vec![home_entry(
+        ID,
+        ANSWER,
+        &[("result", "1.08 USD"), ("input", "1 eur in usd")],
+    )]);
+    home.render(ANSWER).expect("the tile's frame");
+    let effects = home.widget_event(ANSWER, action("copy-raw-live")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("1.08 USD".into())]);
+}
+
+/// A search tile that used no rates draws the captions search computed, not the query read
+/// again: a change of zone since does not move them.
+#[test]
+fn a_search_tile_keeps_the_captions_search_computed() {
+    let zone = Arc::new(Mutex::new("Asia/Tokyo"));
+    let source = Arc::clone(&zone);
+    let mut calc = plugin_harness_with(ID, PluginSetup::default(), move |plugin| {
+        plugin.with_time_zone(Arc::new(move || Some((*source.lock().unwrap()).into())))
+    });
+    let query = "days until 1 jan";
+    let [shown] = &calc.answers(query)[..] else {
+        panic!("one answer");
+    };
+    assert_eq!(shown.caption, "Asia/Tokyo");
+    let result = shown.result.clone();
+    *zone.lock().unwrap() = "Europe/Moscow";
+    let frame = calc.render(ANSWER).expect("the tile's frame");
+    assert_eq!(
+        texts(&frame),
+        [query, "Asia/Tokyo", result.as_str(), "Duration"]
+    );
+}
+
 #[test]
 fn the_answer_tile_renders_well_inside_16_ms() {
     // The soft deadline of a render is 16 ms of CPU time on the worker, around the call. Here
@@ -2403,25 +2464,30 @@ fn settle_until(calc: &mut Harness, what: &str, mut done: impl FnMut(&mut Harnes
     }
 }
 
-/// The OSRM requests calc made, with the headers it set.
-type Routes = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+/// The OSRM requests calc made, with the headers it set and when.
+type Routes = Arc<Mutex<Vec<(String, Vec<(String, String)>, Instant)>>>;
 
-/// Calc with fresh rates (it fetches none at start), whose OSRM requests are answered with
-/// [`OSRM_BODY`] and recorded, on a computer at `here` (`None`: one that cannot tell).
-fn routed(here: Option<(f64, f64)>) -> (Harness, Routes) {
+/// Calc with fresh rates (it fetches none at start), whose OSRM requests are recorded and
+/// answered with [`OSRM_BODY`] while `open` holds (else once it does), on a computer at
+/// `here` (`None`: one that cannot tell).
+fn routed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Routes) {
     let seen = Routes::default();
     let log = Arc::clone(&seen);
     let observer: Observer = Arc::new(move |url: &str, headers: &[(String, String)]| {
         if url.starts_with(OSRM) {
-            log.lock().unwrap().push((url.into(), headers.to_vec()));
+            let request = (url.into(), headers.to_vec(), Instant::now());
+            log.lock().unwrap().push(request);
         }
     });
-    let responder: Responder = Arc::new(|_: &str, url: &str| {
-        if url.starts_with(OSRM) {
-            Ok((200, OSRM_BODY.into()))
-        } else {
-            Err("offline".into())
+    let responder: Responder = Arc::new(move |_: &str, url: &str| {
+        if !url.starts_with(OSRM) {
+            return Err("offline".into());
         }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !open.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok((200, OSRM_BODY.into()))
     });
     let seed = seeded_rates(60)
         .into_iter()
@@ -2453,16 +2519,28 @@ fn routed(here: Option<(f64, f64)>) -> (Harness, Routes) {
 
 /// A travel time: the search tile shows `…`, the route is fetched once the query has rested
 /// 300 ms, with calc's own user agent, and the tile is redrawn with the answer, which Enter
-/// copies. Searched again, the answer is known: nothing more is fetched.
+/// copies (before it, the straight-line distance). Searched again, the answer is known: nothing
+/// more is fetched. The answer is held until the test lets it go, so no step depends on
+/// how fast the machine is.
 #[test]
 fn travel_time_fetches_after_rest() {
-    let (mut calc, seen) = routed(None);
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, seen) = routed(None, Arc::clone(&open));
     let query = "time from Paris to Berlin by car";
+    let searched = Instant::now();
     let tile = &calc.search_answer(query).widgets[0];
     assert_eq!(param(&tile.params, "result"), Some("…"), "{tile:?}");
-    assert!(seen.lock().unwrap().is_empty());
     let waiting = calc.drawn("…", query);
     assert_eq!(texts(&waiting)[3], "Driving");
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    let straight = texts(&waiting)[1].replace(" in a straight line", "");
+    assert_eq!(
+        calc.widget_event(ANSWER, copy.clone()).unwrap(),
+        [Effect::CopyText(straight)]
+    );
     // On screen, as the UI's frame clock has it: from now on the tile renders only when
     // calc asks it to draw again.
     let visible = [VisibleTile {
@@ -2476,6 +2554,13 @@ fn travel_time_fetches_after_rest() {
     settle_until(&mut calc, "the request", |_| {
         !seen.lock().unwrap().is_empty()
     });
+    let asked = seen.lock().unwrap()[0].2;
+    assert!(
+        asked - searched >= Duration::from_millis(300),
+        "{:?}",
+        asked - searched
+    );
+    open.store(true, Ordering::SeqCst);
     let fetched = "10 h 47 min · 1 051 km";
     let caption = texts(&waiting)[1].to_owned();
     assert!(caption.ends_with(" km in a straight line"), "{caption}");
@@ -2486,7 +2571,7 @@ fn travel_time_fetches_after_rest() {
     });
     let requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
-    let (url, headers) = &requests[0];
+    let (url, headers, _) = &requests[0];
     assert!(
         url.starts_with("https://routing.openstreetmap.de/routed-car/route/v1/driving/2.")
             && url.contains(";13.")
@@ -2497,11 +2582,14 @@ fn travel_time_fetches_after_rest() {
         headers.contains(&("user-agent".into(), "tomakast-calc/0.1.0".into())),
         "{headers:?}"
     );
-    let copy = WidgetEvent::Action {
-        node: None,
-        action: "copy".into(),
-    };
     let effects = calc.widget_event(ANSWER, copy).unwrap();
+    assert_eq!(effects, [Effect::CopyText(fetched.into())]);
+    // A route has no raw value: Copy Raw Result copies what is shown.
+    let raw = WidgetEvent::Action {
+        node: None,
+        action: "copy-raw".into(),
+    };
+    let effects = calc.widget_event(ANSWER, raw).unwrap();
     assert_eq!(effects, [Effect::CopyText(fetched.into())]);
     let tile = &calc.search_answer(query).widgets[0];
     assert_eq!(param(&tile.params, "result"), Some(fetched));
@@ -2552,12 +2640,29 @@ fn route_requests_wait_for_the_one_in_flight() {
 }
 
 /// `time to …` starts where the computer is: calc asks the launcher once the query rests,
-/// then fetches from there. Without a location the tile says so.
+/// then fetches from there; until the location comes Enter has nothing to copy. Without a
+/// location the tile says so.
 #[test]
 fn travel_time_from_here_asks_the_location() {
-    let (mut calc, seen) = routed(Some((48.86, 2.35)));
+    let open = Arc::new(AtomicBool::new(true));
+    let (mut calc, seen) = routed(Some((48.86, 2.35)), Arc::clone(&open));
     let query = "time to Berlin by car";
     calc.search_answer(query);
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    for id in ["copy", "copy-both", "copy-raw"] {
+        let action = WidgetEvent::Action {
+            node: None,
+            action: id.into(),
+        };
+        let effects = calc.widget_event(ANSWER, action).unwrap();
+        let [Effect::Toast(told)] = &effects[..] else {
+            panic!("{id}: a toast: {effects:?}");
+        };
+        assert_eq!(told.title, "Nothing to copy yet", "{id}");
+    }
     let fetched = "10 h 47 min · 1 051 km";
     settle_until(&mut calc, "the answer", |calc| {
         calc.render(ANSWER)
@@ -2573,16 +2678,12 @@ fn travel_time_from_here_asks_the_location() {
         "{}",
         requests[0].0
     );
-    let copy = WidgetEvent::Action {
-        node: None,
-        action: "copy".into(),
-    };
     assert_eq!(
         calc.widget_event(ANSWER, copy).unwrap(),
         [Effect::CopyText(fetched.into())]
     );
 
-    let (mut calc, seen) = routed(None);
+    let (mut calc, seen) = routed(None, open);
     calc.search_answer(query);
     settle_until(&mut calc, "the tile saying so", |calc| {
         calc.render(ANSWER)

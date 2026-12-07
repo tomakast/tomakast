@@ -76,7 +76,7 @@ pub struct Context<'a> {
     pub now: i64,
     pub zone: ZoneId,
     pub rates: &'a Rates,
-    /// What `1 rem` and `1 em` are in pixels (the `rem_base` preference).
+    /// What `1 rem` and `1 em` are in pixels (the `rem-base` preference).
     pub rem: f64,
     used: Cell<Used>,
 }
@@ -203,7 +203,8 @@ impl Sheet {
 
 /// Evaluates one line of a sheet and keeps what it made in `env`: an assignment's variable,
 /// and `prev`, the last value or assignment (empty lines and errors leave it alone). Whether
-/// either is a percentage is kept too: a percentage is one wherever it is kept.
+/// either is a percentage is kept too: a percentage is one wherever it is kept; and so is
+/// whether it is a colour written in hex.
 fn eval_line(env: &mut Env, ctx: &Context, line: &str) -> LineResult {
     if line.len() > MAX_LINE_BYTES {
         return LineResult::Error("line too long".into());
@@ -213,7 +214,7 @@ fn eval_line(env: &mut Env, ctx: &Context, line: &str) -> LineResult {
     match lexer::lex_colors(line) {
         Ok(toks) if has_color(&toks) => {
             // A colour that does not even parse (`issue #1234`) was meant as a comment.
-            let parsed = parser::parse(toks.clone()).is_ok();
+            let parsed = parse(env, toks.clone()).is_ok();
             match eval_toks(env, ctx, Ok(toks)) {
                 LineResult::Error(colored) => match eval_toks(env, ctx, lexer::lex(line)) {
                     LineResult::Error(plain) => {
@@ -228,6 +229,11 @@ fn eval_line(env: &mut Env, ctx: &Context, line: &str) -> LineResult {
     }
 }
 
+/// Parses a sheet line's tokens, where a variable of a word's name wins.
+fn parse(env: &Env, toks: Vec<lexer::Tok>) -> Result<Stmt, String> {
+    parser::parse_with(toks, &|name| env.vars.contains_key(name))
+}
+
 /// Whether the tokens hold a colour written with `#`.
 fn has_color(toks: &[lexer::Tok]) -> bool {
     toks.iter().any(|t| matches!(t, lexer::Tok::Hex(_)))
@@ -240,7 +246,7 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
         Ok(toks) => toks,
         Err(e) => return LineResult::Error(e),
     };
-    let (name, e) = match parser::parse(toks) {
+    let (name, e) = match parse(env, toks) {
         Ok(Stmt::Expr(e)) => (None, e),
         Ok(Stmt::Assign(name, e)) => (Some(name), e),
         Err(e) => return LineResult::Error(e),
@@ -254,15 +260,19 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
         Err(e) => return LineResult::Error(e),
     };
     let percent = eval::is_percent(env, &e) || matches!(v, Value::Percent(_));
+    let hex = eval::written_hex(env, &e);
     env.prev = Some(v);
     env.prev_percent = percent;
+    env.prev_hex = hex;
     let Some(name) = name else {
         return LineResult::Value(v);
     };
-    if percent {
-        env.percents.insert(name.clone());
-    } else {
-        env.percents.remove(&name);
+    for (set, holds) in [(&mut env.percents, percent), (&mut env.hexes, hex)] {
+        if holds {
+            set.insert(name.clone());
+        } else {
+            set.remove(&name);
+        }
     }
     env.vars.insert(name.clone(), v);
     LineResult::Assign(name, v)
@@ -2466,10 +2476,10 @@ mod tests {
             one("hue of #12F999 + 180"),
             "error: cannot add deg and a number"
         );
-        // A colour kept in a variable keeps its own form; a hex literal shows hex.
+        // A colour written in hex shows hex after an operation, kept in a variable too.
         assert_eq!(
             run("c = #12F999\nlighten c by 10%\ninvert c in hex"),
-            ["c = rgb(18, 249, 153)", "rgb(68, 250, 174)", "#ed0666"]
+            ["c = rgb(18, 249, 153)", "#44faae", "#ed0666"]
         );
         // `at` before a percentage alone is opacity; the phrases with `at` keep theirs.
         assert_eq!(
@@ -2910,5 +2920,405 @@ mod tests {
             eval_query("transfer 1 TB at 100 Mbps", &ctx()).map(|v| format(&v)),
             Some("22 h 13 min 20 s".into())
         );
+    }
+
+    /// A travel time is shown, never calculated with: every operation on one says so.
+    #[test]
+    fn a_route_takes_part_in_no_operation() {
+        let route = "(time from Paris to Berlin by car)";
+        for shape in [
+            "-R",
+            "10% of R",
+            "sqrt(R)",
+            "sqrt R",
+            "max(R, 1)",
+            "round(R, 1)",
+            "R!",
+            "R%",
+            "20% off R",
+            "R split 3",
+            "R to nearest 5",
+            "days until R",
+            "rgb(R, 1, 2)",
+            "from R to 3",
+            "R in 3 days",
+            "lighten R by 10%",
+            "mix R and blue",
+            "R in hex",
+            "R as %",
+            "R mod 2",
+            "R to date",
+            "R as fraction",
+            "R + 1",
+            "2 * R",
+            "R - today",
+        ] {
+            let line = shape.replace('R', route);
+            assert_eq!(
+                one(&line),
+                "error: cannot calculate with a travel time",
+                "{line}"
+            );
+            assert!(eval_query(&line, &ctx()).is_none(), "{line}");
+        }
+        // Alone, in parentheses too, it is the route search fetches.
+        assert!(matches!(eval_query(route, &ctx()), Some(Value::Route(_))));
+    }
+
+    /// City names with a dot or an apostrophe, `Saint` for `St.`, the 5-word cap of `time to`
+    /// and the messages of a phrase cut short.
+    #[test]
+    fn city_names_and_cut_phrases() {
+        let km = |q: &str| {
+            let shown = one(q);
+            shown
+                .trim_end_matches(" km")
+                .parse::<f64>()
+                .unwrap_or_else(|_| panic!("{q}: {shown}"))
+        };
+        let st_louis = km("distance from St. Louis to Chicago");
+        assert!((400.0..420.0).contains(&st_louis), "{st_louis}");
+        for q in [
+            "distance from St Louis to Chicago",
+            "distance from st. louis to chicago",
+        ] {
+            assert_eq!(km(q), st_louis, "{q}");
+        }
+        // `Saint` and `St.` stand for each other when the name as written is no city's...
+        let catharines = km("distance from St. Catharines to Toronto");
+        assert!((40.0..60.0).contains(&catharines), "{catharines}");
+        assert_eq!(km("distance from Saint Catharines to Toronto"), catharines);
+        // ... but a name as written wins: `Saint Louis` is Saint-Louis, Senegal.
+        let senegal = km("distance from Saint Louis to Dakar");
+        assert!((150.0..250.0).contains(&senegal), "{senegal}");
+        let xian = km("distance from Xi'an to Beijing");
+        assert!((900.0..930.0).contains(&xian), "{xian}");
+        assert_eq!(km("distance from Xi’an to Beijing"), xian);
+        assert!(matches!(
+            eval_query("time from St. Louis to Chicago by car", &ctx()),
+            Some(Value::Route(_))
+        ));
+        // A dot or an apostrophe stays an error elsewhere, and names no variable.
+        table(&[
+            ("2 km.", "error: unexpected 'km.'"),
+            ("x' + 1", "error: unexpected character '''"),
+            ("St. = 3", "error: 'St.' cannot be a variable"),
+            ("o'clock = 3", "error: 'o'clock' cannot be a variable"),
+        ]);
+        // A Los Angeles alias of 7 words: no city's name is read from more than 5.
+        table(&[
+            (
+                "time to El Pueblo del Rio de Nuestra Senora by car",
+                "error: unknown city 'El Pueblo del Rio de Nuestra Senora'",
+            ),
+            (
+                "distance from Paris to El Pueblo del Rio de Nuestra Senora",
+                "error: unknown city 'El Pueblo del Rio de Nuestra Senora'",
+            ),
+        ]);
+        table(&[
+            (
+                "distance from Paris to",
+                "error: expected a city after 'to'",
+            ),
+            (
+                "distance from Paris TO",
+                "error: expected a city after 'to'",
+            ),
+            (
+                "distance between Paris and",
+                "error: expected a city after 'and'",
+            ),
+            (
+                "time from Paris to by car",
+                "error: expected a city after 'to'",
+            ),
+            (
+                "distance from Paris to Berlin in",
+                "error: expected a unit after 'in'",
+            ),
+            (
+                "distance from Paris to Berlin to",
+                "error: expected a unit after 'to'",
+            ),
+            (
+                "distance from Paris to to mi",
+                "error: expected a city after 'to'",
+            ),
+            (
+                "distance from Paris to Nowhereville to mi",
+                "error: unknown city 'Nowhereville'",
+            ),
+        ]);
+    }
+
+    /// The distance phrase converts, answers in search, reads an ambiguous name as its most
+    /// populous city, and is a value in a sheet.
+    #[test]
+    fn distance_details() {
+        let number = |shown: &str, unit: &str| {
+            shown
+                .strip_suffix(unit)
+                .and_then(|n| n.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("{shown}"))
+        };
+        let km = number(&one("distance from Paris to Berlin"), " km");
+        let mi = number(&one("distance from Paris to Berlin in mi"), " mi");
+        assert!((mi - km / 1.609_344).abs() < 1e-6, "{km} km, {mi} mi");
+        assert_eq!(
+            eval_query("distance from Paris to Berlin", &ctx()).map(|v| format(&v)),
+            Some(one("distance from Paris to Berlin"))
+        );
+        // Paris, France (not Texas): 340 km from London.
+        let london = number(&one("distance from Paris to London"), " km");
+        assert!((330.0..350.0).contains(&london), "{london}");
+        let lines = run("d = distance from Paris to Berlin\nd in mi\nd * 2");
+        assert_eq!(number(&lines[1], " mi"), mi);
+        assert_eq!(number(&lines[2], " km"), 2.0 * km);
+    }
+
+    /// `x` and digits after a number are times the digits, unless a variable has that name.
+    #[test]
+    fn times_digits_or_a_variable() {
+        assert_eq!(
+            run("3x2\nx2 = 4\n3x2\n3 x2\n3x2.5\n3 x 2"),
+            ["6", "x2 = 4", "12", "12", "7.5", "6"]
+        );
+        assert_eq!(
+            eval_query("3x2", &ctx()).map(|v| format(&v)),
+            Some("6".into())
+        );
+    }
+
+    /// A thousands comma and a pace unit are only what is written together.
+    #[test]
+    fn written_together() {
+        table(&[
+            ("1,000", "1000"),
+            ("1,000,000 + 1", "1000001"),
+            ("1,234,567.5", "1234567.5"),
+            ("1, 000", "error: unexpected ','"),
+            ("1 ,000", "error: unexpected ','"),
+            ("1 , 000", "error: unexpected ','"),
+            ("1,000, 000", "error: unexpected ','"),
+            // Inside parentheses a comma separates arguments.
+            ("max(1,000, 2)", "2"),
+            ("5 min/km", "5:00 min/km"),
+            ("5:00 min/km in km/h", "12 km/h"),
+            ("13:24 min/mile in mph", "4.47761194 mph"),
+            ("300 s/km in min/km", "5:00 min/km"),
+            (
+                "5 min / km",
+                "error: 'km' is a unit; put a number before it",
+            ),
+            (
+                "5 min / mile",
+                "error: 'mile' is a unit; put a number before it",
+            ),
+            ("5:00 min / km", "error: unexpected 'min'"),
+            ("10 km / h", "10 km/h"),
+            ("10 km/h", "10 km/h"),
+        ]);
+    }
+
+    #[test]
+    fn nearest_and_round_messages() {
+        table(&[
+            ("17 to nearest 5", "15"),
+            ("(17) in nearest 5", "error: unknown unit 'nearest'"),
+            ("17 km in nearest 5", "error: unknown unit 'nearest'"),
+            ("(17) as nearest 5", "error: unknown unit 'nearest'"),
+            ("17 to nearest 0", "error: the step must be positive"),
+            ("17 to nearest", "error: expected a step after 'nearest'"),
+            ("17 to nearest foo", "error: unknown step 'foo'"),
+            ("today to nearest 5", "error: 'to nearest' needs a number"),
+            (
+                "round(17, 1.5)",
+                "error: round needs a whole number of digits",
+            ),
+            (
+                "round(17, 400)",
+                "error: round needs a whole number of digits",
+            ),
+            (
+                "round(17, 1, 2)",
+                "error: round needs a value and a number of digits",
+            ),
+            (
+                "round(17, 1 km)",
+                "error: round needs a value and a number of digits",
+            ),
+            (
+                "round()",
+                "error: round needs a value and a number of digits",
+            ),
+            ("round(today, 1)", "error: round needs numbers"),
+        ]);
+    }
+
+    /// `is … of what` and `at … for … compounded` are read where they stand; their words stay
+    /// soft.
+    #[test]
+    fn phrase_words_where_they_stand() {
+        table(&[
+            ("20 is 10% of what", "200"),
+            ("20 is (5 + 5)% of what", "200"),
+            ("50 is what % of 200", "25%"),
+            ("1000 at 5% for 10 years compounded annually", "1628.894627"),
+            (
+                "1000 at (2 + 3)% for 10 years compounded annually",
+                "1628.894627",
+            ),
+            ("1000 at 5% for 10 years", "error: unexpected 'for'"),
+            ("tomato at 50%", "#ff634780"),
+        ]);
+        assert_eq!(
+            run(
+                "is = 2\nwhat = 3\nat = 4\nfor = 5\ncompounded = 6\nis * what + at * for + compounded"
+            ),
+            [
+                "is = 2",
+                "what = 3",
+                "at = 4",
+                "for = 5",
+                "compounded = 6",
+                "32"
+            ]
+        );
+        // A `compounded` in other parentheses does not make `at` the interest phrase.
+        assert_eq!(
+            run("compounded = 2\nat = 3\n2 at + (compounded)"),
+            ["compounded = 2", "at = 3", "8"]
+        );
+    }
+
+    /// The rows of the review that had no test.
+    #[test]
+    fn review_coverage_rows() {
+        table(&[
+            ("-20% off 80", "96"),
+            ("1 month ago", "Mon, 19 Oct 2026"),
+            ("workdays in 9999", "error: date out of range"),
+            ("workdays in december 9999", "error: date out of range"),
+            ("workdays in december 99999", "error: unexpected '99999'"),
+        ]);
+        assert_eq!(
+            run("1/3 as fraction\nprev\nprev * 3\n1.5e6 as sci\nprev\nprev + 1"),
+            ["1/3", "1/3", "1", "1.5e6", "1.5e6", "1500001"]
+        );
+        // `ago` and `from` after a duration are the phrase: no variable can stand there (a
+        // name after a unit does not multiply); everywhere else the variable is read.
+        assert_eq!(
+            run("ago = 3\n2 days ago\nago * 2\n5 ago\n1 + ago"),
+            ["ago = 3", "Tue, 17 Nov 2026", "6", "15", "4"]
+        );
+        assert_eq!(
+            run("from = 3\n2 days from now\nfrom * 2\n2 from"),
+            ["from = 3", "Sat, 21 Nov 2026, 17:42 MSK", "6", "6"]
+        );
+    }
+
+    /// Units at a resolution, and their messages.
+    #[test]
+    fn screen_unit_messages() {
+        table(&[
+            ("16 px in rem at 96 ppi", "1 rem"),
+            ("2 rem in px at 72 dpi", "32 px"),
+            (
+                "96 px in in at 0 ppi",
+                "error: the resolution must be positive",
+            ),
+            ("96 px in in at -1 ppi", "error: unexpected 'at'"),
+            (
+                "96 px in in",
+                "error: px needs a resolution: add 'at 96 ppi'",
+            ),
+            ("96 px in in at 96 ppi", "1 in"),
+            (
+                "5 kg in g at 96 ppi",
+                "error: a resolution only applies between px and a length",
+            ),
+            // `pt` is the pint, as it was.
+            ("1 pt in ml", "473.176473 ml"),
+            ("12 pt in px", "error: cannot convert pt to px"),
+        ]);
+    }
+
+    /// Square and cubic inches before a conversion.
+    #[test]
+    fn square_inches_before_a_conversion() {
+        table(&[
+            ("2 sq in in cm2", "12.9032 cm2"),
+            ("2 sq in cm2", "12.9032 cm2"),
+            ("2 sq in cm", "error: cannot convert sq in to cm"),
+            ("2 square in cm", "error: cannot convert sq in to cm"),
+            ("1 cu in in ml", "16.387064 ml"),
+            ("1 cu in ml", "16.387064 ml"),
+        ]);
+        assert_eq!(
+            run("sq = 3\n2 sq in cm"),
+            ["sq = 3", "error: cannot convert a plain number to cm"]
+        );
+    }
+
+    /// The form of a colour written in hex survives a variable and `prev` in an operation;
+    /// alone it still shows as `rgb()`.
+    #[test]
+    fn a_hex_colour_keeps_its_form_through_a_variable() {
+        assert_eq!(
+            run("c = #44faae\nc\ndarken c by 10%\nmix c and blue\n#44faae\nlighten prev by 0%"),
+            [
+                "c = rgb(68, 250, 174)",
+                "rgb(68, 250, 174)",
+                "#12f998",
+                "#227dd7",
+                "rgb(68, 250, 174)",
+                "#44faae"
+            ]
+        );
+        assert_eq!(
+            run("c = rgb(68, 250, 174)\ndarken c by 10%\nd = #44faae in hsl\ndarken d by 10%"),
+            [
+                "c = #44faae",
+                "#12f998",
+                "d = hsl(154.9, 94.8%, 62.4%)",
+                "hsl(154.9, 94.8%, 52.4%)"
+            ]
+        );
+    }
+
+    /// A phrase or colour operation without its operands, or parts without their first unit,
+    /// which the parser never makes: an error, not a panic.
+    #[test]
+    fn an_expression_short_of_operands_is_an_error() {
+        use parser::{ColorOp, Phrase, Target};
+        let eval = |e: &Expr| eval::eval(&Env::default(), &ctx(), e);
+        assert_eq!(
+            eval(&Expr::Phrase(Phrase::Off, vec![])),
+            Err("'off' is missing a value".into())
+        );
+        assert_eq!(
+            eval(&Expr::ColorOp(ColorOp::Mix, vec![])),
+            Err("mix is missing a value".into())
+        );
+        let parts = Target::Mixed(Parts::Units([None, None, None]));
+        let one = Box::new(Expr::Lit(Value::plain(1.0)));
+        assert_eq!(
+            eval(&Expr::Convert(one, parts)),
+            Err("expected a unit".into())
+        );
+    }
+
+    /// Contrast reads a translucent colour over what is under it.
+    #[test]
+    fn contrast_composites_alpha() {
+        table(&[
+            ("contrast #ffffff on #000000", "21:1 AAA"),
+            // Half-white over black is mid grey.
+            ("contrast #ffffff80 on black", "5.3:1 AA"),
+            // A translucent background lies over white.
+            ("contrast white on #00000080", "4:1 AA Large"),
+            ("contrast #ffffff00 on black", "1:1 Fail"),
+        ]);
     }
 }

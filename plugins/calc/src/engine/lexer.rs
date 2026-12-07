@@ -1,7 +1,7 @@
 //! Hand-written lexer.
 
 use super::currency;
-use super::parser;
+use super::units::{self, Dim};
 
 /// A lexical token. Words (`sqrt`, `km`, `of`, `x`) are all `Ident`; the parser decides.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +68,8 @@ pub fn lex_colors(line: &str) -> Result<Vec<Tok>, String> {
 fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
     let chars: Vec<char> = line.chars().collect();
     let mut toks = Vec::new();
+    // The indexes of the commas written between two digits (`1,000`).
+    let mut glued = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -79,7 +81,12 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
                 }
                 None => break,
             },
-            ',' => push(&mut toks, Tok::Comma, &mut i),
+            ',' => {
+                if i > 0 && chars[i - 1].is_ascii_digit() && next_is_digit(&chars, i) {
+                    glued.push(toks.len());
+                }
+                push(&mut toks, Tok::Comma, &mut i);
+            }
             c if c.is_whitespace() => i += 1,
             '+' => push(&mut toks, Tok::Plus, &mut i),
             '-' => push(&mut toks, Tok::Minus, &mut i),
@@ -120,10 +127,7 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             }
             c if c.is_alphabetic() || c == '_' || c == '°' => {
                 let start = i;
-                i += 1;
-                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                    i += 1;
-                }
+                i = word_end(&chars, i + 1);
                 // `L/100km` written with no spaces is one unit, fuel economy (with spaces it
                 // stays volume over length).
                 if matches!(chars[start..i], ['l' | 'L']) && word_at(&chars, i, "/100km") {
@@ -131,7 +135,20 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
                     toks.push(Tok::Ident("L/100km".into()));
                     continue;
                 }
-                toks.push(Tok::Ident(chars[start..i].iter().collect()));
+                let word: String = chars[start..i].iter().collect();
+                // `min/km` written with no spaces is one unit, a pace (with spaces it stays
+                // a duration over a length, as it was).
+                if chars.get(i) == Some(&'/') && chars.get(i + 1).is_some_and(|c| c.is_alphabetic())
+                {
+                    let end = word_end(&chars, i + 1);
+                    let pace = format!("{word}/{}", chars[i + 1..end].iter().collect::<String>());
+                    if units::lookup(&pace).is_some_and(|u| u.dim == Dim::Pace) {
+                        toks.push(Tok::Ident(pace));
+                        i = end;
+                        continue;
+                    }
+                }
+                toks.push(Tok::Ident(word));
             }
             c if currency::is_symbol(c.encode_utf8(&mut [0; 4])) => {
                 push(&mut toks, Tok::Ident(c.into()), &mut i);
@@ -139,7 +156,78 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             c => return Err(format!("unexpected character '{c}'")),
         }
     }
-    Ok(toks)
+    Ok(merge_thousands(toks, &glued))
+}
+
+/// The end of the word whose next character is at `i`: letters, digits and `_`, and inside a
+/// name an apostrophe between two letters (`Xi'an`, `O'Hare`) or a dot after a letter and
+/// before a space, a letter or the end (`St. Louis`). Neither was any token before, so no
+/// line that worked reads differently.
+fn word_end(chars: &[char], mut i: usize) -> usize {
+    let letter = |at: usize| chars.get(at).is_some_and(|c| c.is_alphabetic());
+    while let Some(&c) = chars.get(i) {
+        let inside = match c {
+            '\'' | '’' => letter(i - 1) && letter(i + 1),
+            '.' => {
+                letter(i - 1)
+                    && chars
+                        .get(i + 1)
+                        .is_none_or(|c| c.is_whitespace() || c.is_alphabetic())
+            }
+            c => c.is_alphanumeric() || c == '_',
+        };
+        if !inside {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// `1,234,567.5`: a comma written between a whole number and a group of exactly three digits
+/// (the last may have a fraction) is a thousands separator, outside any parentheses; inside
+/// them a comma separates arguments (`rgb(1,000,0)`), and `(1,000)` stays an error. A comma
+/// with a space on either side separates nothing (`1, 000` is an error). `glued` holds the
+/// indexes of the commas written between two digits.
+fn merge_thousands(toks: Vec<Tok>, glued: &[usize]) -> Vec<Tok> {
+    if glued.is_empty() {
+        return toks;
+    }
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i] {
+            Tok::LParen => open += 1,
+            Tok::RParen => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if open == 0
+            && glued.contains(&i)
+            && let [Tok::Comma, Tok::Num(_, group)] = &toks[i..toks.len().min(i + 2)]
+            && is_group(group)
+            && let Some(Tok::Num(_, whole)) = out.last()
+            && whole.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            && let text = format!("{whole},{group}")
+            && let Ok(number) = text.replace(',', "").parse::<f64>()
+            && number.is_finite()
+        {
+            *out.last_mut().expect("matched above") = Tok::Num(number, text);
+            i += 2;
+            continue;
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Three digits, then maybe a fraction: a group after a thousands comma.
+fn is_group(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    whole.len() == 3
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether `word` is written at `start` and no letter, digit or `_` follows it.
@@ -328,7 +416,7 @@ fn number(chars: &[char], start: usize) -> Result<(f64, usize), String> {
 /// A multiplier suffix written right after a number's digits (`10k`, `2bn`) and followed by
 /// no letter, digit or `_`, folded into the number; with a space between, it is a word.
 fn suffixed(chars: &[char], (n, end): (f64, usize)) -> Result<(f64, usize), String> {
-    match parser::SUFFIXES
+    match units::SUFFIXES
         .iter()
         .find(|(suffix, _)| word_at(chars, end, suffix))
     {

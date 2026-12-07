@@ -373,11 +373,27 @@ pub fn mix(x: &Color, y: &Color, share: f64) -> Color {
     }
 }
 
-/// The WCAG 2 contrast ratio of two colours (1 to 21), lighter over darker; alpha is not
-/// considered.
-pub fn contrast(x: &Color, y: &Color) -> f64 {
-    let (a, b) = (luminance(x) + 0.05, luminance(y) + 0.05);
+/// The WCAG 2 contrast ratio (1 to 21, lighter over darker) of the colour `fg` on `bg`, as
+/// they show: a translucent background over white, then a translucent foreground over that.
+pub fn contrast(fg: &Color, bg: &Color) -> f64 {
+    let white = from_rgb(255.0, 255.0, 255.0, 1.0);
+    let bg = over(bg, &white);
+    let fg = over(fg, &bg);
+    let (a, b) = (luminance(&fg) + 0.05, luminance(&bg) + 0.05);
     a.max(b) / a.min(b)
+}
+
+/// `top` composited over the opaque `under`, channel by channel in gamma-encoded sRGB, as a
+/// browser draws it: an opaque colour.
+fn over(top: &Color, under: &Color) -> Color {
+    let blend = |t: f64, u: f64| t * top.a + u * (1.0 - top.a);
+    Color {
+        r: blend(top.r, under.r),
+        g: blend(top.g, under.g),
+        b: blend(top.b, under.b),
+        a: 1.0,
+        form: top.form,
+    }
 }
 
 /// WCAG 2 relative luminance.

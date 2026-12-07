@@ -10,10 +10,15 @@
 //! `days until <expr>` and `days since <expr>` take the sum after it (`+ -` and tighter), and
 //! so do `in` before a duration (`monday in 3 weeks` adds it) and `to` between two clock
 //! times (`10pm to 2am`); `from` after a duration takes what binds tighter than `+ -` (`3
-//! days from now`). The phrase, date and colour words are soft: they are a phrase only where
-//! the words around them make one, and a variable of the same name everywhere else. A number
-//! with a unit directly followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one
-//! value.
+//! days from now`). A city phrase reads its cities' names from the words after it, up to the
+//! end or a conversion (`in mi`) or a mode (`by car`), and is one value: `distance from A to
+//! B` and `distance between A and B`; the travel times `time from A to B by car` (`by bike`,
+//! `by bicycle`, `on foot`, `walking`), `time between A and B …`, `time to B …` from the
+//! user's location, and the same after `driving`, `cycling` or `walking` with the mode left
+//! out (`driving time to B`). `from A to B` alone is the time between two dates or unix times.
+//! The phrase, date, city and colour words are soft: they are a phrase only where the words
+//! around them make one, and a variable of the same name everywhere else. A number with a
+//! unit directly followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one value.
 
 use super::color::{self, Form};
 use super::currency;
@@ -461,27 +466,9 @@ impl ColorFn {
     }
 }
 
-/// The multipliers a number may take: the suffixes are written right after its digits (`10k`,
-/// `2bn`, read by the lexer), the words with or without a space (`5 million`).
-pub const MULTIPLIERS: [(&str, f64); 9] = [
-    ("k", 1e3),
-    ("K", 1e3),
-    ("M", 1e6),
-    ("bn", 1e9),
-    ("T", 1e12),
-    ("thousand", 1e3),
-    ("million", 1e6),
-    ("billion", 1e9),
-    ("trillion", 1e12),
-];
-
-/// The suffixes of [`MULTIPLIERS`], and its words.
-pub const SUFFIXES: &[(&str, f64)] = MULTIPLIERS.split_at(5).0;
-const MULTIPLIER_WORDS: &[(&str, f64)] = MULTIPLIERS.split_at(5).1;
-
 /// The factor a multiplier word (`million`) stands for.
 fn multiplier_word(word: &str) -> Option<f64> {
-    MULTIPLIER_WORDS
+    units::MULTIPLIER_WORDS
         .iter()
         .find(|(w, _)| *w == word)
         .map(|(_, factor)| *factor)
@@ -615,14 +602,24 @@ fn reserved(name: &str) -> Option<String> {
         "pi" | "e" | "prev" | "ans" | "of" | "mod" | "to" | "until"
     ) {
         Some(format!("'{name}' is reserved and cannot be a variable"))
+    } else if name.contains(['.', '\'', '’']) {
+        // A word of a city's name (`St.`, `Xi'an`).
+        Some(format!("'{name}' cannot be a variable"))
     } else {
         None
     }
 }
 
-/// Parses one line's tokens: an assignment `name = expr`, or an expression.
+/// Parses one line's tokens, where no variable is known (search): see [`parse_with`].
 pub fn parse(toks: Vec<Tok>) -> Result<Stmt, String> {
-    let toks = split_inch_conversion(merge_compound_units(split_times(merge_thousands(toks))));
+    parse_with(toks, &|_| false)
+}
+
+/// Parses one line's tokens: an assignment `name = expr`, or an expression. `is_var` says
+/// whether a variable has a name, for the few words the tokens are read by before any
+/// evaluation (`3x2`, `2 sq in cm`): a variable wins there as it does everywhere else.
+pub fn parse_with(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Result<Stmt, String> {
+    let toks = split_inch_conversion(merge_compound_units(split_times(toks, is_var), is_var));
     let mut p = Parser {
         toks: &toks,
         pos: 0,
@@ -648,47 +645,11 @@ pub fn parse(toks: Vec<Tok>) -> Result<Stmt, String> {
     })
 }
 
-/// `1,234,567.5`: a comma between a whole number and a group of exactly three digits (the
-/// last may have a fraction) is a thousands separator, outside any parentheses; inside them a
-/// comma separates arguments (`rgb(1,000,0)`), and `(1,000)` stays an error.
-fn merge_thousands(toks: Vec<Tok>) -> Vec<Tok> {
-    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
-    let mut open = 0usize;
-    let mut i = 0;
-    while i < toks.len() {
-        match toks[i] {
-            Tok::LParen => open += 1,
-            Tok::RParen => open = open.saturating_sub(1),
-            _ => {}
-        }
-        if open == 0
-            && let [Tok::Comma, Tok::Num(_, group)] = &toks[i..toks.len().min(i + 2)]
-            && is_group(group)
-            && let Some(Tok::Num(_, whole)) = out.last()
-            && whole.bytes().all(|b| b.is_ascii_digit() || b == b',')
-            && let text = format!("{whole},{group}")
-            && let Ok(number) = text.replace(',', "").parse::<f64>()
-            && number.is_finite()
-        {
-            *out.last_mut().expect("matched above") = Tok::Num(number, text);
-            i += 2;
-            continue;
-        }
-        out.push(toks[i].clone());
-        i += 1;
-    }
-    out
-}
-
-/// Three digits, then maybe a fraction: a group after a thousands comma.
-fn is_group(text: &str) -> bool {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    whole.len() == 3 && all_digits(whole) && fraction.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// `3x4`: the lexer reads `x4` as one word; after a number it is `x` and the number (`3x4.5`
-/// too), so that `x` stands between two numbers and multiplies them.
-fn split_times(toks: Vec<Tok>) -> Vec<Tok> {
+/// too), so that `x` stands between two numbers and multiplies them. A variable of that name
+/// (`is_var`) wins where the line can read it: `x2 = 4` then `3x2` is 12. Before a fraction
+/// (`3x4.5`) no variable can stand, and it is the product.
+fn split_times(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Vec<Tok> {
     let mut out = Vec::with_capacity(toks.len() + 1);
     let mut i = 0;
     while i < toks.len() {
@@ -701,6 +662,11 @@ fn split_times(toks: Vec<Tok>) -> Vec<Tok> {
                 Some(Tok::Num(_, text)) if text.starts_with('.') => Some(text.as_str()),
                 _ => None,
             };
+            if fraction.is_none() && is_var(word) {
+                out.push(toks[i].clone());
+                i += 1;
+                continue;
+            }
             let text = format!("{digits}{}", fraction.unwrap_or(""));
             if let Ok(number) = text.parse::<f64>()
                 && number.is_finite()
@@ -718,17 +684,19 @@ fn split_times(toks: Vec<Tok>) -> Vec<Tok> {
 }
 
 /// `km / h` and `m/s` are speed units: `Ident(a) Slash Ident(b)` becomes `Ident("a/b")` when
-/// that is a unit. `10 km / 500 m` stays a ratio. `sq ft`, `square meters`, `cu ft` and
-/// `cubic inches` are the area or volume unit of the length, after a number, a multiplier
-/// or a conversion word only, and not before `in <unit>`, so that a variable `square` stays
-/// one (`square in cm`, `2 square in cm`).
-fn merge_compound_units(toks: Vec<Tok>) -> Vec<Tok> {
+/// that is a unit. `10 km / 500 m` stays a ratio, and so does `5 min / km`: a pace is one
+/// unit only when written together (`5 min/km`, which the lexer reads). `sq ft`, `square
+/// meters`, `cu ft` and `cubic inches` are the area or volume unit of the length, after a
+/// number, a multiplier or a conversion word only. Before `in <unit>` (`2 sq in cm`) it is
+/// the square or cubic inch and the conversion, unless a variable has the word's name, which
+/// stays one there (`square in cm`, `2 square in cm`).
+fn merge_compound_units(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
     let mut i = 0;
     while i < toks.len() {
         if let [Tok::Ident(a), Tok::Slash, Tok::Ident(b)] = &toks[i..toks.len().min(i + 3)] {
             let joined = format!("{a}/{b}");
-            if units::lookup(&joined).is_some() {
+            if units::lookup(&joined).is_some_and(|u| u.dim != Dim::Pace) {
                 out.push(Tok::Ident(joined));
                 i += 3;
                 continue;
@@ -743,9 +711,17 @@ fn merge_compound_units(toks: Vec<Tok>) -> Vec<Tok> {
                 }
                 _ => false,
             }
-            && !(length == "in" && conversion_word_before(toks.get(i + 2)))
         {
+            let converts = length == "in" && conversion_word_before(toks.get(i + 2));
+            if converts && is_var(word) {
+                out.push(toks[i].clone());
+                i += 1;
+                continue;
+            }
             out.push(Tok::Ident(name));
+            if converts {
+                out.push(Tok::Ident("in".into()));
+            }
             i += 2;
             continue;
         }
@@ -863,15 +839,23 @@ impl Parser<'_> {
                 }
                 "in" | "to" | "as" => Some((1, 2, Infix::Convert, 1)),
                 "split" if self.value_at(1) => Some((4, 5, Infix::Phrase(Phrase::Split), 1)),
-                // `50 is what % of 200`, `1/8 is what %`, `20 is 10% of what`.
+                // `50 is what % of 200`, `1/8 is what %`, `20 is 10% of what`: the share
+                // ends at the first `of` after `is`, which must be `of what`.
                 "is" if (self.words_at(1, &["what"])
                     && self.toks.get(self.pos + 2) == Some(&Tok::Percent))
-                    || self.word_later("what", "of") =>
+                    || self
+                        .word_ahead(1, "of")
+                        .is_some_and(|of| self.words_at(of + 1 - self.pos, &["what"])) =>
                 {
                     Some((1, 2, Infix::Is, 1))
                 }
                 // `$1000 at 5% for 10 years compounded annually`.
-                "at" if self.word_later("compounded", "") => Some((4, 5, Infix::At, 1)),
+                "at" if self
+                    .word_ahead(1, "for")
+                    .is_some_and(|f| self.word_ahead(f + 1 - self.pos, "compounded").is_some()) =>
+                {
+                    Some((4, 5, Infix::At, 1))
+                }
                 // `tomato at 50%`: binds as tightly as a function's bare argument, so that
                 // `alpha of tomato at 50%` reads the translucent colour.
                 "at" if matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..)))
@@ -936,7 +920,8 @@ impl Parser<'_> {
                     depth = up(depth.max(d))?;
                     Expr::Interval(Box::new(lhs), Box::new(rhs))
                 }
-                Infix::Convert if self.peek() == Some(&Tok::Ident("nearest".into())) => {
+                // `to nearest` only: `in nearest` is the unknown unit it was.
+                Infix::Convert if word == "to" && self.words_at(0, &["nearest"]) => {
                     self.pos += 1;
                     depth = up(depth)?;
                     Expr::Nearest(Box::new(lhs), self.step()?)
@@ -1026,6 +1011,23 @@ impl Parser<'_> {
             is(tok, word)
                 && (before.is_empty() || i > 0 && is(&self.toks[self.pos + i - 1], before))
         })
+    }
+
+    /// The index of the first `word` from `offset` tokens after the cursor on, among the
+    /// tokens at the cursor's depth of parentheses and before the `)` that closes the ones
+    /// it is in: where a phrase that started at the cursor goes on.
+    fn word_ahead(&self, offset: usize, word: &str) -> Option<usize> {
+        let mut open = 0usize;
+        for (i, tok) in self.toks.iter().enumerate().skip(self.pos + offset) {
+            match tok {
+                Tok::LParen => open += 1,
+                Tok::RParen if open == 0 => return None,
+                Tok::RParen => open -= 1,
+                Tok::Ident(w) if open == 0 && w == word => return Some(i),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// After `is`: `what %`, `what % of <whole>` or `<percentage> of what`.
@@ -1255,12 +1257,13 @@ impl Parser<'_> {
                 return Ok(Some(pair));
             }
         }
-        // A stop that is also the separator (`to`) ends the second city only after one.
-        let end = (3..words.len())
+        // A stop that is also the separator (`to`) ends the second city only after one; a
+        // stop right after the separator leaves the second city out (`Paris to by car`).
+        let end = (2..words.len())
             .rev()
             .find(|&e| {
                 stop(e).is_some_and(|stop| e + stop.len() + after == words.len())
-                    && words[1..e - 1].iter().any(is_sep)
+                    && words[1..e].iter().any(is_sep)
             })
             .unwrap_or(words.len());
         Err(places::split_error(&words[..end]))
@@ -1306,8 +1309,9 @@ impl Parser<'_> {
         let start = self.pos;
         self.pos = opener;
         if self.words_at_any_case(0, &["to"]) {
-            let name = words[..words.len() - tail.map_or(0, |(phrase, _)| phrase.len())].join(" ");
-            let to = places::city(&name).ok_or_else(|| format!("unknown city '{name}'"))?;
+            let name = &words[..words.len() - tail.map_or(0, |(phrase, _)| phrase.len())];
+            let to = places::city_of(name)
+                .ok_or_else(|| format!("unknown city '{}'", name.join(" ")))?;
             self.pos += 1 + words.len();
             let route = places::Route {
                 from: None,
@@ -1611,9 +1615,7 @@ impl Parser<'_> {
     /// (`5:30 min/km`) counts in minutes and seconds.
     fn pace_unit(&self) -> Option<Unit> {
         match self.peek() {
-            Some(Tok::Ident(name)) => {
-                units::lookup(name).filter(|u| u.dim == Dim::Pace && u.name.starts_with("min/"))
-            }
+            Some(Tok::Ident(name)) => units::lookup(name).filter(|u| units::minute_pace(*u)),
             _ => None,
         }
     }

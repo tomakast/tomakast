@@ -22,7 +22,7 @@ pub fn format(value: &Value) -> String {
             Some(unit) if unit.dim == Dim::Currency => {
                 format!("{} {}", money(n, currency::is_crypto(unit.name)), unit.name)
             }
-            Some(unit) if unit.dim == Dim::Pace && unit.name.starts_with("min/") => {
+            Some(unit) if units::minute_pace(unit) => {
                 format!("{} {}", pace(n), unit.name)
             }
             Some(unit) => format!("{} {}", number(n), units::display(unit, n)),
@@ -395,6 +395,25 @@ mod tests {
             (1e-10, false, Err(())),
         ] {
             assert_eq!(fraction(x, improper).ok().as_deref(), want.ok(), "{x:e}");
+        }
+    }
+
+    /// A fraction value with no simple fraction (the evaluator makes none: `as fraction` says
+    /// `no simple fraction` first) prints as the plain number, with the usual formatting.
+    #[test]
+    fn a_fraction_without_one_prints_its_number() {
+        for improper in [false, true] {
+            let pi = Value::Fraction {
+                number: std::f64::consts::PI,
+                improper,
+            };
+            assert_eq!(format(&pi), "3.141592654");
+            assert_eq!(raw(&pi), "3.141592654");
+            let tiny = Value::Fraction {
+                number: 1e-10,
+                improper,
+            };
+            assert_eq!(format(&tiny), "1e-10");
         }
     }
 

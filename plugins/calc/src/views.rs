@@ -1498,7 +1498,7 @@ mod tests {
             let travel::Next::Fetch(key) = t.rested() else {
                 panic!("a fetch");
             };
-            t.started(1, key);
+            t.started(1, key, 0);
             let ok = br#"{"code":"Ok","routes":[{"duration":38824.3,"distance":1050893.2}]}"#;
             assert_eq!(t.answered(1, travel::parse(200, ok)), Some(true));
         });

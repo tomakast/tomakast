@@ -239,7 +239,7 @@ pub struct Feeds {
     /// The one-shot [`RETRY_MS`] timer that waits to fire, if any: at most one at a time.
     retry: Option<TimerId>,
     /// A refresh the user asked for ([`refresh_now`](Feeds::refresh_now)) waits for its answers.
-    pub manual: bool,
+    manual: bool,
     /// Why the first fetch since the manual refresh began failed.
     failure: Option<String>,
 }
@@ -311,7 +311,7 @@ impl Feeds {
     /// is left to answer). `Ok` when a request is in flight, and then
     /// [`manual_done`](Self::manual_done) reports the outcome once they have all answered;
     /// else why none could start.
-    pub fn refresh_now(&mut self, _now: i64) -> Result<(), String> {
+    pub fn refresh_now(&mut self) -> Result<(), String> {
         self.failure = None;
         self.manual = true;
         for feed in FEEDS {
