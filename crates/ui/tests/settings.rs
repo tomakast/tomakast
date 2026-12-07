@@ -5682,3 +5682,28 @@ fn the_calendar_page_has_the_next_event_choice_and_a_note(cx: &mut TestAppContex
         "Add calendars with the Calendars command in the launcher."
     ));
 }
+
+/// A widget a built-in module declares, not a plugin, is listed with its title, a size
+/// dropdown of its sizes and the module's id as the plugin.
+#[gpui_kit::test]
+fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
+    let mut core = new_core();
+    core.register(Box::new(
+        FakeModule::new(Vec::new(), || Ok(Vec::new()))
+            .with_id("calendar")
+            .with_widgets(vec![WidgetDecl {
+                id: "next".into(),
+                title: "Next event".into(),
+                sizes: vec![WidgetSize::Quarter, WidgetSize::Single],
+                params: Vec::new(),
+            }]),
+    ));
+    let _s = setup_with(cx, "[[home.widgets]]\nwidget = \"calendar/next\"\n", core);
+    open(cx, Some(SettingsPage::Home));
+    assert!(has_text(cx, "Next event"), "{:?}", texts(cx));
+    assert!(has_text(cx, "Calendar"), "{:?}", texts(cx));
+    assert!(!has_text(cx, "Not installed"), "{:?}", texts(cx));
+    click(cx, &format!("Size of {}", widget("Next event", 1)));
+    assert!(has_label(cx, "Quarter"));
+    assert!(!has_label(cx, "Double"));
+}

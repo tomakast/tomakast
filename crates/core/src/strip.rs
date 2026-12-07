@@ -277,10 +277,15 @@ impl WidgetStore {
         self.providers.contains_key(provider)
     }
 
-    pub(crate) fn is_declared(&self, key: &WidgetKey) -> bool {
+    pub(crate) fn decl(&self, key: &WidgetKey) -> Option<WidgetDecl> {
         self.providers
             .get(&key.provider)
-            .is_some_and(|p| p.decl(&key.widget).is_some())
+            .and_then(|p| p.decl(&key.widget))
+            .cloned()
+    }
+
+    pub(crate) fn is_declared(&self, key: &WidgetKey) -> bool {
+        self.decl(key).is_some()
     }
 
     /// Whether `key`'s widget had a tile on the strip when its provider's

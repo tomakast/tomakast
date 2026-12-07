@@ -62,7 +62,7 @@ impl SearchEngine {
     }
 
     /// Makes every item of `provider` lead the empty query with
-    /// [`PINNED_SCORE`], above any usage; equal pinned items keep the title
+    /// [`PINNED_SCORE`], above any usage; equal pinned items keep the id
     /// order. A typed query ranks them like any other item. Only for trusted
     /// built-in modules (the plugin review module): a module cannot pin
     /// itself, and its items get no usage records from the pin.
@@ -159,7 +159,13 @@ impl SearchEngine {
                 }
             };
             hits.push((
-                TieBreak::Static(item.title.to_lowercase()),
+                TieBreak::Static(
+                    if pattern.is_empty() && self.pinned.contains(item.id.provider()) {
+                        item.id.as_str().to_string()
+                    } else {
+                        item.title.to_lowercase()
+                    },
+                ),
                 Hit {
                     item: Arc::clone(item),
                     score,
