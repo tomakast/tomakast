@@ -8,6 +8,23 @@ use tomakast_places::cities::{self, Cities};
 /// A place as (latitude, longitude), in degrees.
 pub type Point = (f64, f64);
 
+/// How a route is travelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mode {
+    Car,
+    Bike,
+    Foot,
+}
+
+/// `time from Paris to Berlin by car`: a trip whose travel time search fetches. `from` is
+/// `None` for `time to Berlin by car`, which starts at the user's location.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Route {
+    pub from: Option<Point>,
+    pub to: Point,
+    pub mode: Mode,
+}
+
 thread_local! {
     static CITIES: OnceCell<Cities> = const { OnceCell::new() };
 }

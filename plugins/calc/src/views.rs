@@ -1,6 +1,7 @@
 //! What calc shows: the search answer and its tile, the scratchpad of a sheet and the
 //! history list. Pure functions of their inputs, so they run in native tests, but for the
-//! last search answer, which its tile's captions are drawn from. Every string the
+//! last search answer, which its tile's captions are drawn from, and the travel times
+//! fetched so far ([`travel`]), which a route's tile shows. Every string the
 //! host caps (ids, one-line titles and tile texts of at most 1 KiB, annotation lines below
 //! 10 000) is made to fit here: the host rejects a whole effect that breaks a cap.
 
@@ -12,8 +13,10 @@ use tomakast_plugin::{
     WidgetContext, WidgetFrame, WidgetParam, param,
 };
 
-use crate::engine::{self, Context, Dim, Form, LineResult, Sheet, Value, color, zones};
-use crate::rates;
+use crate::engine::{
+    self, Context, Dim, Form, LineResult, Route, Sheet, Value, color, places, zones,
+};
+use crate::{rates, travel};
 
 /// The view id of the history list.
 pub const HISTORY: &str = "history";
@@ -92,6 +95,9 @@ pub struct Answer {
     pub swatch: Option<[u8; 4]>,
     /// The answer used exchange rates (or needed them): it gets the Refresh Currencies action.
     pub rates: bool,
+    /// A travel time's route: its result is what [`travel`] holds for it now, not what the
+    /// search put in the tile's params.
+    pub route: Option<Route>,
 }
 
 /// Whether what `ctx` has evaluated so far needed exchange rates.
@@ -100,10 +106,20 @@ fn used_rates(ctx: &Context) -> bool {
     used.fiat || used.crypto
 }
 
-/// The parts of the answer for `query`, if it is math.
+/// The parts of the search answer for `query`, if it is math.
 pub fn answer_parts(query: &str, ctx: &Context) -> Option<Answer> {
+    parts(query, ctx, true)
+}
+
+/// The parts of the answer for `query`, if it is math. A route shows its travel time in
+/// search (`search`); elsewhere (Home) only its straight-line distance, since only search
+/// fetches.
+fn parts(query: &str, ctx: &Context, search: bool) -> Option<Answer> {
     let value = engine::eval_query(query, ctx)?;
     let input = one_line(query.trim());
+    if let Value::Route(route) = value {
+        return Some(route_parts(route, input, search));
+    }
     let input_caption = note(&value, ctx).unwrap_or_else(|| computed(&input).into());
     let (result_caption, swatch) = match &value {
         Value::Color(c) => {
@@ -122,13 +138,60 @@ pub fn answer_parts(query: &str, ctx: &Context) -> Option<Answer> {
         result_caption,
         swatch,
         rates: used_rates(ctx),
+        route: None,
     })
 }
 
+/// A route's tile. In search: the travel time once fetched (`…` until then, or why there
+/// is none) under the mode, and the straight-line distance under the input. On Home: the
+/// straight-line distance, and that travel time works in search.
+fn route_parts(route: Route, input: String, search: bool) -> Answer {
+    let (origin, shown) = travel::with(|t| (t.origin(&route), t.shown(&route)));
+    let straight = origin.map(|from| travel::km_text(places::km(from, route.to)));
+    let (result, input_caption, result_caption) = if search {
+        let caption = match straight {
+            Some(km) => format!("{km} in a straight line"),
+            None => "From your location".into(),
+        };
+        (shown, caption, travel::mode_words(route.mode).into())
+    } else {
+        (
+            straight.unwrap_or_else(|| "Location unknown".into()),
+            "Travel time works in search".into(),
+            "Straight line".into(),
+        )
+    };
+    Answer {
+        input,
+        result,
+        input_caption,
+        result_caption,
+        swatch: None,
+        rates: false,
+        route: Some(route),
+    }
+}
+
+/// The route of the last search answer, if it was one.
+pub fn last_route() -> Option<Route> {
+    LAST.with_borrow(|last| last.as_ref().and_then(|(_, parts)| parts.route))
+}
+
+/// What the search tile's Copy Result copies when `input` is a route: its travel time once
+/// fetched, else the straight-line distance; `None` for any other input.
+pub fn route_copy(input: &str, ctx: &Context) -> Option<String> {
+    match engine::eval_query(input, ctx)? {
+        Value::Route(route) => Some(travel::with(|t| t.copied(&route))),
+        _ => None,
+    }
+}
+
 /// `input` as `Copy Raw Result` copies it ([`engine::raw`]); `None` when it is not
-/// math.
+/// math, or a route (its text is not the engine's).
 pub fn raw_for(input: &str, ctx: &Context) -> Option<String> {
-    engine::eval_query(input, ctx).map(|value| engine::raw(&value))
+    engine::eval_query(input, ctx)
+        .filter(|value| !matches!(value, Value::Route(_)))
+        .map(|value| engine::raw(&value))
 }
 
 /// The colour `input` evaluates to, written in `form`; `None` when it is no colour.
@@ -191,6 +254,7 @@ fn result_caption(value: &Value) -> &'static str {
         Value::Percent(_) => "Percentage",
         Value::Fraction { .. } => "Fraction",
         Value::Contrast(_) => "Contrast",
+        Value::Route(route) => travel::mode_words(route.mode),
         Value::Num { unit: None, .. } | Value::Based { .. } | Value::Sci(_) => "Number",
     }
 }
@@ -252,7 +316,7 @@ pub fn tile_params(params: &[WidgetParam]) -> Option<(&str, &str)> {
 /// What a Home tile with these params shows now: its input evaluated afresh (currencies and
 /// times move on), or, when that fails (no rates yet), the stored result with no captions.
 pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
-    answer_parts(input, ctx).unwrap_or_else(|| Answer {
+    parts(input, ctx, false).unwrap_or_else(|| Answer {
         input: input.to_owned(),
         result: result.to_owned(),
         input_caption: String::new(),
@@ -260,6 +324,7 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
         swatch: None,
         // No rates yet is when refreshing helps most.
         rates: used_rates(ctx),
+        route: None,
     })
 }
 
@@ -268,7 +333,8 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
 ///
 /// A search tile (with a query) shows the params, what search computed and Enter copies
 /// (`now` moves on, rates change); its captions are those of the last search answer when
-/// the params are its, else the query is read again. A Home tile (no query) shows
+/// the params are its, else the query is read again. A route's tile is read again on every
+/// draw: it shows its travel time as fetched by now. A Home tile (no query) shows
 /// [`home_parts`], and its frame's actions ([`HOME_ACTIONS`]) copy that.
 pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, String> {
     let no_answer = || "no answer".to_owned();
@@ -285,9 +351,15 @@ pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, S
             .map(|(_, parts)| parts.clone())
     });
     let parts = match searched {
-        Some(parts) => parts,
+        Some(parts) if parts.route.is_none() => parts,
+        // Its travel time may have come since.
+        Some(_) => answer_parts(input, ctx).ok_or_else(no_answer)?,
         None => answer_parts(query, ctx).ok_or_else(no_answer)?,
     };
+    if parts.route.is_some() {
+        let result = parts.result.clone();
+        return draw_answer(&result, input, parts);
+    }
     draw_answer(result, input, parts)
 }
 
@@ -1392,5 +1464,62 @@ mod tests {
         let notes = annotations("#ff8800\n2 + 2\n#ff880080 in hex", &ctx());
         let swatches: Vec<_> = notes.iter().map(|n| n.swatch.as_deref()).collect();
         assert_eq!(swatches, [Some("#ff8800"), None, Some("#ff880080")]);
+    }
+
+    #[test]
+    fn a_route_shows_its_travel_time_in_search_and_its_distance_on_home() {
+        let q = "time from Paris to Berlin by car";
+        let a = answer_parts(q, &ctx()).unwrap();
+        assert_eq!(
+            (a.result.as_str(), a.result_caption.as_str()),
+            ("…", "Driving")
+        );
+        assert!(
+            a.input_caption.ends_with(" km in a straight line"),
+            "{}",
+            a.input_caption
+        );
+        let shown = answer(q, &ctx()).unwrap().unwrap();
+        assert_eq!(param(&shown.params, RESULT), Some("…"));
+        let route = last_route().expect("the search's route");
+        // Before the answer, Copy Result copies the straight-line distance.
+        let straight = route_copy(q, &ctx()).unwrap();
+        assert!(a.input_caption.starts_with(&straight), "{straight}");
+        travel::with(|t| {
+            t.searched(Some(route));
+            let travel::Next::Fetch(key) = t.rested() else {
+                panic!("a fetch");
+            };
+            t.started(1, key);
+            let ok = br#"{"code":"Ok","routes":[{"duration":38824.3,"distance":1050893.2}]}"#;
+            assert_eq!(t.answered(1, travel::parse(200, ok)), Some(true));
+        });
+        // Drawn again with the params search gave, the tile shows the answer.
+        let wctx = WidgetContext {
+            params: shown.params.clone(),
+            ..tile_ctx(Some(q), None)
+        };
+        let frame = answer_tile(&wctx, &ctx()).unwrap();
+        let shown: Vec<&str> = texts(&frame).iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(shown[2..], ["10 h 47 min · 1 051 km", "Driving"]);
+        assert_eq!(
+            route_copy(q, &ctx()).as_deref(),
+            Some("10 h 47 min · 1 051 km")
+        );
+        assert_eq!(raw_for(q, &ctx()), None);
+        assert_eq!(route_copy("2+2", &ctx()), None);
+        // On Home: the straight-line distance, and why there is no time.
+        let home = home_parts("…", q, &ctx());
+        assert_eq!(home.result, straight);
+        assert_eq!(home.input_caption, "Travel time works in search");
+        assert_eq!(home.result_caption, "Straight line");
+        // From the location, which Home never asks for.
+        let here = home_parts("…", "time to Berlin by car", &ctx());
+        assert_eq!(here.result, "Location unknown");
+        let searched = answer_parts("time to Berlin by car", &ctx()).unwrap();
+        assert_eq!(
+            (searched.result.as_str(), searched.input_caption.as_str()),
+            ("…", "From your location")
+        );
     }
 }

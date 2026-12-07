@@ -56,6 +56,9 @@ fn quantity(v: &Value, moment: &str) -> Result<(f64, Option<Unit>), String> {
 
 const CANNOT_MULTIPLY: &str = "cannot multiply a date";
 
+/// A travel time is fetched by search and shown; nothing calculates with it.
+const ROUTE: &str = "cannot calculate with a travel time";
+
 /// A unit's name for an error message; a plain number reads "a number".
 fn unit_name(unit: Option<Unit>) -> &'static str {
     unit.map_or("a number", |u| u.name)
@@ -155,6 +158,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
         Expr::Distance(a, b) => Ok(Value::with_unit(places::km(*a, *b), units::lookup("km"))),
+        Expr::Route(route) => Ok(Value::Route(*route)),
         Expr::Clock { hour, minute, zone } => {
             let zone = zone.unwrap_or_else(|| home(ctx));
             Ok(Value::Moment(time::at_clock(ctx, *hour, *minute, zone)?))
@@ -549,6 +553,9 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
     if let Value::Span(..) = value {
         return Err("cannot convert a week".into());
     }
+    if let Value::Route(_) = value {
+        return Err(ROUTE.into());
+    }
     match (target, value) {
         (Target::Color(form), Value::Color(c)) => Ok(Value::Color(Color { form, ..c })),
         (Target::Color(form), _) => Err(format!("{} needs a color", parser::form_word(form))),
@@ -752,6 +759,7 @@ fn moment_binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
         (_, Value::Span(..), _) | (_, _, Value::Span(..)) => {
             Err("cannot calculate with a week".into())
         }
+        (_, Value::Route(_), _) | (_, _, Value::Route(_)) => Err(ROUTE.into()),
         (Op::Add, Value::Moment(_), Value::Moment(_)) => Err("cannot add two dates".into()),
         (Op::Sub, Value::Moment(x), Value::Moment(y)) => Ok(time::between(x, y)),
         (Op::Add | Op::Sub, Value::Moment(m), other) => match time_unit(&other) {

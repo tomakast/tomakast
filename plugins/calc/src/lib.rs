@@ -16,6 +16,9 @@
 //!   sends `preferences-changed` when the user picks one), update the open pads unasked.
 //! - The zone is the one the launcher tells (the user's `[location] timezone`, else the
 //!   computer's), read on every evaluation, else UTC.
+//! - A travel time (`time from Paris to Berlin by car`) is fetched from OSRM once its search
+//!   rests, its tile redrawn when the answer comes (see [`travel`]); `time to …` asks the
+//!   launcher where the computer is first.
 
 pub mod engine;
 pub mod json;
@@ -23,19 +26,21 @@ pub mod rates;
 #[cfg(test)]
 mod sheet_parity;
 mod sheets;
+mod travel;
 mod views;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use tomakast_plugin::{
-    ActionChosen, Effect, Event, Item, Plugin, ScratchpadView, SearchAnswer, TextChanged, Toast,
-    View, ViewEvent, ViewTarget, WidgetAction, WidgetContext, WidgetEvent, WidgetFrame,
-    WidgetTarget, export_plugin, locale, log, preferences, timers,
+    ActionChosen, Coordinates, Effect, Event, HttpDone, HttpRequest, Item, Plugin, ScratchpadView,
+    SearchAnswer, TextChanged, Toast, View, ViewEvent, ViewTarget, WidgetAction, WidgetContext,
+    WidgetEvent, WidgetFrame, WidgetTarget, export_plugin, http, locale, location, log,
+    preferences, timers,
 };
 
 use engine::zones::ZoneId;
-use engine::{Context, Used, zones};
+use engine::{Context, Route, Used, zones};
 use views::{ANSWER, HISTORY, SHEET_PREFIX};
 
 struct Calc;
@@ -75,9 +80,11 @@ impl Plugin for Calc {
         sheets::with(sheets::Sheets::flush_quietly);
         let (answer, used) = with_context(|ctx| views::answer(&query, ctx));
         note_rates_used(used);
+        let answer = answer?;
+        travel_searched(answer.as_ref().and_then(|_| views::last_route()));
         Ok(SearchAnswer {
             items: Vec::new(),
-            widgets: answer?.into_iter().collect(),
+            widgets: answer.into_iter().collect(),
         })
     }
 
@@ -103,15 +110,20 @@ impl Plugin for Calc {
             Event::View(ViewTarget { view_id, event }) => (view_id, event),
             // The time zone or `rem_base` changed.
             Event::PreferencesChanged => return Ok(open_pad_updates()),
+            Event::TimerFired(timer) if travel::with(|t| t.rest_fired(timer)) => {
+                return Ok(travel_rested());
+            }
             Event::TimerFired(timer) => {
                 rates::with(|feeds| feeds.timer_fired(timer, sheets::unix_now()));
                 return Ok(Vec::new());
             }
             Event::Widget(target) => return Ok(answer_event(target)),
-            // Calc asks for no location.
-            Event::Location(_) => return Ok(Vec::new()),
+            Event::Location(answer) => return Ok(located(answer)),
             // A tile draws from its params alone: nothing to keep fresh while hidden.
             Event::Home(_) => return Ok(Vec::new()),
+            Event::HttpDone(done) if travel::with(|t| t.asked(done.request)) => {
+                return Ok(route_answered(done));
+            }
             Event::HttpDone(done) => {
                 // `answered` writes through the sheets: it returns before the pads are drawn.
                 let stored = rates::with(|feeds| feeds.answered(done, sheets::unix_now()));
@@ -178,6 +190,9 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
     if widget_id != ANSWER {
         return Vec::new();
     }
+    // A route's params were set before its travel time came: copy what it is now.
+    let routed = with_context(|ctx| views::route_copy(input, ctx)).0;
+    let result = routed.as_deref().unwrap_or(result);
     // A Home tile's actions copy what it shows now.
     let live = || with_context(|ctx| views::home_parts(result, input, ctx)).0;
     match action_id.as_str() {
@@ -213,6 +228,84 @@ fn answer_event(target: WidgetTarget) -> Vec<Effect> {
             .and_then(|&(_, _, form)| with_context(|ctx| views::color_copy(input, form, ctx)).0)
             .map(|text| vec![Effect::copy_text(text)])
             .unwrap_or_default(),
+    }
+}
+
+/// A search answered `route`, or no route: it waits for the query to rest before its fetch,
+/// in place of the last search's wait.
+fn travel_searched(route: Option<Route>) {
+    if let Some(timer) = travel::with(|t| t.rest.take()) {
+        timers::cancel(timer);
+    }
+    if !travel::with(|t| t.searched(route)) {
+        return;
+    }
+    match timers::start(travel::REST_MS, false) {
+        Ok(timer) => travel::with(|t| t.rest = Some(timer)),
+        Err(e) => log::debug(&format!("starting the travel timer failed: {e}")),
+    }
+}
+
+/// The search's query rested: its route is fetched, or the location asked for first.
+fn travel_rested() -> Vec<Effect> {
+    let changed = match travel::with(travel::Travel::rested) {
+        travel::Next::Fetch(key) => fetch_route(key),
+        travel::Next::Locate => match location::request() {
+            Ok(()) => false,
+            Err(why) => return located(Err(why)),
+        },
+        travel::Next::Nothing => false,
+    };
+    redraw_if(changed)
+}
+
+/// Starts the fetch of `key`. A fetch that cannot start is its answer; returns whether the
+/// search's tile shows it.
+fn fetch_route(key: travel::Key) -> bool {
+    let request = HttpRequest::get(key.url())
+        .header("accept", "application/json")
+        .header("user-agent", travel::USER_AGENT);
+    match http::fetch(&request) {
+        Ok(id) => {
+            travel::with(|t| t.started(id, key));
+            false
+        }
+        Err(e) => {
+            log::warn(&format!("fetching a route failed: {e}"));
+            travel::with(|t| t.failed(key, format!("Routing request failed: {e}")))
+        }
+    }
+}
+
+/// The answer to a route's request: kept, and the search's tile redrawn when it is its.
+fn route_answered(done: HttpDone) -> Vec<Effect> {
+    let answer = match &done.response {
+        Ok(response) => travel::parse(response.status, &response.body),
+        Err(e) => {
+            log::warn(&format!("fetching a route failed: {e}"));
+            Err("Routing server unreachable".into())
+        }
+    };
+    redraw_if(travel::with(|t| t.answered(done.request, answer)) == Some(true))
+}
+
+/// The launcher told where the computer is (or why it cannot): the route waiting for it is
+/// fetched, and a tile whose route starts there is redrawn.
+fn located(answer: Result<Coordinates, String>) -> Vec<Effect> {
+    if let Err(why) = &answer {
+        log::info(&format!("the location is not known: {why}"));
+    }
+    let answer = answer.map(|at| (at.latitude, at.longitude));
+    let (fetch, changed) = travel::with(|t| t.located(answer));
+    let failed = fetch.is_some_and(fetch_route);
+    redraw_if(changed || failed)
+}
+
+fn redraw_if(changed: bool) -> Vec<Effect> {
+    if changed {
+        vec![Effect::redraw_widget(ANSWER)]
+    } else {
+        Vec::new()
     }
 }
 
