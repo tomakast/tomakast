@@ -2467,9 +2467,17 @@ fn settle_until(calc: &mut Harness, what: &str, mut done: impl FnMut(&mut Harnes
 /// The OSRM requests calc made, with the headers it set and when.
 type Routes = Arc<Mutex<Vec<(String, Vec<(String, String)>, Instant)>>>;
 
+/// Waits up to 10 s for `open` to hold.
+fn wait_open(open: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !open.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Calc with fresh rates (it fetches none at start), whose OSRM requests are recorded and
-/// answered with [`OSRM_BODY`] while `open` holds (else once it does), on a computer at
-/// `here` (`None`: one that cannot tell).
+/// answered with [`OSRM_BODY`], on a computer at `here` (`None`: one that cannot tell). The
+/// answers and the location are given only once `open` holds.
 fn routed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Routes) {
     let seen = Routes::default();
     let log = Arc::clone(&seen);
@@ -2479,14 +2487,12 @@ fn routed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Routes) 
             log.lock().unwrap().push(request);
         }
     });
+    let gate = Arc::clone(&open);
     let responder: Responder = Arc::new(move |_: &str, url: &str| {
         if !url.starts_with(OSRM) {
             return Err("offline".into());
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !open.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_open(&gate);
         Ok((200, OSRM_BODY.into()))
     });
     let seed = seeded_rates(60)
@@ -2504,6 +2510,7 @@ fn routed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Routes) 
             let plugin = plugin.with_http_observer(observer);
             match here {
                 Some((latitude, longitude)) => plugin.with_location(Arc::new(move || {
+                    wait_open(&open);
                     Ok(Fix {
                         latitude,
                         longitude,
@@ -2640,11 +2647,11 @@ fn route_requests_wait_for_the_one_in_flight() {
 }
 
 /// `time to …` starts where the computer is: calc asks the launcher once the query rests,
-/// then fetches from there; until the location comes Enter has nothing to copy. Without a
-/// location the tile says so.
+/// then fetches from there; until the location comes (held here until the copies are tried)
+/// Enter has nothing to copy. Without a location the tile says so.
 #[test]
 fn travel_time_from_here_asks_the_location() {
-    let open = Arc::new(AtomicBool::new(true));
+    let open = Arc::new(AtomicBool::new(false));
     let (mut calc, seen) = routed(Some((48.86, 2.35)), Arc::clone(&open));
     let query = "time to Berlin by car";
     calc.search_answer(query);
@@ -2663,6 +2670,7 @@ fn travel_time_from_here_asks_the_location() {
         };
         assert_eq!(told.title, "Nothing to copy yet", "{id}");
     }
+    open.store(true, Ordering::SeqCst);
     let fetched = "10 h 47 min · 1 051 km";
     settle_until(&mut calc, "the answer", |calc| {
         calc.render(ANSWER)

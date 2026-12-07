@@ -2963,6 +2963,22 @@ mod tests {
         }
         // Alone, in parentheses too, it is the route search fetches.
         assert!(matches!(eval_query(route, &ctx()), Some(Value::Route(_))));
+        // A sheet keeps no route, in a variable or `prev`, so none reaches an operation so.
+        let sheet = "trip = time from Paris to Berlin by car\n-trip\ntrip * 2\ntrip in km\n\
+                     time from Paris to Berlin by car\nprev + 1\n-prev";
+        let only = "error: travel time works in search only";
+        assert_eq!(
+            run(sheet),
+            [
+                only,
+                "error: unknown name 'trip'",
+                "error: unknown name 'trip'",
+                "error: unknown name 'trip'",
+                only,
+                "error: no previous result",
+                "error: no previous result"
+            ]
+        );
     }
 
     /// City names with a dot or an apostrophe, `Saint` for `St.`, the 5-word cap of `time to`
