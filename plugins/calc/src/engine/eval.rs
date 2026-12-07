@@ -184,10 +184,13 @@ fn value(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
-        Expr::Distance(a, b) => Ok(Value::Distance {
-            number: places::km(*a, *b),
-            unit: super::km_unit(),
-        }),
+        Expr::Distance(a, b) => {
+            let end = |point: &Option<places::Point>| point.map_or_else(|| ctx.location(), Ok);
+            Ok(Value::Distance {
+                number: places::km(end(a)?, end(b)?),
+                unit: super::km_unit(),
+            })
+        }
         // Only the whole line is a travel time (see `eval`): nothing calculates with one.
         Expr::Route(_) => Err(ROUTE.into()),
         Expr::Clock { hour, minute, zone } => {

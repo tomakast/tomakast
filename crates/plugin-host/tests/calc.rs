@@ -5,7 +5,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -2698,6 +2698,157 @@ fn travel_time_from_here_asks_the_location() {
             .is_some_and(|frame| texts(&frame)[2] == "Location unknown")
     });
     assert!(seen.lock().unwrap().is_empty());
+}
+
+/// Calc with fresh rates, offline, on a computer at `here` (`None`: one that cannot tell),
+/// told only once `open` holds; counts the times calc asked where it is.
+fn placed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let seed = seeded_rates(60)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let calc = plugin_harness_with(
+        ID,
+        PluginSetup {
+            seed,
+            responder: offline(),
+            ..PluginSetup::default()
+        },
+        |plugin| match here {
+            Some((latitude, longitude)) => plugin.with_location(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                wait_open(&open);
+                Ok(Fix {
+                    latitude,
+                    longitude,
+                    accuracy_km: 11,
+                })
+            })),
+            None => plugin,
+        },
+    );
+    (calc, asked)
+}
+
+/// St. Petersburg, Florida: about 30 km from Tampa (the launcher tells calc a location to
+/// within about 10 km).
+const ST_PETERSBURG: (f64, f64) = (27.77, -82.68);
+
+/// The number of a result in `unit` (`29 km`, `28.8598942515513 km`), when it is one.
+fn amount(result: &str, unit: &str) -> Option<f64> {
+    result.strip_suffix(unit)?.parse().ok()
+}
+
+/// `distance to …` is from where the computer is: its tile shows `…` at once (Enter has
+/// nothing to copy yet), calc asks the launcher once the query has rested, and the tile is
+/// redrawn with the distance, which Enter copies. Once known, the location is not asked
+/// again: the next search answers at once. Without a location the tile says so.
+#[test]
+fn a_distance_from_here_asks_the_location_once() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, asked) = placed(Some(ST_PETERSBURG), Arc::clone(&open));
+    let query = "distance to Tampa";
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("…"), "{tile:?}");
+    let waiting = calc.drawn("…", query);
+    assert_eq!(texts(&waiting), [query, "Distance", "…", "Length"]);
+    for id in ["copy", "copy-both", "copy-raw"] {
+        let action = WidgetEvent::Action {
+            node: None,
+            action: id.into(),
+        };
+        let effects = calc.widget_event(ANSWER, action).unwrap();
+        let [Effect::Toast(told)] = &effects[..] else {
+            panic!("{id}: a toast: {effects:?}");
+        };
+        assert_eq!(told.title, "Nothing to copy yet", "{id}");
+    }
+    settle_until(&mut calc, "the location request", |_| {
+        asked.load(Ordering::SeqCst) == 1
+    });
+    open.store(true, Ordering::SeqCst);
+    let about_30 = |km: Option<f64>| km.is_some_and(|km| (20.0..40.0).contains(&km));
+    let mut shown = String::new();
+    settle_until(&mut calc, "the distance", |calc| {
+        let Some(frame) = calc.render(ANSWER) else {
+            return false;
+        };
+        let texts = texts(&frame);
+        let done = texts[..] == [query, "Distance", texts[2], "Length"]
+            && about_30(amount(texts[2], " km"))
+            && !texts[2].contains('.');
+        if done {
+            shown = texts[2].to_owned();
+        }
+        done
+    });
+    let copy = |id: &str| WidgetEvent::Action {
+        node: None,
+        action: id.into(),
+    };
+    assert_eq!(
+        calc.widget_event(ANSWER, copy("copy")).unwrap(),
+        [Effect::CopyText(shown)]
+    );
+    let raw = calc.widget_event(ANSWER, copy("copy-raw")).unwrap();
+    let [Effect::CopyText(raw)] = &raw[..] else {
+        panic!("a copy: {raw:?}");
+    };
+    assert!(about_30(amount(raw, " km")) && raw.contains('.'), "{raw}");
+    // Known now: answered at once, and not asked again.
+    let tile = &calc.search_answer("distance from Tampa in mi").widgets[0];
+    let miles = param(&tile.params, "result").and_then(|result| amount(result, " mi"));
+    assert!(
+        miles.is_some_and(|mi| (12.0..25.0).contains(&mi)),
+        "{tile:?}"
+    );
+    calc.settle(Duration::from_millis(400));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    let (mut calc, _) = placed(None, open);
+    calc.search_answer(query);
+    settle_until(&mut calc, "the tile saying so", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "Location unknown")
+    });
+}
+
+/// A sheet line that needs the location says `location unknown` while calc does not know
+/// it, and calc asks once; when it comes the open pad is redone unasked, at the revision the
+/// launcher last sent.
+#[test]
+fn a_sheet_distance_from_here_waits_for_the_location() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, asked) = placed(Some(ST_PETERSBURG), Arc::clone(&open));
+    assert_eq!(calc.open_calculator().id.0, "sheet:0");
+    let unknown = LineAnnotation {
+        line: 0,
+        text: "location unknown".into(),
+        is_error: true,
+        swatch: None,
+    };
+    let pad = updated_pad(&calc.type_text("sheet:0", 1, "distance to Tampa"));
+    assert_eq!(pad.annotations, [unknown.clone()]);
+    let pad = updated_pad(&calc.type_text("sheet:0", 2, "distance to Tampa\n2+2"));
+    assert_eq!(pad.annotations, [unknown, note(1, "4")]);
+    settle_until(&mut calc, "the location request", |_| {
+        asked.load(Ordering::SeqCst) == 1
+    });
+    open.store(true, Ordering::SeqCst);
+    let pad = wait_pad_update(&mut calc, |pad| {
+        pad.annotations.first().is_some_and(|a| !a.is_error)
+    });
+    assert_eq!((pad.id.0.as_str(), pad.revision), ("sheet:0", 2));
+    let km = amount(&pad.annotations[0].text, " km");
+    assert!(km.is_some_and(|km| (20.0..40.0).contains(&km)), "{pad:?}");
+    assert_eq!(pad.annotations[1], note(1, "4"));
+    let pad = updated_pad(&calc.type_text("sheet:0", 3, "distance from Tampa in mi"));
+    let mi = amount(&pad.annotations[0].text, " mi");
+    assert!(mi.is_some_and(|mi| (12.0..25.0).contains(&mi)), "{pad:?}");
+    calc.settle(Duration::from_millis(100));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
 /// A country's code after a city picks among namesakes, through the real search path:

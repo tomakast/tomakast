@@ -67,7 +67,7 @@ pub fn base_word(base: Option<Base>) -> String {
 
 /// `base 36` at the start of `toks`: the target and its two tokens, an error for a base
 /// outside 2–36 or a missing number, or `None` when the first word is not `base`.
-fn base_target(toks: &[Tok]) -> Option<Result<(Target, usize), String>> {
+pub(super) fn base_target(toks: &[Tok]) -> Option<Result<(Target, usize), String>> {
     if !matches!(toks.first(), Some(Tok::Ident(w)) if w == "base") {
         return None;
     }

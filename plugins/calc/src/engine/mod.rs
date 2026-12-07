@@ -87,6 +87,8 @@ pub struct Context<'a> {
     pub rates: &'a Rates,
     /// What `1 rem` and `1 em` are in pixels (the `rem-base` preference).
     pub rem: f64,
+    /// Where the user is, when the launcher has told (`distance to Berlin`).
+    pub here: Option<places::Point>,
     used: Cell<Used>,
 }
 
@@ -97,6 +99,7 @@ impl<'a> Context<'a> {
             zone,
             rates,
             rem: 16.0,
+            here: None,
             used: Cell::new(Used::default()),
         }
     }
@@ -104,6 +107,17 @@ impl<'a> Context<'a> {
     /// The same context with `1 rem` and `1 em` being `px` pixels.
     pub fn with_rem(self, px: f64) -> Self {
         Context { rem: px, ..self }
+    }
+
+    /// The same context with the user at `here` (`None`: not known).
+    pub fn with_here(self, here: Option<places::Point>) -> Self {
+        Context { here, ..self }
+    }
+
+    /// Where the user is, noted as needed; an error when it is not known.
+    fn location(&self) -> Result<places::Point, String> {
+        self.mark(|used| used.here = true);
+        self.here.ok_or_else(|| "location unknown".into())
     }
 
     /// What the evaluations so far relied on.
@@ -145,6 +159,8 @@ pub struct Used {
     pub fiat: bool,
     /// It needed the crypto rates, whether or not they were there.
     pub crypto: bool,
+    /// It needed the user's location, whether or not it was known.
+    pub here: bool,
 }
 
 /// A base a whole number can be shown in, 2 to 36.
@@ -1477,6 +1493,9 @@ mod tests {
             "6'".repeat(300),
             "now in gb and mb".to_string(),
             "today in gb and mb and kb".to_string(),
+            format!("distance to a{}", " to a".repeat(202)),
+            format!("distance from Paris{}", " to mi".repeat(167)),
+            format!("distance to Tampa{}", " in mi".repeat(167)),
         ];
         let ctx = ctx();
         for input in &inputs {
@@ -2262,6 +2281,12 @@ mod tests {
             format!("distance between a{}", " and a".repeat(167)),
             format!("time from a{} by car", " to a".repeat(201)),
             format!("distance from Paris to Berlin{}", " in mi".repeat(165)),
+            // One city and the user's location; after a pair that failed, each end is
+            // tried as a city and a conversion to a length.
+            format!("distance to a{}", " to a".repeat(202)),
+            format!("distance from a{}", " in a".repeat(201)),
+            format!("distance from Paris{}", " to mi".repeat(167)),
+            format!("distance to Tampa{}", " in mi".repeat(167)),
         ] {
             assert!(query.len() <= 1024, "{}", query.len());
             let _ = places::city("Paris", None);
@@ -3190,6 +3215,128 @@ mod tests {
         assert_eq!(shown(0.0), "0.0 km");
         assert_eq!(shown(0.004), "0.004 km");
         assert_eq!(shown(1_050_893.2), "1 050 893 km");
+    }
+
+    /// [`ctx`] with the user in St. Petersburg, Florida.
+    fn here() -> Context<'static> {
+        ctx().with_here(Some((27.77, -82.68)))
+    }
+
+    /// [`run`] with the user in St. Petersburg, Florida.
+    fn run_here(text: &str) -> Vec<String> {
+        Sheet::eval(text, &here()).iter().map(show).collect()
+    }
+
+    /// `distance to B` is from the user's location, `distance from A` to it, and either
+    /// converts and takes a country's code as the two-city form does. Without a location the
+    /// line says so, and the context notes that it was needed.
+    #[test]
+    fn distances_from_here() {
+        for (line, want) in [
+            ("distance to Tampa", "29 km"),
+            ("distance from Tampa", "29 km"),
+            ("distance to Tampa in mi", "18 mi"),
+            ("distance to Tampa as mi", "18 mi"),
+            ("distance to Tampa to mi", "18 mi"),
+            ("distance from Tampa in mi", "18 mi"),
+            ("distance from tampa to mi", "18 mi"),
+            ("distance to St. Petersburg, US", "0.1 km"),
+            ("distance to Berlin", "7 982 km"),
+            ("distance to Tampa * 2", "58.79105393 km"),
+            ("distance from Paris to Berlin", "878 km"),
+            (
+                "distance to Nowhereville",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "distance from Nowhereville",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "distance to Nowhereville in mi",
+                "error: unknown city 'Nowhereville'",
+            ),
+            ("distance to", "error: expected a city after 'to'"),
+            ("distance from", "error: expected a city after 'from'"),
+            (
+                "distance to Tampa in usd",
+                "error: cannot convert km to USD",
+            ),
+            // A pair whose second city is unknown keeps its error.
+            (
+                "distance from Tampa to Nowhereville",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "distance from Tampa to to mi",
+                "error: expected a city after 'to'",
+            ),
+            // Inside a call too.
+            ("max(distance from Tampa to mi, 1 mi)", "18.26553364 mi"),
+            // `to` and a conversion target, and no city: no such name, as it was.
+            ("distance to mi", "error: unknown name 'distance'"),
+            ("distance learning", "error: unexpected 'learning'"),
+        ] {
+            assert_eq!(run_here(line), [want], "{line}");
+        }
+        assert_eq!(
+            eval_query("distance to Tampa in mi", &here()).map(|v| format(&v)),
+            Some("18 mi".into())
+        );
+        assert!(eval_query("distance learning", &here()).is_none());
+        // Where the user is not known.
+        let ctx = ctx();
+        assert!(!ctx.used().here);
+        assert_eq!(Sheet::eval("distance from Paris to Berlin", &ctx).len(), 1);
+        assert!(!ctx.used().here, "two cities need no location");
+        for line in ["distance to Tampa", "distance from Tampa in mi"] {
+            assert_eq!(run(line), ["error: location unknown"], "{line}");
+            assert_eq!(eval_query(line, &ctx), None);
+        }
+        assert!(ctx.used().here);
+    }
+
+    /// With a variable `distance`, a line that read it before reads it still, error and all:
+    /// `to` and a conversion target converts it (even a zone named as a city: `distance =
+    /// now`, then `distance to Berlin` is the time there), and `from` and no city is what it
+    /// was. Only a city no target names is the phrase.
+    #[test]
+    fn a_distance_variable_keeps_its_lines() {
+        for (value, line) in [
+            ("5 km", "distance to mi"),
+            ("5 km", "distance in m"),
+            ("5 km", "distance as ft"),
+            ("5 km", "distance to nearest 1"),
+            ("5 km", "distance to 2 decimals"),
+            ("5 km", "distance to Berlin"),
+            ("5 km", "distance to"),
+            ("255", "distance to hex"),
+            ("now", "distance to Berlin"),
+            ("now", "distance in Tokyo"),
+            ("3 days", "distance from now"),
+            ("5 km", "distance * 2"),
+        ] {
+            let ours = run_here(&format!("distance = {value}\n{line}"));
+            let theirs = run_here(&format!(
+                "d = {value}\n{}",
+                line.replacen("distance", "d", 1)
+            ));
+            assert_eq!(ours[1], theirs[1], "{value}: {line}");
+        }
+        assert_eq!(
+            run_here("distance = now\ndistance to Berlin")[1],
+            run_here("now to Berlin")[0]
+        );
+        // Tampa names a zone (New York's), Potsdam none.
+        assert_eq!(
+            run_here("distance = 5 km\ndistance to Tampa")[1],
+            "error: cannot convert km to America/New_York"
+        );
+        assert_eq!(
+            run_here("distance = 5 km\ndistance to Potsdam")[1],
+            run_here("distance to Potsdam")[0]
+        );
+        assert!(run_here("distance to Potsdam")[0].ends_with(" km"));
     }
 
     /// The distance phrase converts, answers in search, reads an ambiguous name as its most

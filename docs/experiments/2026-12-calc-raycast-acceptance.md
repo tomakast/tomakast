@@ -12,7 +12,7 @@ and the [user checklist](#user-checklist) (result cells blank).
 | What | Measured | Budget | How |
 |---|---|---|---|
 | `calc.wasm` | **1,739,104 bytes** (1.66 MiB): +706,023 over main's 1,033,081 (`0fc319c`, measured the same way) | gate 16 MiB (16,777,216); 15,038,112 bytes (14.34 MiB) spare | `CARGO_TARGET_DIR=target/plugins cargo build --release --target wasm32-wasip2 --manifest-path plugins/calc/Cargo.toml`, then `ls -l target/plugins/wasm32-wasip2/release/calc.wasm` |
-| Search, engine only | worst of 1000 random queries ≤ 1 KiB: **49 µs**; the 1 KiB city phrases (`distance from a to a …`, `time from a to a … by car`): **37 to 98 µs** | 10 ms | `cargo test --release --manifest-path plugins/calc/Cargo.toml -- --nocapture search_is_fast` |
+| Search, engine only | worst of 1000 random queries ≤ 1 KiB: **49 µs**; the 1 KiB city phrases (`distance from a to a …`, `distance to a to a …`, `time from a to a … by car`): **36 to 190 µs** (`distance from a to a …` 190 µs since a failed pair is also tried as one city and a length) | 10 ms | `cargo test --release --manifest-path plugins/calc/Cargo.toml -- --nocapture search_is_fast` |
 | 1000-line sheet, engine only | **3.80 ms** | 50 ms | the same, `sheet_of_1000_lines_is_fast` |
 | 10 000-line zone sheet, engine only | **26.3 ms** | 200 ms | the same, `zone_sheet_of_10000_lines_is_fast` |
 | Parsing the rate bodies | er-api **52.8 µs**, coingecko **5.8 µs** | 5 ms | the same, `parsing_rates_is_fast` |
@@ -120,5 +120,6 @@ just try approve
 | R21 | Soft words | In the sheet: `split = 3`, then `split * 2` → `6`; `week = 2`, then `week + 1` → `3` | |
 | R22 | Sheet parity | In the sheet, type `20% off 80`, `monday`, `1 h 30 min`: the same text as in search | |
 | R23 | Quiet search | `next steps`, `mix tape`, `distance learning`, `week 1 plan`, `5k run`, `monday report`, `5 million`, `2B`: no calculator tile | |
+| R24 | Distance from here | `distance to Berlin` → `…` at once (Enter: "Nothing to copy yet"), then the distance from your location (location permission); `distance from Berlin in mi` then answers at once, nothing asked again; with location denied the tile says `Location unknown`. In the sheet, `distance to Berlin` says `location unknown` until the location comes, then shows the distance unasked; `distance = 5 km`, then `distance to mi` → `3.106855961 mi` | |
 
 Stop with Ctrl+C in the `just try` terminal; the throwaway home is deleted on exit.

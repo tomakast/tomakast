@@ -98,6 +98,9 @@ pub struct Answer {
     /// A travel time's route: its result is what [`travel`] holds for it now, not what the
     /// search put in the tile's params.
     pub route: Option<Route>,
+    /// The answer is a distance from or to the user's location: read again on every draw,
+    /// since the location may come after the search.
+    pub here: bool,
 }
 
 /// Whether what `ctx` has evaluated so far needed exchange rates.
@@ -115,7 +118,9 @@ pub fn answer_parts(query: &str, ctx: &Context) -> Option<Answer> {
 /// search (`search`); elsewhere (Home) only its straight-line distance, since only search
 /// fetches.
 fn parts(query: &str, ctx: &Context, search: bool) -> Option<Answer> {
-    let value = engine::eval_query(query, ctx)?;
+    let Some(value) = engine::eval_query(query, ctx) else {
+        return awaiting_here(query, ctx, search);
+    };
     let input = one_line(query.trim());
     if let Value::Route(route) = value {
         return Some(route_parts(route, input, search));
@@ -139,6 +144,39 @@ fn parts(query: &str, ctx: &Context, search: bool) -> Option<Answer> {
         swatch,
         rates: used_rates(ctx),
         route: None,
+        here: ctx.used().here,
+    })
+}
+
+/// The tile of `query` when it is a distance from or to the user's location, which `ctx`
+/// does not know: what it would be with a location (else `None`, it is no math), its result
+/// what [`travel`] says while it waits in search ([`WAITING`](travel::WAITING), or
+/// `Location unknown` once the launcher said it cannot tell) and `Location unknown` on Home,
+/// which never asks.
+fn awaiting_here(query: &str, ctx: &Context, search: bool) -> Option<Answer> {
+    if ctx.here.is_some() || !ctx.used().here {
+        return None;
+    }
+    // Anywhere does: only whether the line works with a location matters.
+    let somewhere = Context::new(ctx.now, ctx.zone, ctx.rates)
+        .with_rem(ctx.rem)
+        .with_here(Some((0., 0.)));
+    let value = engine::eval_query(query, &somewhere)?;
+    let input = one_line(query.trim());
+    let result = if search {
+        travel::with(|t| t.awaited())
+    } else {
+        "Location unknown"
+    };
+    Some(Answer {
+        input_caption: computed(&input, &value).into(),
+        input,
+        result: result.into(),
+        result_caption: result_caption(&value).into(),
+        swatch: None,
+        rates: used_rates(&somewhere),
+        route: None,
+        here: true,
     })
 }
 
@@ -169,6 +207,7 @@ fn route_parts(route: Route, input: String, search: bool) -> Answer {
         swatch: None,
         rates: false,
         route: Some(route),
+        here: false,
     }
 }
 
@@ -177,13 +216,22 @@ pub fn last_route() -> Option<Route> {
     LAST.with_borrow(|last| last.as_ref().and_then(|(_, parts)| parts.route))
 }
 
+/// Whether the last search answer was a distance from or to the user's location.
+pub fn last_needs_here() -> bool {
+    LAST.with_borrow(|last| last.as_ref().is_some_and(|(_, parts)| parts.here))
+}
+
 /// What the search tile's Copy Result copies when its params may be stale: a route's travel
 /// time once fetched (else the straight-line distance), a currency answer at the rates held
-/// now; `None` for any other input.
+/// now, a distance from or to the user's location once it is known (else what the tile
+/// shows while it waits); `None` for any other input.
 pub fn live_copy(input: &str, ctx: &Context) -> Option<String> {
-    match engine::eval_query(input, ctx)? {
+    let Some(value) = engine::eval_query(input, ctx) else {
+        return awaiting_here(input, ctx, true).map(|parts| parts.result);
+    };
+    match value {
         Value::Route(route) => Some(travel::with(|t| t.copied(&route))),
-        value if used_rates(ctx) => Some(engine::format(&value)),
+        value if used_rates(ctx) || ctx.used().here => Some(engine::format(&value)),
         _ => None,
     }
 }
@@ -331,6 +379,7 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
         // No rates yet is when refreshing helps most.
         rates: used_rates(ctx),
         route: None,
+        here: false,
     })
 }
 
@@ -339,9 +388,10 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
 ///
 /// A search tile (with a query) shows the params, what search computed and Enter copies
 /// (`now` moves on); its captions are those of the last search answer when the params are
-/// its, else the query is read again. A route's tile, and one that used exchange rates, is
-/// read again on every draw: it shows its travel time as fetched by now, or the answer at
-/// the rates held now (Refresh Currencies redraws it). A Home tile (no query) shows
+/// its, else the query is read again. A route's tile, one that used exchange rates and one
+/// whose distance starts or ends at the user's location are read again on every draw: they
+/// show the travel time as fetched by now, the answer at the rates held now (Refresh
+/// Currencies redraws it), or the distance once the location came. A Home tile (no query) shows
 /// [`home_parts`], and its frame's actions ([`HOME_ACTIONS`]) copy that.
 pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, String> {
     let no_answer = || "no answer".to_owned();
@@ -357,13 +407,14 @@ pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, S
             .filter(|((r, i), _)| (r.as_str(), i.as_str()) == (result, input))
             .map(|(_, parts)| parts.clone())
     });
+    let live = |parts: &Answer| parts.route.is_some() || parts.rates || parts.here;
     let parts = match searched {
-        Some(parts) if parts.route.is_none() && !parts.rates => parts,
-        // Its travel time may have come since, or new rates.
+        Some(parts) if !live(&parts) => parts,
+        // Its travel time may have come since, new rates, or the location.
         Some(parts) => answer_parts(input, ctx).unwrap_or(parts),
         None => answer_parts(query, ctx).ok_or_else(no_answer)?,
     };
-    if parts.route.is_some() || parts.rates {
+    if live(&parts) {
         let result = parts.result.clone();
         return draw_answer(&result, input, parts);
     }
@@ -1334,6 +1385,59 @@ mod tests {
         let n = &frame.nodes;
         assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
         assert_eq!((n[2].grow, n[2].width), (0., None));
+    }
+
+    /// A distance from the user's location: while it is not known the search tile shows
+    /// `…` (Copy has nothing yet) and Home `Location unknown`; once known, the distance,
+    /// the search tile read again on its next draw. A line that would not work with a
+    /// location is no answer.
+    #[test]
+    fn a_distance_from_here_waits_for_the_location() {
+        let query = "distance to Tampa";
+        let waiting = answer_parts(query, &ctx()).expect("an answer");
+        assert_eq!(
+            (
+                waiting.result.as_str(),
+                waiting.input_caption.as_str(),
+                waiting.result_caption.as_str(),
+                waiting.here
+            ),
+            ("…", "Distance", "Length", true)
+        );
+        assert_eq!(live_copy(query, &ctx()).as_deref(), Some("…"));
+        assert_eq!(raw_for(query, &ctx()), None);
+        assert!(answer_parts("distance to Tampa in usd", &ctx()).is_none());
+        assert!(answer_parts("distance learning", &ctx()).is_none());
+        let home = answer_tile(&tile_ctx(None, Some(("…", query))), &ctx()).unwrap();
+        let shown: Vec<_> = texts(&home).iter().map(|t| t.text.clone()).collect();
+        assert_eq!(shown, [query, "Distance", "Location unknown", "Length"]);
+
+        let answer = answer(query, &ctx()).unwrap().expect("an answer");
+        assert_eq!(tile_params(&answer.params), Some(("…", query)));
+        let here = ctx().with_here(Some((27.77, -82.68)));
+        let frame = answer_tile(&tile_ctx(Some(query), Some(("…", query))), &here).unwrap();
+        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
+        assert_eq!(shown, [query, "Distance", "29 km", "Length"]);
+        assert_eq!(live_copy(query, &here).as_deref(), Some("29 km"));
+        // Home reads the last location told, and never asks.
+        let home = answer_tile(&tile_ctx(None, Some(("…", query))), &here).unwrap();
+        assert_eq!(texts(&home)[2].text, "29 km");
+        assert_eq!(
+            raw_for(query, &here).as_deref(),
+            Some("29.3955269633683 km")
+        );
+        // Two cities need no location: nothing is read again.
+        assert!(
+            !answer_parts("distance from Paris to Berlin", &ctx())
+                .unwrap()
+                .here
+        );
+
+        travel::with(|t| t.located(Err("no fix".into())));
+        assert_eq!(
+            answer_parts(query, &ctx()).unwrap().result,
+            "Location unknown"
+        );
     }
 
     /// A colour's result half (its texts and the swatch) is as wide as it needs, as a

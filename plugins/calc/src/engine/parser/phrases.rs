@@ -194,6 +194,72 @@ impl Parser<'_> {
         Err(places::split_error(&words[..end]))
     }
 
+    /// After `distance`: two cities ([`city_pair`](Self::city_pair)), or one and the user's
+    /// location ([`Expr::Distance`]'s `None`): `to B` from it, `from A` to it, the city's
+    /// name of any case and up to 5 words, up to the end or a conversion (`in`, `as` or `to`
+    /// and its target). A pair that names no second city may still be one city and a
+    /// conversion to a length (`distance from Berlin to mi`); else its error stands. With a
+    /// variable `distance`, `None` for `to` and a conversion target, and when the words name
+    /// no city, so that the variable is read as it was before (`distance to mi`); with none,
+    /// words that name no city are an error, but for a conversion target after `to`
+    /// (`distance to mi`: no such name, as it was).
+    pub(super) fn distance(&mut self) -> Result<Option<Expr>, String> {
+        const STOPS: [&[&str]; 3] = [&["in"], &["as"], &["to"]];
+        let failed = match self.city_pair(&STOPS, 1) {
+            Ok(Some((a, b))) => return Ok(Some(Expr::Distance(Some(a), Some(b)))),
+            Ok(None) => None,
+            Err(e) => Some(e),
+        };
+        let none = || failed.clone().map_or(Ok(None), Err);
+        let from = self.words_at_any_case(0, &["from"]);
+        if !from && !self.words_at_any_case(0, &["to"]) {
+            return none();
+        }
+        let after = &self.toks[self.pos + 1..];
+        let var = (self.is_var)("distance");
+        let target = !from && (target_at(after).is_some() || targets::base_target(after).is_some());
+        if var && target {
+            return Ok(None);
+        }
+        let words = self.words_from(self.pos + 1);
+        let stop = |e: usize| STOPS.iter().any(|stop| phrase_at(&words, e, stop));
+        // After a failed pair, only a conversion to a length that ends the words (a token
+        // each) ends the city.
+        let to_length = |e: usize| match target_at(&after[(e + 1).min(after.len())..]) {
+            Some((Target::Unit(unit), len)) => {
+                unit.dim == Dim::Length && e + 1 + len == words.len()
+            }
+            _ => false,
+        };
+        let ends = (1..=words.len()).rev().filter(|&e| match failed {
+            Some(_) => stop(e) && to_length(e),
+            None => e == words.len() || stop(e),
+        });
+        for end in ends {
+            if let Some(city) = places::city_of(&words[..end]) {
+                self.pos += 1 + end;
+                return Ok(Some(if from {
+                    Expr::Distance(Some(city), None)
+                } else {
+                    Expr::Distance(None, Some(city))
+                }));
+            }
+        }
+        if var || target || failed.is_some() {
+            return none();
+        }
+        let opener = if from { "from" } else { "to" };
+        if words.is_empty() {
+            return Err(format!("expected a city after '{opener}'"));
+        }
+        // The city ends before a stop and the one word it converts to.
+        let end = (1..words.len())
+            .rev()
+            .find(|&e| stop(e) && e + 2 == words.len())
+            .unwrap_or(words.len());
+        Err(format!("unknown city '{}'", places::shown(&words[..end])))
+    }
+
     /// After `time`, or `driving`/`cycling`/`walking` (`name`, just read) and `time`: a route,
     /// `from A to B` or `between A and B`, or `to B` from the user's location, ending in a
     /// mode (`by car`, `by bike`, `by bicycle`, `on foot`, `walking`); with the prefix the
