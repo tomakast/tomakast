@@ -1,0 +1,309 @@
+# Calendar
+
+A built-in `calendar` module: the next event at the top of the empty-query root list, a
+schedule command, and Home widgets, as Raycast's Calendar does it.
+
+## Why
+
+The user lives in their calendar and wants the launcher to show what is next and let them
+join a meeting with one key, the way Raycast does on macOS. On macOS it must behave like
+Raycast. Elsewhere the user did not know how calendars are reached, so this document decides.
+Setting it up must take as little effort as possible.
+
+The user's calendars (2026-12-07): personal events mostly in Google Calendar and a few in
+Fastmail; work events in Google Workspace. The user does not want to register a Google OAuth
+app for now.
+
+## Goals
+
+- **Next event.** On the empty query, the next event leads Suggestions from a configurable
+  time before it starts (user: "a setting with a sensible default for how many minutes/hours
+  before") until shortly after it starts. Enter joins its meeting.
+- **Schedule command.** A command listing upcoming events by day (user: "Schedule for today,
+  as in Raycast").
+- **Widgets.** Calendar tiles for Home.
+- **Minimal setup.** macOS: one system permission prompt, no other configuration. Linux and
+  Windows: paste one link per calendar.
+
+## Non-goals
+
+- Creating, editing, deleting, accepting or declining events. Read-only.
+- CalDAV, Google API or any OAuth (option B and C below). CalDAV for Fastmail can come later
+  if pasting links gets tedious.
+- Auto-join, camera preview, transcription, a menu-bar agenda (Raycast has them; not asked).
+- Reminders/notifications.
+- KDE Akonadi and GNOME Evolution Data Server: no usable API from Rust on KDE (Akonadi is
+  reached through C++/Qt libraries only); EDS is GNOME-only. Links cover the user's calendars.
+
+## Anti-goals
+
+- A secret calendar link ending up in a log, a toast, an error message or a crash report.
+  The link is a credential: anyone holding it reads the calendar.
+- A permission prompt or settings screen on every rebuild or every start.
+- The root list getting slower: the next-event item is a precomputed indexed item, never a
+  network call on the keystroke path.
+- Showing a cancelled or declined event as "next".
+
+## Approaches (decided 2026-12-07)
+
+Google's CalDAV endpoint accepts OAuth only (no app passwords), so without OAuth the only way
+into a Google calendar is its "Secret address in iCal format".
+
+- **A. ICS links only (chosen by the user).** One "calendar link" per calendar: Google's secret
+  iCal address (personal; Workspace too unless the admin disabled it), Fastmail's calendar
+  subscription link. One mechanism, read-only, identical on every OS.
+- B. A plus CalDAV for Fastmail (email + app password discovers every calendar). Does not help
+  Google, so links are still needed; a second mechanism for a minor account. Deferred.
+- C. Google API with the user's own OAuth client. Rejected by the user.
+
+On macOS, regardless of A/B/C: EventKit, which sees every account configured in Calendar.app
+(Google, Workspace, Fastmail), as Raycast does.
+
+**Known gap:** if the user's Workspace admin disabled the secret address, work events are not
+reachable on Linux/Windows under A. They still are on macOS through EventKit.
+
+## Design
+
+### Sources
+
+The module merges events from up to two sources into one list of occurrences:
+
+1. **ICS links** (all platforms, macOS included). The module fetches each link, parses it and
+   expands recurrences into occurrences in a window from the start of today to 8 days ahead.
+2. **EventKit** (macOS only). Events of the calendars in Calendar.app the user did not hide,
+   in the same window, queried from the local event store.
+
+Links are honoured on macOS too: one code path, and it is the only way to exercise the ICS path
+on the user's Mac. If the user adds a link for a calendar EventKit also sees, events show twice;
+the Calendars view (below) lets them hide either. No de-duplication (YAGNI).
+
+An **occurrence** carries: source calendar (name, colour), title, start, end, all-day flag,
+location, notes, meeting link (below), status (confirmed/tentative/cancelled), whether the user
+declined it, and a way to open it (below).
+
+### ICS fetching and parsing
+
+- `webcal://` is rewritten to `https://`. Plain `http://` is refused (it would send the secret
+  in the clear). Any other scheme is refused.
+- Fetched with `ureq` (workspace dependency, rustls with webpki roots) on a thread of the
+  module's own, 30 s timeout, up to 5 redirects, body capped at 32 MiB (Google feeds of
+  long-lived calendars run to several MB). Not through the plugin host's `PublicOnly` agent:
+  a self-hosted calendar on the LAN is legitimate for a built-in module.
+- Refreshed every 5 minutes, on wake from sleep (the minute tick sees the wall clock jump),
+  and by the "Refresh" action. A failed fetch keeps the last good data.
+- The last good body of each link is cached under `data_dir/calendar/` (file name: a hash of
+  the link, file mode 0600 on Unix), so events show at startup before the network is up.
+- Parsing must handle: `RRULE`, `EXDATE`, `RDATE`, `RECURRENCE-ID` overrides (moved and
+  cancelled instances), `STATUS:CANCELLED`, all-day (`VALUE=DATE`), `TZID` with IANA names,
+  floating times (local zone), UTC times, and a `VTIMEZONE` whose `TZID` is not an IANA name
+  (fall back to the `VTIMEZONE`'s offsets, else local time, and log the calendar by name).
+- The crate is the builder's choice; none is in the lock today. Candidates to verify on
+  crates.io (maintenance, licence, RECURRENCE-ID support): `icalendar` + `rrule`, `calcard`.
+  The workspace uses `chrono` (workspace dependency); `jiff` is pinned only in `crates/ui`.
+  Pick what the chosen crate uses; do not add a second date library to the module without a
+  reason.
+- Acceptance fixtures in the module's tests, each a small `.ics`: weekly RRULE with EXDATE; a
+  moved instance; a cancelled instance; an all-day event; events in a foreign TZID across a
+  DST change; a declined event; and one real-shaped Google feed and one Fastmail feed with
+  personal details replaced. Plus a synthetic multi-MB feed parsed within a budget the builder
+  measures and records (it runs off the UI thread; the point is it does not take seconds).
+
+### Meeting links
+
+The first URL found, in this order: `CONFERENCE` (RFC 7986), `X-GOOGLE-CONFERENCE`, `URL`,
+`LOCATION`, `DESCRIPTION` (EventKit: `URL`, `location`, `notes`), whose host is a known
+provider: Google Meet, Zoom, Microsoft Teams, Webex, Slack huddles, FaceTime, Whereby, Jitsi
+(`meet.jit.si`), Around, BlueJeans, Amazon Chime (Raycast's list, minus ones with no stable
+URL shape). Opened with `tomakast_platform::open::open_url`, so Zoom and Teams links go to the
+installed app through the OS's handler.
+
+The plan's first ICS task checks a real Google feed of the user's (the user pastes a link
+locally; nothing is committed) for where the Meet link actually sits, before the rule is
+fixed in tests.
+
+### What "next event" is
+
+An occurrence qualifies when it is timed (not all-day), not cancelled, and not declined by the
+user. Declined:
+
+- EventKit: the current user's participant status is declined.
+- ICS: an `ATTENDEE` whose address equals the calendar's owner has `PARTSTAT=DECLINED`. The
+  owner is the feed's `X-WR-CALNAME` when it is an email address (Google's primary calendars),
+  else unknown, in which case nothing counts as declined.
+
+It shows from **N before its start until 10 minutes after its start** (or its end, if sooner).
+At most 3 show, earliest start first (back-to-back meetings).
+
+Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1h`, `2h`, `4h`;
+**default `30m`**. In the settings window it is "Show next event", on a new Calendar page
+(a new `Page::Calendar` in `settings_schema.rs`, with the key in `BUILTIN_KEYS`).
+
+### The next-event item in the root list
+
+- An indexed item of the module, kind Command, `source` = the calendar's name, title = the
+  event title, subtitle = "in 12 min · 10:00–10:30" / "now · 10:00–10:30", icon =
+  `Icon::Color` of the calendar.
+- Its id is per slot, not per event: `calendar-next/1`, `/2`, `/3`. Usage history and item
+  hotkeys then attach to "the next event", not to a meeting that is gone in an hour.
+- **Pinning.** `pin_provider` pins every item of a provider, and the commands must not lead
+  Suggestions. So the next-event items live under a second provider, `calendar-next`,
+  registered as its own small module that shares the calendar module's state (an
+  `Arc<Mutex<…>>` or a channel), and the daemon pins it. Usage is not recorded for these
+  items (they would otherwise drag "next event" into history).
+- Actions: **Join meeting** (primary, when there is a link), **Open event** (primary when there
+  is no link), Copy meeting link, Copy event details.
+- Recomputed by a minute tick (a thread sleeping to the next minute boundary), and after every
+  refresh: `replace_items` with the 0–3 current items.
+
+### Opening an event
+
+- macOS, EventKit event: Calendar.app at the event. The plan's EventKit spike checks the
+  `ical://ekevent/<calendarItemExternalIdentifier>?method=show&options=more` form; if it does
+  not work, open Calendar.app at the event's day.
+- ICS event: there is no reliable URL to the event in a feed. "Open event" pushes a detail
+  view: title, time, calendar, location, meeting link, notes as plain text (no HTML, no remote
+  images; the view's markdown is inert already).
+
+### Commands
+
+- **My Schedule** (`calendar/schedule`, keywords "schedule for today", "today", "agenda",
+  "calendar", "events"). A list view (`SearchMode::CoreFilter`, filters by title), sections
+  "Today", "Tomorrow", then weekday names up to 7 days ahead. Today shows ongoing and later
+  events, not finished ones. Rows: title; subtitle location or calendar; accessories the time
+  range (or "All day") and "Now" as a tag for an ongoing event; icon the calendar's colour;
+  detail pane with the event's details. Actions as for the next-event item, plus Refresh
+  (`mod+r`). Updates in place on the minute tick (`UpdateView`).
+- **Calendars** (`calendar/calendars`, keywords "manage calendars", "add calendar"). A list:
+  - first row "Add Calendar Link…": pushes a form with one text field (placeholder
+    "Paste a calendar link (Google: Settings → calendar → Integrate calendar → Secret address
+    in iCal format)"). Submit fetches the link; it is saved only when the body parses as a
+    calendar (`BEGIN:VCALENDAR`), else the form stays with an error toast saying what failed
+    (unreachable, not a calendar, http refused), never echoing the link;
+  - one row per link: the feed's `X-WR-CALNAME` (else the host), accessory "Updated 3 min
+    ago" or the last error as a tag; actions Hide/Show, Remove, Refresh. The link itself is
+    never shown;
+  - on macOS, one row per EventKit calendar, grouped by account: Hide/Show.
+- When there is no source at all (no links; on macOS no access), My Schedule shows one row
+  "Connect a calendar" that opens Calendars. On macOS with access denied, the row is "Allow
+  calendar access" and opens
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars`.
+
+### Storage and settings
+
+`config.toml`, written with `settings_edit::set_key` + `write_config`, the way the settings
+window writes:
+
+```toml
+[calendar]
+next_event = "30m"
+links = ["https://calendar.google.com/calendar/ical/…/private-…/basic.ics"]
+hidden = ["<link hash or EventKit calendar identifier>"]
+```
+
+- The module watches `config.toml` for changes the way `modules/files` does (`live.rs`
+  `watch_config`, re-read with `Settings::load`), so edits by hand or by the settings window
+  apply live.
+- `links` and `hidden` are listed as known keys (like `FILES_KEYS`) so the settings window
+  does not flag them; they have no control in the settings window, the Calendars command is
+  their editor.
+- The links are stored in plain text, like every other setting. If the backlog's Sync feature
+  syncs `config.toml`, it must treat `[calendar] links` as secret. Recorded here, not solved.
+- Never logged: log a link by its calendar name or the first 8 hex digits of its hash.
+
+### Widgets
+
+Two widgets, declared by the module (`Module::widgets`), rendered with core `Frame`/`Node`:
+
+- **`calendar/next`**, sizes `quarter`, `single`, no params. The next qualifying event in the
+  next 24 hours regardless of the `next_event` window: "in 12 min" / "now", title, time range;
+  `single` adds the calendar name and a Join button. Nothing ahead: "No more events today".
+  Click: Join if there is a link, else Open event.
+- **`calendar/today`**, sizes `single`, `double`, no params. Today's ongoing and later events,
+  as many as fit: a colour bar, time, title. Click on a row: as above.
+
+Both redraw on the minute tick (`Effect::RedrawWidget` through `ModuleContext::emit`).
+
+Reaching Home, since "Add to Home" only takes a search tile (`strip/mod.rs`
+`takes_add_to_home`): the module is a dynamic source and answers queries matching "calendar",
+"schedule", "agenda", "next meeting" (and their readings) with both widgets as search tiles,
+so the user adds them with the usual "Add to Home". The settings window's Home page resolves
+widget declarations through `PluginCatalog` only (`settings/pages/home.rs` `widget_decl`);
+it must also know built-in modules' widget declarations, else a calendar tile shows as unknown
+there. How (a built-in section of the catalog, or a second list the window gets) is the
+builder's call.
+
+### macOS: EventKit and permission
+
+- `objc2-event-kit` (matching the `objc2` 0.6 / `objc2-foundation` 0.3 already in
+  `crates/location` and `crates/platform`), in a small `crates/calendar-macos` or a `macos.rs`
+  in the module, launcher-independent like `crates/location`.
+- Access: `requestFullAccessToEventsWithCompletion:` (macOS 14+), else
+  `requestAccessToEntityType:completion:`. Asked once, when the module starts and the status
+  is not determined; the system shows its prompt once, ever. Denied: the states above.
+- `just install` writes `NSCalendarsFullAccessUsageDescription` and
+  `NSCalendarsUsageDescription` into the bundle's `Info.plist` ("tomakast shows your upcoming
+  events and lets you join meetings.").
+- Events are re-read on the minute tick and on `EKEventStoreChangedNotification`.
+
+**Risk, checked first.** "One prompt, then zero configuration" depends on things not verified:
+that the prompt appears for the launchd-started bundle, that it is attributed to tomakast (not
+a terminal), and that the grant survives `just install` rebuilding the binary (TCC ties a
+grant to the code signature; an ad-hoc signature changes with every build). The plan's first
+task is a throwaway EventKit spike that checks all three, from the installed bundle. If grants
+do not survive rebuilds, the spike records it and the fix (a stable signing identity in `just
+install`) becomes its own task; it affects location permission too.
+
+### Platforms
+
+| | Source | Setup |
+|---|---|---|
+| macOS | EventKit + links | one system prompt |
+| Linux (KDE, GNOME, …) | links | paste a link per calendar |
+| Windows | links | paste a link per calendar |
+
+Nothing in the ICS path is platform-specific. Windows is built and unit-tested in CI as today;
+manual testing on the user's Windows machine is left for later.
+
+## Delivery order
+
+1. EventKit spike (throwaway, answers the macOS risk; it changes nothing that ships).
+2. ICS links on every platform: fetching, parsing, Calendars command, next event in the root
+   list, My Schedule, the settings key. Usable on Linux and testable on the Mac.
+3. EventKit source on macOS, the `Info.plist` keys, the access states.
+4. Widgets, their search tiles, and the settings Home page knowing built-in widgets.
+
+## Decided by the user
+
+- Raycast's behaviour as the reference; on macOS exactly like Raycast (EventKit).
+- The next event is shown from a configurable time before it starts, with a sensible default.
+- Option A: ICS links, no OAuth app, no CalDAV for now.
+- Work in a separate worktree.
+
+## Spec author's calls (open to challenge)
+
+- Default lead time 30 min; choices off/5m/10m/15m/30m/1h/2h/4h. Raycast's default is 10 min
+  with choices 2–30 min; the user asked for hours to be possible.
+- Hidden 10 minutes after start (Raycast's default), not at the event's end as said earlier in
+  the conversation: a one-hour meeting would otherwise sit at the top for the whole hour.
+- Any timed event qualifies, not only events with a meeting link (Raycast's default is links
+  only).
+- Up to 3 next-event items.
+- Enter = Join when there is a link (Raycast's root search does this too); otherwise open the
+  event.
+- The command is "My Schedule" (Raycast's name), with "schedule for today" as a keyword, and
+  shows 7 days, not only today and not Raycast's 3 months.
+- Links are managed from the launcher (Calendars command), not the settings window: it can
+  validate a pasted link and show each link's state with existing views.
+- The macOS permission is asked at module start, not on first use: the next event cannot show
+  before access is granted, and first use might never come.
+- Links also work on macOS.
+- Two widgets, `next` and `today`.
+- Second provider `calendar-next` for pinning, not per-item pinning in the engine.
+
+## Left to the builder
+
+- The ICS crate, within the requirements above.
+- Module layout (one crate with a `macos.rs`, or a separate macOS crate).
+- How the settings Home page learns built-in widget declarations.
+- Widget visuals within the existing widget style.
+- The exact refresh interval, if 5 minutes turns out wrong for Google's feed caching.
