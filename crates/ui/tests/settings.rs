@@ -500,6 +500,25 @@ fn a_home_that_is_not_a_table_is_on_its_page(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "");
 }
 
+/// The same for `files`, on Files, which also lists the keys of `[files]` it does not know.
+#[gpui_kit::test]
+fn files_keys_not_recognized_are_on_its_page(cx: &mut TestAppContext) {
+    let s = setup(cx, "files = 5\n");
+    open(cx, None);
+    assert!(!has_label(cx, "Remove files"));
+    open(cx, Some(SettingsPage::Files));
+    // The group is at the end of the page, below the window's edge.
+    scroll_page(cx, -400.);
+    click(cx, "Remove files");
+    assert_eq!(read(&s.config), "");
+
+    std::fs::write(&s.config, "[files]\nzz = 1\n").unwrap();
+    config_changed(cx);
+    assert!(has_text(cx, "files.zz = 1"));
+    open(cx, Some(SettingsPage::General));
+    assert!(!has_label(cx, "Remove files.zz"));
+}
+
 #[gpui_kit::test]
 fn invalid_builtin_value_shows_error_state(cx: &mut TestAppContext) {
     let _s = setup(cx, "[location]\ncity = 5\n");
@@ -5856,8 +5875,14 @@ fn files_bad_pattern_is_refused_and_not_written(cx: &mut TestAppContext) {
     );
     assert_eq!(value_of(cx, "Name pattern").as_deref(), Some("[a"));
 
+    // Changing the text takes the refusal away.
     press(cx, "backspace");
     press(cx, "backspace");
+    assert!(
+        !labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: "))
+    );
     type_text(cx, "*.iso");
     press(cx, "enter");
     assert_eq!(

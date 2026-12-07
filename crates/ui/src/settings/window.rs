@@ -471,10 +471,13 @@ impl SettingsWindow {
             cx.subscribe_in(
                 &exclude_pattern,
                 window,
-                |view, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        view.add_pattern(window, cx);
+                |view, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.add_pattern(window, cx),
+                    // A refusal is of the text that was typed.
+                    InputEvent::Change if view.errors.remove(PATTERN_ERROR).is_some() => {
+                        cx.notify();
                     }
+                    _ => {}
                 },
             ),
             cx.observe_window_appearance(window, |_, window, cx| theme::sync(window, cx)),
