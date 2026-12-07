@@ -260,8 +260,8 @@ task is a throwaway EventKit spike that checks all three, from the installed bun
 
 `just install` never runs `codesign` today, so the binary keeps the linker's ad-hoc signature
 and a grant very likely does not survive a rebuild. The user's login keychain has a
-"Developer ID Application" identity (checked 2026-12-07). Proposed fix, confirmed by the
-spike: `just install` signs the bundle with the first "Developer ID Application" identity
+"Developer ID Application" identity (checked 2026-12-07). Decided by the user (2026-12-07):
+`just install` signs the bundle with the first "Developer ID Application" identity
 `security find-identity -v -p codesigning` lists, and falls back to ad-hoc signing (with a
 line saying permissions will be asked again) when there is none. This helps location
 permission too. (`NSLocationUsageDescription` is also missing from the bundle's `Info.plist`;
@@ -296,6 +296,8 @@ manual testing on the user's Windows machine is left for later.
 - The next event is shown from a configurable time before it starts, with a sensible default.
 - Option A: ICS links, no OAuth app, no CalDAV for now.
 - Work in a separate worktree.
+- `just install` signs the bundle with the user's Developer ID Application identity, ad-hoc
+  when there is none.
 
 ## Spec author's calls (open to challenge)
 
