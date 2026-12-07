@@ -1,7 +1,5 @@
 //! The Home widgets and their search tiles, over injected events and a fixed clock.
 
-use std::sync::Mutex;
-
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
 use tomakast_core::{
@@ -20,7 +18,11 @@ use tomakast_module_calendar::{
 const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
 const MEET: &str = "https://meet.google.com/abc-defg-hij";
 
-static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+thread_local! {
+    /// What `Env.open` was asked to open, per test thread: the module opens on the caller's
+    /// thread, so parallel tests can't see each other's opens.
+    static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Monday 2026-12-07, 09:48 in Berlin.
 fn now() -> DateTime<Utc> {
@@ -28,7 +30,7 @@ fn now() -> DateTime<Utc> {
 }
 
 fn record_open(url: &str) -> anyhow::Result<()> {
-    OPENED.lock().unwrap().push(url.to_owned());
+    OPENED.with_borrow_mut(|o| o.push(url.to_owned()));
     Ok(())
 }
 
@@ -320,7 +322,7 @@ fn send(cal: &mut CalendarModule, widget: &str, event: WidgetEvent) -> Vec<Effec
 }
 
 fn opened() -> Vec<String> {
-    OPENED.lock().unwrap().clone()
+    OPENED.with_borrow(Clone::clone)
 }
 
 /// One test, as the recorder is shared: the strip's click, the Join button, the menu.
@@ -336,19 +338,19 @@ fn tile_click_joins() {
     assert_eq!(ids[..2], ["join", "open"]);
     assert_eq!(frame.actions[0].title, "Join Meeting");
 
-    OPENED.lock().unwrap().clear();
+    OPENED.with_borrow_mut(Vec::clear);
     let effects = send(&mut s.cal, "next", action(None, "join"));
     assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
     assert_eq!(opened(), [MEET]);
 
     // The Join button sends the same action with its node.
-    OPENED.lock().unwrap().clear();
+    OPENED.with_borrow_mut(Vec::clear);
     let effects = send(&mut s.cal, "next", action(Some("join"), "join"));
     assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
     assert_eq!(opened(), [MEET]);
 
     // Shown, hidden and pointer events do nothing on `next`.
-    OPENED.lock().unwrap().clear();
+    OPENED.with_borrow_mut(Vec::clear);
     for event in [
         WidgetEvent::Shown,
         WidgetEvent::Hidden,
@@ -386,7 +388,7 @@ fn next_click_acts_on_the_event_that_was_drawn() {
         let key = link_key(LINK);
         state.feeds.get_mut(&key).unwrap().push(sooner);
     }
-    OPENED.lock().unwrap().clear();
+    OPENED.with_borrow_mut(Vec::clear);
     send(&mut s.cal, "next", action(None, "join"));
     assert_eq!(opened(), [MEET]);
 }
@@ -427,7 +429,7 @@ fn row_click_needs_a_press_and_a_release_on_the_same_row() {
     let mut s = setup(vec![first, second]);
     let frame = draw(&mut s.cal, "today", &single());
     assert!(frame.nodes.iter().any(|n| n.id == a));
-    OPENED.lock().unwrap().clear();
+    OPENED.with_borrow_mut(Vec::clear);
 
     // Down alone, move, enter, leave, an up with no down, an up on another row: nothing.
     assert!(send(&mut s.cal, "today", pointer(&a, PointerKind::Down)).is_empty());
