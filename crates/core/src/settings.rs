@@ -309,7 +309,7 @@ impl Default for TextSettings {
     fn default() -> TextSettings {
         TextSettings {
             font: FontChoice::System,
-            mono_font: FontChoice::Bundled,
+            mono_font: FontChoice::System,
             size: TextSize::Default,
             mono_size: 14,
         }
@@ -319,7 +319,8 @@ impl Default for TextSettings {
 /// The bundled UI family: the UI font when the desktop's (the default of `[appearance] font`)
 /// cannot be read.
 pub const BUNDLED_FONT: &str = "Inter";
-/// The bundled monospace family, the default of `[appearance] mono_font`.
+/// The bundled monospace family: the monospace font when the desktop's (the default of
+/// `[appearance] mono_font`) cannot be read.
 pub const BUNDLED_MONO_FONT: &str = "JetBrains Mono";
 
 /// How long after hiding the launcher opens again on what it showed.

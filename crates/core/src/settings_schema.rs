@@ -300,7 +300,7 @@ static BUILTIN_KEYS: LazyLock<Vec<SettingKey>> = LazyLock::new(|| {
         SettingKey {
             path: &["appearance", "mono_font"],
             kind: ValueKind::Font,
-            default: "JetBrains Mono",
+            default: "system",
             title: "Monospace font",
             description: None,
             page: Page::Appearance,

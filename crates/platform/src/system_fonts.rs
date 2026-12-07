@@ -1,8 +1,9 @@
 //! The desktop's fonts: the family it sets for its interface and for monospace text. On macOS
-//! the system's own (SF Pro, through GPUI's name for it, and SF Mono or Menlo). On KDE
-//! `kdeglobals` (`[General] font` and `fixed`, Plasma's defaults when unset), on GNOME and the
-//! desktops built on its settings `org.gnome.desktop.interface`, elsewhere fontconfig's match
-//! for `sans-serif` or `monospace`. Only the family is read; sizes are the launcher's own.
+//! the system's own (SF Pro, through GPUI's name for it, and SF Mono or Menlo); on Windows
+//! Cascadia Mono or Consolas for monospace, and no UI font. On KDE `kdeglobals` (`[General]
+//! font` and `fixed`, Plasma's defaults when unset), on GNOME and the desktops built on its
+//! settings `org.gnome.desktop.interface`, elsewhere fontconfig's match for `sans-serif` or
+//! `monospace`. Only the family is read; sizes are the launcher's own.
 
 /// Which of the desktop's fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,12 +27,26 @@ pub const SYSTEM_UI_FAMILY: &str = ".SystemUIFont";
 /// (with Xcode, or by the user), else Menlo, in every macOS since 10.6.
 const MACOS_MONO: [&str; 2] = ["SF Mono", "Menlo"];
 
+/// Windows's monospace families, the first `installed` one taken: Cascadia Mono (Windows
+/// Terminal's, in Windows 11), else Consolas, in every Windows since Vista; neither, none.
+const WINDOWS_MONO: [&str; 2] = ["Cascadia Mono", "Consolas"];
+
 /// The family of the desktop's `kind` font, or `None` when it cannot be told. `installed`
-/// tells whether a family is installed (macOS picks its monospace family by it).
+/// tells whether a family is installed: the desktop's must be.
 pub fn system_font(kind: FontKind, installed: &dyn Fn(&str) -> bool) -> Option<String> {
     // Never fontconfig on a Mac: one installed there (Homebrew) answers Verdana.
     if cfg!(target_os = "macos") {
         return Some(macos_font(kind, installed).to_string());
+    }
+    // ponytail: Windows names only its monospace font; its UI font stays the bundled one.
+    if cfg!(target_os = "windows") {
+        if kind == FontKind::Ui {
+            return None;
+        }
+        return WINDOWS_MONO
+            .into_iter()
+            .find(|family| installed(family))
+            .map(str::to_string);
     }
     let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let on = |names: &[&str]| desktops.split(':').any(|d| names.contains(&d));
@@ -42,7 +57,11 @@ pub fn system_font(kind: FontKind, installed: &dyn Fn(&str) -> bool) -> Option<S
     } else {
         None
     };
-    found.or_else(|| fontconfig_font(kind))
+    // A family not installed (GNOME's `Monospace` alias, Plasma's Hack when missing) is
+    // fontconfig's to resolve.
+    found
+        .filter(|family| installed(family))
+        .or_else(|| fontconfig_font(kind))
 }
 
 /// macOS's `kind` font: the system UI font, or its first `installed` monospace family.
