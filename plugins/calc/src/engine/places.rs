@@ -29,22 +29,32 @@ thread_local! {
     static CITIES: OnceCell<Cities> = const { OnceCell::new() };
 }
 
-/// The latitude and longitude of the city named `text` (any case, English or Russian). A
-/// name that starts with `Saint`, `St` or `St.` is also tried with the other two, as the
-/// list may write any of them, and of the cities its spellings find the most populous wins:
-/// `Saint Louis` and `St Louis` are St. Louis, US (not Saint-Louis, Senegal), and `St.
-/// Petersburg` is Saint Petersburg, Russia (not the one in Florida). On a tie the name as
-/// written wins.
+/// The latitude and longitude of the city named `text` (any case, English or Russian). The
+/// city whose name is written wins, so every city is reached by its own name: `Saint-Louis`
+/// is Saint-Louis, Senegal, `St. Louis` is St. Louis, US. A name that starts with `Saint`,
+/// `St` or `St.` is also tried with the other two, as the list may write any of them; such a
+/// spelling wins when the written name is no city's, or when it finds a city at least
+/// [`NAMESAKE`] times as populous: `St. Petersburg` is Saint Petersburg, Russia (5.4 M), not
+/// St. Petersburg, Florida (0.26 M).
 pub fn city(text: &str) -> Option<Point> {
     CITIES.with(|cities| {
         let cities = cities.get_or_init(Cities::builtin);
-        let (place, _) = std::iter::once(text.to_string())
-            .chain(saints(text))
+        let written = cities.find_with_population(text);
+        let other = saints(text)
             .filter_map(|name| cities.find_with_population(&name))
-            .reduce(|best, next| if next.1 > best.1 { next } else { best })?;
+            .reduce(|best, next| if next.1 > best.1 { next } else { best });
+        let (place, _) = match (written, other) {
+            (Some(w), Some(o)) if o.1 >= w.1.saturating_mul(NAMESAKE) => o,
+            (Some(w), _) => w,
+            (None, o) => o?,
+        };
         Some((place.latitude, place.longitude))
     })
 }
+
+/// How many times as populous a `Saint`/`St.` namesake must be to win over the city whose
+/// name is written.
+const NAMESAKE: u32 = 10;
 
 /// The other spellings of a name that starts with `Saint`, `St` or `St.` (any case): `St.`
 /// first, then `Saint`.

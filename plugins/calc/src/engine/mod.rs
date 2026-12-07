@@ -3004,15 +3004,14 @@ mod tests {
         let catharines = km("distance from St. Catharines to Toronto");
         assert!((40.0..60.0).contains(&catharines), "{catharines}");
         assert_eq!(km("distance from Saint Catharines to Toronto"), catharines);
-        // ... and when it is, the most populous city of the spellings wins: `Saint Louis` is
-        // St. Louis, US (279,695 people), not Saint-Louis, Senegal (254,171), and `St.
-        // Petersburg` is Saint Petersburg, Russia, not the one in Florida.
-        for q in [
-            "distance from Saint Louis to Chicago",
-            "distance from Saint-Louis to Chicago",
-        ] {
-            assert_eq!(km(q), st_louis, "{q}");
-        }
+        // ... and when it is, the city whose name is written wins: `Saint-Louis` is
+        // Saint-Louis, Senegal, not St. Louis, US (only 1.1 times as populous)...
+        let saint_louis = km("distance from Saint-Louis to Dakar");
+        assert!((160.0..200.0).contains(&saint_louis), "{saint_louis}");
+        assert_eq!(km("distance from Saint Louis to Dakar"), saint_louis);
+        assert_eq!(km("distance from saint-louis to dakar"), saint_louis);
+        // ... unless the namesake is at least ten times as populous: `St. Petersburg` is
+        // Saint Petersburg, Russia (5.4 M), not St. Petersburg, Florida (0.26 M).
         let petersburg = km("distance from St. Petersburg to Moscow");
         assert!((600.0..660.0).contains(&petersburg), "{petersburg}");
         assert_eq!(km("distance from Saint Petersburg to Moscow"), petersburg);
