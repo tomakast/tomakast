@@ -147,7 +147,7 @@ fn entries(path: &Path, hidden: bool) -> Option<Vec<String>> {
 /// The rendition of the image at `path` (PNG, JPEG, WebP or GIF, as the grid's thumbnails),
 /// at most [`MAX_SIDE`] on a side, made by the raster helper under the thumbnailer's bounds
 /// (a regular file of at most 50 MB modified at `mtime`) and kept, by path and `mtime`, under
-/// `sources.renditions`; `None` when it cannot be made.
+/// `sources.renditions`, pruned by last use; `None` when it cannot be made.
 #[cfg(target_os = "linux")]
 fn rendition(path: &Path, mtime: i64, sources: &mut Sources<'_>) -> Option<std::path::PathBuf> {
     if mtime == 0 || !crate::thumbs::decodable(path) {
@@ -156,7 +156,11 @@ fn rendition(path: &Path, mtime: i64, sources: &mut Sources<'_>) -> Option<std::
     let out = sources
         .renditions
         .join(crate::thumbs::cache_name(path, mtime));
-    if out.is_file() {
+    if let Ok(meta) = std::fs::metadata(&out)
+        && meta.is_file()
+    {
+        // Pruned by last use, as the grid's thumbnails.
+        crate::thumbs::mark_used(&out, &meta);
         return Some(out);
     }
     match crate::thumbs::render(path, mtime, &out, &mut *sources.decoder, MAX_SIDE) {

@@ -125,21 +125,80 @@ fn is_cache_name(name: &str) -> bool {
     hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && mtime.parse::<i64>().is_ok()
 }
 
-/// Deletes the oldest thumbnails (by modification time, when they were made) in the module's
-/// own cache `dir` (or the preview's renditions) until the rest take at most `cap` bytes.
-/// Other files are left alone. Whether any was deleted.
+/// Whether `name` is the temp file a thumbnail is written to before it is renamed into place:
+/// `.<name>.tomakast-<pid>`, or `-<pid>-<n>`.
+fn is_temp_name(name: &str) -> bool {
+    name.starts_with('.')
+        && name.rsplit_once(".tomakast-").is_some_and(|(_, id)| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// A temp file older than this was left by a writer that died: it is deleted.
+const ORPHAN_AGE: Duration = Duration::from_secs(60);
+
+/// A thumbnail shown is marked used again ([`mark_used`]) once this long has passed since.
+const USE_GRAIN: Duration = Duration::from_secs(60 * 60);
+
+/// Marks the thumbnail at `thumb`, whose metadata is `meta`, as shown now: [`prune`] keeps
+/// the last shown. Its modification time is set to now when it is over an hour old, so a
+/// row shown on every keystroke writes once an hour at most.
+pub(crate) fn mark_used(thumb: &Path, meta: &std::fs::Metadata) {
+    let now = std::time::SystemTime::now();
+    let fresh = meta
+        .modified()
+        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < USE_GRAIN));
+    if fresh {
+        return;
+    }
+    let touched = std::fs::File::options()
+        .write(true)
+        .open(thumb)
+        .and_then(|file| file.set_modified(now));
+    if let Err(err) = touched {
+        tracing::debug!(%err, path = %thumb.display(), "files: cannot mark a thumbnail used");
+    }
+}
+
+/// Deletes the thumbnails shown longest ago (by modification time: when they were made, or
+/// last shown, see [`mark_used`]) in the module's own cache `dir` (or the preview's
+/// renditions) until the rest take at most `cap` bytes, and the temp files of thumbnails
+/// whose writer died. Other files are left alone. Whether any thumbnail was deleted.
 pub(crate) fn prune(dir: &Path, cap: u64) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
-    let mut thumbs: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(is_cache_name))
-        .filter_map(|e| {
-            let meta = e.metadata().ok().filter(|m| m.is_file())?;
-            Some((meta.modified().ok()?, meta.len(), e.path()))
-        })
-        .collect();
+    let now = std::time::SystemTime::now();
+    let mut thumbs: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let (thumb, temp) = (is_cache_name(name), is_temp_name(name));
+        if !thumb && !temp {
+            continue;
+        }
+        let Some((len, modified)) = entry
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| Some((m.len(), m.modified().ok()?)))
+        else {
+            continue;
+        };
+        if thumb {
+            thumbs.push((modified, len, entry.path()));
+        } else if now
+            .duration_since(modified)
+            .is_ok_and(|age| age > ORPHAN_AGE)
+        {
+            let path = entry.path();
+            if let Err(err) = std::fs::remove_file(&path) {
+                tracing::debug!(%err, path = %path.display(), "files: cannot remove a temp file");
+            }
+        }
+    }
     let mut total: u64 = thumbs.iter().map(|(_, len, _)| len).sum();
     if total <= cap {
         return false;
@@ -383,6 +442,9 @@ impl Drop for Thumbs {
 /// `every`. On macOS it first prunes the module's own cache, and again every
 /// [`PRUNE_EVERY`] thumbnails; what was made and is pruned then may be asked for again.
 fn run(shared: &Shared, root: &Path, every: Duration, decoder: &mut dyn Decode) {
+    // The system thumbnailer reads nothing on this thread; should anything here read a
+    // file, a file not downloaded fails to read instead of downloading.
+    crate::cloud::forbid_downloads_on_this_thread();
     let own_cache = cfg!(target_os = "macos");
     if own_cache {
         prune(root, CACHE_CAP);
@@ -483,14 +545,16 @@ fn make(root: &Path, path: &Path, mtime: i64, decoder: &mut dyn Decode) -> bool 
 }
 
 /// The valid thumbnail of `path` under `root`: on Linux `large`, else `normal`; on macOS the
-/// one named by the path and `mtime`.
+/// one named by the path and `mtime`, marked used ([`mark_used`]).
 fn cached_in(root: &Path, path: &Path, mtime: i64) -> Option<PathBuf> {
     if mtime == 0 {
         return None;
     }
     if cfg!(target_os = "macos") {
         let thumb = root.join(cache_name(path, mtime));
-        return thumb.is_file().then_some(thumb);
+        let meta = std::fs::metadata(&thumb).ok().filter(|m| m.is_file())?;
+        mark_used(&thumb, &meta);
+        return Some(thumb);
     }
     if !cfg!(target_os = "linux") {
         return None;
@@ -1307,5 +1371,45 @@ mod own_cache_tests {
         assert!(other.exists());
         // No folder yet: nothing to do.
         assert!(!prune(&dir.join("none"), 0));
+    }
+
+    /// A thumbnail shown is kept over one made later and not shown since: the cache is
+    /// pruned by last use.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prune_keeps_the_last_shown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        fs::create_dir_all(&root).unwrap();
+        let (shown, unseen) = (
+            Path::new("/files/shown.pdf"),
+            Path::new("/files/unseen.pdf"),
+        );
+        let shown_thumb = aged(&root, &cache_name(shown, 1), 100, 1_000_000);
+        let unseen_thumb = aged(&root, &cache_name(unseen, 1), 100, 2_000_000);
+        let thumbs = Thumbs::held(root.clone());
+        assert_eq!(thumbs.cached(shown, 1), Some(shown_thumb.clone()));
+        assert!(prune(&root, 150));
+        assert!(shown_thumb.exists());
+        assert!(!unseen_thumb.exists());
+    }
+
+    /// The temp file of a thumbnail whose writer died goes after a minute, however small
+    /// the cache; one being written, or another file, stays.
+    #[test]
+    fn prune_removes_orphaned_temp_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        let name = cache_name(Path::new("/files/a.pdf"), 1);
+        let orphan = aged(dir, &format!(".{name}.tomakast-123"), 10, 1_000_000);
+        let numbered = aged(dir, &format!(".{name}.tomakast-123-4"), 10, 1_000_000);
+        let writing = dir.join(format!(".{name}.tomakast-456"));
+        fs::write(&writing, b"png").unwrap();
+        let other = aged(dir, ".notes.txt", 10, 1_000_000);
+        assert!(!prune(dir, u64::MAX));
+        assert!(!orphan.exists());
+        assert!(!numbered.exists());
+        assert!(writing.exists());
+        assert!(other.exists());
     }
 }
