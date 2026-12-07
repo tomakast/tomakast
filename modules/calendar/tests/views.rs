@@ -847,25 +847,26 @@ fn a_refresh_chosen_mid_pass_is_answered_by_the_next_pass() {
     );
 }
 
-fn later() -> DateTime<Utc> {
-    now() + chrono::Duration::seconds(4)
-}
-
-/// A link added while a refresh runs: its "Added …" is not replaced by a renewal of the
-/// progress toast while the launcher shows it (3 s); a renewal after that shows.
+/// A link added while a refresh runs: "Added …" ends the module's progress toast in the
+/// launcher (same source), so the progress toast follows it and shows again when it expires.
 #[test]
-fn a_progress_renewal_waits_for_the_modules_own_toast() {
+fn a_toast_during_a_refresh_is_followed_by_the_progress() {
     let mut s = setup("");
     chosen(&mut s.cal, "calendar/calendars", "", "refresh");
     assert!(submit(&mut s.cal, NEW_LINK).contains(&Effect::PopView));
     assert_eq!(
         toasts(&s.cal.take_unsent()),
-        [(ToastKind::Success, "Added Work")]
+        [
+            (ToastKind::Success, "Added Work"),
+            (ToastKind::Progress, "Refreshing calendars")
+        ]
     );
-    assert!(toasts(&link_starts(&mut s.cal, 1, 1, 2)).is_empty());
-    with_state(&s.cal, |st| st.env.now = later);
+    // With no refresh running, nothing follows.
+    pass_ends(&mut s.cal, 1);
+    chosen(&mut s.cal, "calendar/calendars", "", "add");
+    submit(&mut s.cal, "https://example.com/other.ics");
     assert_eq!(
-        toasts(&link_starts(&mut s.cal, 1, 1, 2)),
-        [(ToastKind::Progress, "Refreshing calendars (1 of 2)")]
+        toasts(&s.cal.take_unsent()),
+        [(ToastKind::Error, "This link is not a calendar")]
     );
 }

@@ -125,7 +125,6 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         eventkit: false,
         refreshing: None,
         renewed: None,
-        quiet_until: None,
         just_added: None,
     };
     (calendar, NextEventModule { shared })
@@ -157,9 +156,6 @@ pub struct CalendarModule {
     /// The pass and link the progress toast was last renewed for: wake-ups that piled up
     /// renew it once.
     renewed: Option<(u64, usize)>,
-    /// Until when the launcher shows the module's last success or error toast: a progress
-    /// renewal would replace it.
-    quiet_until: Option<DateTime<Utc>>,
     /// The link the add-link form saved, until a new form opens: a second submit of it,
     /// queued while the first was checked, is ignored.
     just_added: Option<String>,
@@ -362,8 +358,8 @@ impl CalendarModule {
     /// Sends `effects` on their own, not as a reply: an unsolicited `UpdateView` finds its
     /// view by id, while a reply's reaches only the view that sent the event. Without a
     /// context (tests) they are kept in `unsent`.
-    fn send(&mut self, effects: Vec<Effect>) {
-        self.note_toasts(&effects);
+    fn send(&mut self, mut effects: Vec<Effect>) {
+        self.keep_progress(&mut effects);
         match &self.ctx {
             Some(ctx) => ctx.emit(effects),
             None => self.unsent.extend(effects),
@@ -375,21 +371,16 @@ impl CalendarModule {
         std::mem::take(&mut self.unsent)
     }
 
-    /// Remembers until when the launcher shows the last toast in `effects`, when it is a
-    /// success or an error (3 s and 5 s, the WIT `toast` doc): no progress renewal replaces it
-    /// before.
-    fn note_toasts(&mut self, effects: &[Effect]) {
-        let last = effects.iter().rev().find_map(|e| match e {
-            Effect::Toast(t) => Some(t.kind),
-            _ => None,
-        });
-        let shown = match last {
-            Some(ToastKind::Success) => chrono::Duration::seconds(3),
-            Some(ToastKind::Error) => chrono::Duration::seconds(5),
-            Some(ToastKind::Progress) | None => return,
-        };
-        let now = (state::lock(&self.shared).env.now)();
-        self.quiet_until = Some(now + shown);
+    /// While "Refresh" runs, the progress toast follows any other toast of the module's in
+    /// `effects`: that toast ends the module's progress toast in the launcher (it is the same
+    /// source), so the progress goes under it again and shows when it expires.
+    fn keep_progress(&self, effects: &mut Vec<Effect>) {
+        let other = effects
+            .iter()
+            .any(|e| matches!(e, Effect::Toast(t) if t.kind != ToastKind::Progress));
+        if other {
+            effects.extend(self.progress_toast());
+        }
     }
 
     /// The links are fetched again; the system's events are read now, and show with the
@@ -409,20 +400,23 @@ impl CalendarModule {
     }
 
     /// The progress toast renewed (its 60 s with it) as a pass starts a link, so a long pass
-    /// keeps it: with the counts once the pass that answers "Refresh" runs, plain while an
-    /// older one does. None for a background pass, for wake-ups that piled up, or while the
-    /// module's own last toast is shown.
+    /// keeps it. None for a background pass or for wake-ups that piled up.
     fn renew_progress(&mut self) -> Option<Effect> {
-        let after = self.refreshing?;
-        let (pass, now) = {
-            let state = state::lock(&self.shared);
-            (state.pass, (state.env.now)())
-        };
+        self.refreshing?;
+        let pass = state::lock(&self.shared).pass;
         let key = (pass.started, pass.link.0);
-        if self.renewed == Some(key) || self.quiet_until.is_some_and(|until| now < until) {
+        if self.renewed == Some(key) {
             return None;
         }
         self.renewed = Some(key);
+        self.progress_toast()
+    }
+
+    /// The progress toast of a running "Refresh": with the counts once the pass that answers
+    /// it runs, plain while an older one does.
+    fn progress_toast(&self) -> Option<Effect> {
+        let after = self.refreshing?;
+        let pass = state::lock(&self.shared).pass;
         Some(match pass.link {
             (n, total) if pass.started > after && n > 0 => toast(
                 ToastKind::Progress,
@@ -432,7 +426,7 @@ impl CalendarModule {
         })
     }
 
-    /// A view's event; [`Module::on_view_event`] notes its toasts.
+    /// A view's event; [`Module::on_view_event`] keeps the progress toast after its toasts.
     fn view_event(&mut self, view: &ViewId, event: ViewEvent) -> Vec<Effect> {
         match (view.0.as_str(), event) {
             (views::SCHEDULE_VIEW, ViewEvent::Closed) => {
@@ -861,8 +855,8 @@ impl Module for CalendarModule {
     }
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
-        let effects = self.view_event(view, event);
-        self.note_toasts(&effects);
+        let mut effects = self.view_event(view, event);
+        self.keep_progress(&mut effects);
         Ok(effects)
     }
 
