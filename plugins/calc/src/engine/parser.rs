@@ -89,6 +89,9 @@ const FUNCS: [(&str, Func); 25] = [
     ("csc", Func::Csc),
 ];
 
+/// How many entries at the head of `FUNCS` are the original, reserved family.
+const OLD_FUNCS: usize = 10;
+
 /// Functions of several values: `max(3, 5, 4)`, `round(23.456, 1)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FuncN {
@@ -131,6 +134,12 @@ impl FuncN {
 impl Func {
     pub fn lookup(name: &str) -> Option<Func> {
         FUNCS.iter().find(|(n, _)| *n == name).map(|&(_, f)| f)
+    }
+
+    /// The first ten names are reserved (no variable of that name); the rest are soft: a
+    /// function only before `(`, and a variable of that name wins everywhere else.
+    pub fn reserved(name: &str) -> bool {
+        FUNCS[..OLD_FUNCS].iter().any(|(n, _)| *n == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -333,7 +342,7 @@ pub enum Stmt {
 fn reserved(name: &str) -> Option<String> {
     if units::reserved(name) {
         Some(format!("'{name}' is a unit name and cannot be a variable"))
-    } else if Func::lookup(name).is_some() || FuncN::lookup(name).is_some() {
+    } else if Func::reserved(name) {
         Some(format!(
             "'{name}' is a function name and cannot be a variable"
         ))
@@ -797,9 +806,11 @@ impl Parser<'_> {
             return self.call_n(func);
         }
         // `sec` is a function only before `(`; alone it is the unit, as in `5 sec`.
-        if let Some(func) = Func::lookup(&name)
-            .filter(|_| self.peek() == Some(&Tok::LParen) || units::lookup(&name).is_none())
-        {
+        // The new names are soft: with no `(` they are a variable, as `sec` is the unit.
+        if let Some(func) = Func::lookup(&name).filter(|_| {
+            self.peek() == Some(&Tok::LParen)
+                || (Func::reserved(&name) && units::lookup(&name).is_none())
+        }) {
             let (arg, depth) = match self.peek() {
                 Some(Tok::LParen) => {
                     self.pos += 1;
@@ -1012,8 +1023,7 @@ fn target_at(toks: &[Tok]) -> Option<(Target, usize)> {
 fn juxtaposable(word: &str) -> bool {
     units::lookup(word).is_none()
         && currency::lookup(word).is_none()
-        && Func::lookup(word).is_none()
-        && FuncN::lookup(word).is_none()
+        && !Func::reserved(word)
         && ColorFn::lookup(word).is_none()
         && multiplier_word(word).is_none()
         && time::month(word).is_none()
