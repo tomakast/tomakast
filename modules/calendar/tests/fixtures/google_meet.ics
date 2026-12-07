@@ -1,0 +1,93 @@
+BEGIN:VCALENDAR
+PRODID:-//Google Inc//Google Calendar 70.9054//EN
+VERSION:2.0
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:me@example.com
+X-WR-TIMEZONE:Europe/Berlin
+BEGIN:VTIMEZONE
+TZID:Europe/Berlin
+X-LIC-LOCATION:Europe/Berlin
+BEGIN:DAYLIGHT
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+TZNAME:GMT+2
+DTSTART:19700329T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+TZNAME:GMT+1
+DTSTART:19701025T030000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+DTSTART;TZID=Europe/Berlin:20261208T100000
+DTEND;TZID=Europe/Berlin:20261208T103000
+DTSTAMP:20261206T120000Z
+ORGANIZER;CN=me@example.com:mailto:me@example.com
+UID:3k5o2i0c1v6tq8d1h7f9e2a4b0@google.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=me@exa
+ mple.com;X-NUM-GUESTS=0:mailto:me@example.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Al
+ ex Example;X-NUM-GUESTS=0:mailto:alex@example.com
+CREATED:20261201T090000Z
+DESCRIPTION:Agenda: the new launcher\, part 2. Please bring the numbers fro
+ m the last two weeks.\n\n-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~
+ :~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~
+ :~:~:~:~:~:~:~:~:~:~:~::~:~::-\nJoin with Google Meet: https://meet.google
+ .com/abc-defg-hij\n\nJoin by phone\n(US) +1 555-555-0100 PIN: 123 456 789#
+ \n\nMore phone numbers: https://tel.meet/abc-defg-hij?pin=1234567890123&hs
+ =7\n\nLearn more about Meet at: https://support.google.com/a/users/answer/
+ 9282720\n\nPlease do not edit this section.\n-::~:~::~:~:~:~:~:~:~:~:~:~:~
+ :~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~
+ :~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-
+LAST-MODIFIED:20261201T090500Z
+LOCATION:Room 4\, Second floor
+SEQUENCE:0
+STATUS:CONFIRMED
+SUMMARY:Design review\, round 2
+TRANSP:OPAQUE
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:This is an event reminder
+TRIGGER:-P0DT0H10M0S
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20261209T140000Z
+DTEND:20261209T150000Z
+DTSTAMP:20261206T120000Z
+ORGANIZER;CN=me@example.com:mailto:me@example.com
+UID:7q1m3n5b7v9c1x3z5a7s9d1f3g@google.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=me@exa
+ mple.com;X-NUM-GUESTS=0:mailto:me@example.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Al
+ ex Example;X-NUM-GUESTS=0:mailto:alex@example.com
+X-GOOGLE-CONFERENCE:https://meet.google.com/xyz-wxyz-xyz
+CREATED:20261201T090000Z
+DESCRIPTION:Backup room: https://example.zoom.us/j/5550100123\n\n-::~:~::~:
+ ~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:
+ ~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-\nJoi
+ n with Google Meet: https://meet.google.com/xyz-wxyz-xyz\n\nJoin by phone\
+ n(US) +1 555-555-0100 PIN: 123 456 789#\n\nMore phone numbers: https://tel
+ .meet/xyz-wxyz-xyz?pin=1234567890123&hs=7\n\nLearn more about Meet at: htt
+ ps://support.google.com/a/users/answer/9282720\n\nPlease do not edit this 
+ section.\n-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:
+ ~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:
+ ~:~:~:~::~:~::-
+LAST-MODIFIED:20261201T090500Z
+LOCATION:
+SEQUENCE:0
+STATUS:CONFIRMED
+SUMMARY:Planning
+TRANSP:OPAQUE
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:This is an event reminder
+TRIGGER:-P0DT0H10M0S
+END:VALARM
+END:VEVENT
+END:VCALENDAR
