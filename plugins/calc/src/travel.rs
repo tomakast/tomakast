@@ -12,6 +12,11 @@
 //! concurrent requests from the rate feeds: a route due meanwhile is fetched once it answers,
 //! or once it is forgotten, [`WATCHDOG_S`] after it started with no answer.
 //!
+//! A distance from or to the user's location (`distance to Berlin`) asks where the computer
+//! is too once its search rests, but only while that is not known: once told, the location
+//! is kept for the session, and sheets and Home tiles read it as well (a sheet asks once
+//! when it needs one and none was ever told; Home never asks).
+//!
 //! This module holds the state and decides; `lib.rs` makes the calls (timers, `http`,
 //! `location`), so that all of it runs in native tests.
 
@@ -170,6 +175,10 @@ pub struct Travel {
     locating: bool,
     /// The last location the launcher told, or why it knows none; `None` before any.
     here: Option<Result<Point, String>>,
+    /// The latest search answered a distance from or to the user's location.
+    needs_here: bool,
+    /// A location request is out, its answer not yet come.
+    pub asking: bool,
 }
 
 thread_local! {
@@ -182,6 +191,26 @@ pub fn with<R>(f: impl FnOnce(&mut Travel) -> R) -> R {
 }
 
 impl Travel {
+    /// Where the user is, when the launcher has told.
+    pub fn here(&self) -> Option<Point> {
+        self.here.as_ref().and_then(|here| here.clone().ok())
+    }
+
+    /// Whether the launcher never told where the user is (nor that it cannot).
+    pub fn never_located(&self) -> bool {
+        self.here.is_none()
+    }
+
+    /// What a tile whose answer needs the user's location shows while it is not known:
+    /// [`WAITING`], or `Location unknown` once the launcher said it cannot tell.
+    pub fn awaited(&self) -> &'static str {
+        if matches!(self.here, Some(Err(_))) {
+            "Location unknown"
+        } else {
+            WAITING
+        }
+    }
+
     /// Where `route` starts: its own origin, else the user's location when known.
     pub fn origin(&self, route: &Route) -> Option<Point> {
         route
@@ -200,6 +229,7 @@ impl Travel {
     pub fn searched(&mut self, route: Option<Route>) -> bool {
         self.pending = route;
         self.locating = false;
+        self.needs_here = false;
         let Some(route) = route else {
             return false;
         };
@@ -210,6 +240,14 @@ impl Travel {
             self.cache.remove(&key);
         }
         route.from.is_none() || key.is_some_and(|key| !self.cache.contains_key(&key))
+    }
+
+    /// The search (with no route) answered a distance from or to the user's location.
+    /// Returns whether the search should rest before asking where the user is: when that
+    /// is not known yet.
+    pub fn searched_here(&mut self) -> bool {
+        self.needs_here = self.pending.is_none();
+        self.needs_here && self.here().is_none()
     }
 
     /// Whether `timer` is the search's rest timer; if so it no longer runs.
@@ -224,6 +262,10 @@ impl Travel {
     /// The search rested: what to do for its route.
     pub fn rested(&mut self) -> Next {
         let Some(route) = self.pending else {
+            if self.needs_here && self.here().is_none() {
+                self.locating = true;
+                return Next::Locate;
+            }
             return Next::Nothing;
         };
         if route.from.is_none() {
@@ -322,11 +364,13 @@ impl Travel {
 
     /// The launcher told where the computer is, asked or not (`Err`: it does not know).
     /// Returns the route to fetch, when the pending one waited for it, and whether the
-    /// search's tile changes (its route starts at the location).
+    /// search's tile changes (its route or its distance starts or ends at the location).
     pub fn located(&mut self, answer: Result<Point, String>) -> (Option<Key>, bool) {
         self.here = Some(answer);
+        self.asking = false;
         let Some(route) = self.pending.filter(|route| route.from.is_none()) else {
-            return (None, false);
+            self.locating = false;
+            return (None, self.needs_here);
         };
         let waited = std::mem::take(&mut self.locating);
         (waited.then(|| self.due(&route)).flatten(), true)
@@ -336,8 +380,7 @@ impl Travel {
     /// distance, why there is none, `Location unknown`, or [`WAITING`].
     pub fn shown(&self, route: &Route) -> String {
         let Some(key) = self.key(route) else {
-            let unknown = matches!(self.here, Some(Err(_)));
-            return if unknown { "Location unknown" } else { WAITING }.into();
+            return self.awaited().into();
         };
         match self.cache.get(&key) {
             Some(Ok((seconds, metres))) => format(*seconds, *metres),
@@ -618,5 +661,34 @@ mod tests {
         // Without a route searched, a location changes nothing.
         t.searched(None);
         assert_eq!(t.located(Ok(PARIS)), (None, false));
+    }
+
+    /// A distance from here asks where the user is once its search rests, only while that
+    /// is not known; the location's answer redraws its tile. A later search forgets it.
+    #[test]
+    fn a_distance_from_here_asks_only_while_the_location_is_unknown() {
+        let mut t = Travel::default();
+        assert_eq!(t.awaited(), WAITING);
+        assert!(!t.searched(None));
+        assert!(t.searched_here());
+        assert_eq!(t.rested(), Next::Locate);
+        assert_eq!(t.located(Err("no fix".into())), (None, true));
+        assert_eq!((t.awaited(), t.here()), ("Location unknown", None));
+        // Refused: asked again on the next rest.
+        t.searched(None);
+        assert!(t.searched_here());
+        assert_eq!(t.rested(), Next::Locate);
+        assert_eq!(t.located(Ok(PARIS)), (None, true));
+        assert_eq!(t.here(), Some(PARIS));
+        // Known: no rest, nothing asked.
+        t.searched(None);
+        assert!(!t.searched_here());
+        assert_eq!(t.rested(), Next::Nothing);
+        // Another search: a location redraws nothing.
+        t.searched(None);
+        assert_eq!(t.located(Ok(PARIS)), (None, false));
+        // A route searched does not need it as a distance does.
+        t.searched(Some(by_car(Some(PARIS))));
+        assert!(!t.searched_here());
     }
 }

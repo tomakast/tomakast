@@ -21,6 +21,10 @@
 //! - A travel time (`time from Paris to Berlin by car`) is fetched from OSRM once its search
 //!   rests, its tile redrawn when the answer comes (see [`travel`]); `time to …` asks the
 //!   launcher where the computer is first.
+//! - A distance from or to the user's location (`distance to Berlin`) reads the last location
+//!   the launcher told. Unknown, a search asks for it once the query rests (its tile shows
+//!   `…` until then) and a sheet once (its line says `location unknown`); when it comes, the
+//!   tile is redrawn and the open pads are evaluated again. Home tiles never ask.
 
 pub mod engine;
 pub mod json;
@@ -83,7 +87,8 @@ impl Plugin for Calc {
         let (answer, used) = with_context(|ctx| views::answer(&query, ctx));
         note_rates_used(used);
         let answer = answer?;
-        travel_searched(answer.as_ref().and_then(|_| views::last_route()));
+        let here = answer.is_some() && views::last_needs_here();
+        travel_searched(answer.as_ref().and_then(|_| views::last_route()), here);
         Ok(SearchAnswer {
             items: Vec::new(),
             widgets: answer.into_iter().collect(),
@@ -246,13 +251,14 @@ fn copy(result: &str, text: impl Into<String>) -> Vec<Effect> {
     vec![Effect::copy_text(text)]
 }
 
-/// A search answered `route`, or no route: it waits for the query to rest before its fetch,
-/// in place of the last search's wait.
-fn travel_searched(route: Option<Route>) {
+/// A search answered `route`, or no route (`here`: a distance from or to the user's
+/// location): it waits for the query to rest before its fetch, or before asking where the
+/// user is, in place of the last search's wait.
+fn travel_searched(route: Option<Route>, here: bool) {
     if let Some(timer) = travel::with(|t| t.rest.take()) {
         timers::cancel(timer);
     }
-    if !travel::with(|t| t.searched(route)) {
+    if !travel::with(|t| t.searched(route) | (here && t.searched_here())) {
         return;
     }
     match timers::start(travel::REST_MS, false) {
@@ -268,7 +274,7 @@ fn travel_rested() -> Vec<Effect> {
     cancel_idle_watchdog();
     let changed = match travel::with(travel::Travel::rested) {
         travel::Next::Fetch(key) => fetch_route(key),
-        travel::Next::Locate => match location::request() {
+        travel::Next::Locate => match request_location() {
             Ok(()) => false,
             Err(why) => return located(Err(why)),
         },
@@ -335,16 +341,44 @@ fn route_answered(done: HttpDone) -> Vec<Effect> {
     redraw_if(shown || failed)
 }
 
+/// Asks the launcher where the computer is; its answer comes as [`Event::Location`].
+fn request_location() -> Result<(), String> {
+    location::request()?;
+    travel::with(|t| t.asking = true);
+    Ok(())
+}
+
 /// The launcher told where the computer is (or why it cannot): the route waiting for it is
-/// fetched, and a tile whose route starts there is redrawn.
+/// fetched, a tile whose route or distance starts or ends there is redrawn, and the open
+/// pads are evaluated again when the location is new.
 fn located(answer: Result<Coordinates, String>) -> Vec<Effect> {
     if let Err(why) = &answer {
         log::info(&format!("the location is not known: {why}"));
     }
     let answer = answer.map(|at| (at.latitude, at.longitude));
+    let before = travel::with(|t| t.here());
     let (fetch, changed) = travel::with(|t| t.located(answer));
+    let now = travel::with(|t| t.here());
     let failed = fetch.is_some_and(fetch_route);
-    redraw_if(changed || failed)
+    let mut effects = redraw_if(changed || failed);
+    if now.is_some() && now != before {
+        effects.extend(open_pad_updates());
+    }
+    effects
+}
+
+/// A sheet's evaluation needed the user's location (`used`): when none was ever told and
+/// none is asked for, it is asked for, once. Its answer comes as [`Event::Location`], which
+/// evaluates the open pads again. A request that cannot start is the answer (no pad is
+/// evaluated again: this runs inside [`sheets::with`]).
+fn locate_for_sheets(used: Used) {
+    if !used.here || !travel::with(|t| t.never_located() && !t.asking) {
+        return;
+    }
+    if let Err(why) = request_location() {
+        log::info(&format!("the location is not known: {why}"));
+        travel::with(|t| t.located(Err(why)));
+    }
 }
 
 fn redraw_if(changed: bool) -> Vec<Effect> {
@@ -375,6 +409,7 @@ fn sheet_event(s: &mut sheets::Sheets, id: &str, event: ViewEvent) -> Result<Vec
             OPEN.with_borrow_mut(|open| open.insert(id.to_owned(), revision));
             let (update, used) = with_context(|ctx| views::pad_update(id, &text, revision, ctx));
             note_rates_used(used);
+            locate_for_sheets(used);
             let mut effects = vec![Effect::update_view(update?)];
             effects.extend(s.edited(id, text));
             Ok(effects)
@@ -488,14 +523,19 @@ fn open_pad_updates() -> Vec<Effect> {
 fn sheet_pad(id: &str, text: &str) -> Result<ScratchpadView, String> {
     let (pad, used) = with_context(|ctx| views::pad(id, text, ctx));
     note_rates_used(used);
+    locate_for_sheets(used);
     Ok(pad?)
 }
 
-/// Runs `f` with the evaluation context: the current time, the user's zone and the stored
-/// rates. Returns what the evaluation used. `f` must not touch [`rates::with`].
+/// Runs `f` with the evaluation context: the current time, the user's zone, the stored
+/// rates and the last location told. Returns what the evaluation used. `f` must not touch
+/// [`rates::with`].
 fn with_context<R>(f: impl FnOnce(&Context) -> R) -> (R, Used) {
+    let here = travel::with(|t| t.here());
     rates::with(|feeds| {
-        let ctx = Context::new(sheets::unix_now(), zone(), &feeds.rates).with_rem(rem_base());
+        let ctx = Context::new(sheets::unix_now(), zone(), &feeds.rates)
+            .with_rem(rem_base())
+            .with_here(here);
         let result = f(&ctx);
         (result, ctx.used())
     })

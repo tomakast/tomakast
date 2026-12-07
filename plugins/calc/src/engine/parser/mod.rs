@@ -12,7 +12,9 @@
 //! times (`10pm to 2am`); `from` after a duration takes what binds tighter than `+ -` (`3
 //! days from now`). A city phrase reads its cities' names from the words after it, up to the
 //! end or a conversion (`in mi`) or a mode (`by car`), and is one value: `distance from A to
-//! B` and `distance between A and B`; the travel times `time from A to B by car` (`by bike`,
+//! B` and `distance between A and B`, `distance to B` from the user's location and `distance
+//! from A` to it (but `to` and a conversion target with a variable `distance`: that converts
+//! the variable, as it did before); the travel times `time from A to B by car` (`by bike`,
 //! `by bicycle`, `on foot`, `walking`), `time between A and B …`, `time to B …` from the
 //! user's location, and the same after `driving`, `cycling` or `walking` with the mode left
 //! out (`driving time to B`). `from A to B` alone is the time between two dates or unix times.
@@ -255,8 +257,9 @@ pub enum Expr {
     /// An operation on colours and its operands, in the order written (see [`ColorOp`]).
     ColorOp(ColorOp, Vec<Expr>),
     /// `distance from Paris to Berlin`: the great-circle distance between two places
-    /// (latitude, longitude), in km.
-    Distance((f64, f64), (f64, f64)),
+    /// (latitude, longitude), in km; `None` is the user's location (`distance to Berlin`,
+    /// `distance from Berlin`).
+    Distance(Option<places::Point>, Option<places::Point>),
     /// `time from Paris to Berlin by car`: a trip whose travel time search fetches.
     Route(places::Route),
 }
@@ -547,6 +550,7 @@ pub fn parse_with(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Result<Stmt,
         toks: &toks,
         pos: 0,
         depth: 0,
+        is_var,
     };
     let assign = match (toks.first(), toks.get(1)) {
         (Some(Tok::Ident(name)), Some(Tok::Assign)) => {
@@ -580,6 +584,8 @@ struct Parser<'a> {
     toks: &'a [Tok],
     pos: usize,
     depth: usize,
+    /// Whether a variable has this name (in a sheet; search knows none).
+    is_var: &'a dyn Fn(&str) -> bool,
 }
 
 impl Parser<'_> {
@@ -1161,11 +1167,12 @@ impl Parser<'_> {
         if let Some(found) = self.color_verb(&name)? {
             return Ok(found);
         }
-        // `distance from Paris to Berlin`, `distance between Paris and Berlin`.
+        // `distance from Paris to Berlin`, `distance between Paris and Berlin`, `distance to
+        // Berlin`, `distance from Berlin`.
         if name == "distance"
-            && let Some((a, b)) = self.city_pair(&[&["in"], &["as"], &["to"]], 1)?
+            && let Some(distance) = self.distance()?
         {
-            return Ok((Expr::Distance(a, b), 1));
+            return Ok((distance, 1));
         }
         // `time from Paris to Berlin by car`, `driving time to Berlin`.
         if let Some(found) = self.travel(&name)? {
