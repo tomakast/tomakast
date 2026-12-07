@@ -130,14 +130,21 @@ impl Parser<'_> {
     }
 
     /// The words from token `at` on, up to the first token that is not a word or a number
-    /// (a `-` counts, for names such as `Rostov-on-Don`): where a city's name may be.
+    /// (a `-` counts, for names such as `Rostov-on-Don`): where a city's name may be. A comma
+    /// counts before a country's code (`St. Petersburg, US`); any other comma ends the
+    /// words, as one between a function's arguments does.
     pub(super) fn words_from(&self, at: usize) -> Vec<String> {
-        self.toks[at.min(self.toks.len())..]
-            .iter()
-            .map_while(|tok| match tok {
+        let toks = &self.toks[at.min(self.toks.len())..];
+        toks.iter()
+            .enumerate()
+            .map_while(|(i, tok)| match tok {
                 Tok::Ident(w) => Some(w.clone()),
                 Tok::Num(_, text) => Some(text.clone()),
                 Tok::Minus => Some("-".into()),
+                Tok::Comma => match toks.get(i + 1) {
+                    Some(Tok::Ident(w)) if places::country_code(w).is_some() => Some(",".into()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -229,7 +236,7 @@ impl Parser<'_> {
         if self.words_at_any_case(0, &["to"]) {
             let name = &words[..words.len() - tail.map_or(0, |(phrase, _)| phrase.len())];
             let to = places::city_of(name)
-                .ok_or_else(|| format!("unknown city '{}'", name.join(" ")))?;
+                .ok_or_else(|| format!("unknown city '{}'", places::shown(name)))?;
             self.pos += 1 + words.len();
             let route = places::Route {
                 from: None,

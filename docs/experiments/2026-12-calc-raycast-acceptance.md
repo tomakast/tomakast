@@ -114,7 +114,7 @@ just try approve
 | R15 | Colours | `tomato at 50%` → `#ff634780` with a swatch over a checkerboard; `darken #ff8800 by 20%`; `contrast black on white` → `21:1 AAA` | |
 | R16 | Copy Raw Result | On `1/3`, Ctrl+K → `Copy Raw Result` puts the full-precision number on the clipboard; Enter copies the shown text | |
 | R17 | Refresh Currencies | On `100 usd in eur`, Ctrl+K → `Refresh Currencies`: the rate updates and the action reports the result; with the network off it says the fetch failed and keeps the old rate | |
-| R18 | Distance | `distance from Paris to Berlin` → about 878 km (straight line, as the crow flies) | |
+| R18 | Distance | `distance from Paris to Berlin` → about 878 km (straight line, as the crow flies); `Saint-Louis` is the one in Senegal, `St. Louis` the US one; a country's code after a comma picks among namesakes: `distance from St. Petersburg, US to Tampa` → about 30 km | |
 | R19 | Travel time | `time from Paris to Berlin by car` → `…` first, then a duration (about 10 h) and the road distance; `time to Berlin by bike` starts from your location (location permission) | |
 | R20 | Travel in a sheet | In "Calculator", the line `time from Paris to Berlin by car` says travel time works in search only | |
 | R21 | Soft words | In the sheet: `split = 3`, then `split * 2` → `6`; `week = 2`, then `week + 1` → `3` | |
