@@ -20,6 +20,8 @@ iana-time-zone = "=0.1.65"
 toml.workspace = true
 toml_edit.workspace = true
 anyhow.workspace = true
+# The preview's dates, as the files module shows them (`tomakast_core::modified_label`).
+chrono.workspace = true
 # Resolving theme-named icons (`icon_theme`).
 tomakast-platform.workspace = true
 async-channel.workspace = true

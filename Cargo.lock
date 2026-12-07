@@ -8191,6 +8191,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "async-channel",
+ "chrono",
  "fontdb",
  "futures-util",
  "global-hotkey",

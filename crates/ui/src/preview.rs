@@ -31,8 +31,8 @@ pub trait Presenter {
     fn hide(&mut self);
 }
 
-/// The presenter the launcher draws its preview with.
-struct PreviewPresenter(Box<dyn Presenter>);
+/// The presenter the launcher draws its preview with. Its observers hear every call to it.
+pub(crate) struct PreviewPresenter(Box<dyn Presenter>);
 
 impl Global for PreviewPresenter {}
 

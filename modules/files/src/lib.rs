@@ -32,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
     Action, Effect, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext, PREVIEW_ACTION,
-    QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
+    QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId, modified_label,
 };
 
 use crate::index::FileIndex;
@@ -41,7 +41,7 @@ use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
 use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
-use crate::screen::{Shown, modified_label};
+use crate::screen::Shown;
 use crate::search::{Signals, search};
 use crate::state::{Layout, State};
 

@@ -1,6 +1,7 @@
 //! Platform-independent core of tomakast: item model, index and matching.
 
 pub mod core;
+pub mod dates;
 pub mod effect;
 pub mod engine;
 pub mod history;
@@ -32,6 +33,7 @@ pub mod view;
 pub mod widget;
 
 pub use core::{Core, CoreUpdate, RELOADED, SearchSnapshot};
+pub use dates::modified_label;
 pub use effect::{Effect, PREVIEW_ACTION, Preview, PreviewBody, Toast, ToastKind};
 pub use engine::{DYNAMIC_MATCH_SCORE, Hit, PATH_TIE_PENALTY, PINNED_SCORE, SearchEngine};
 pub use history::{HISTORY_CAP, HistoryEntry, MIN_QUERY_CHARS, QueryHistory};

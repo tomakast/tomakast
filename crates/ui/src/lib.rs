@@ -66,6 +66,7 @@ pub use settings::{
 pub use strip::images::{raster_helper, set_raster_helper};
 pub use strip::{CanvasPaintBudget, ReducedMotionSource, tile_name};
 pub use theme::set_theme_preference;
+pub use views::preview::set_preview_overlay;
 pub use window::LauncherController;
 
 use launcher_view::{KEY_CONTEXT, ROOT_KEY_CONTEXT};
@@ -189,6 +190,9 @@ pub fn init(cx: &mut App) {
     // The preview in the system Quick Look panel.
     #[cfg(target_os = "macos")]
     set_preview_presenter(cx, Box::new(quicklook::QuickLook::default()));
+    // The launcher's own, over the results.
+    #[cfg(target_os = "linux")]
+    set_preview_overlay(cx);
     let [tab, shift_tab] = FORM_FOCUS_KEYS;
     let root = Some(ROOT_KEY_CONTEXT);
     cx.bind_keys([

@@ -6,6 +6,7 @@ pub(crate) mod form;
 pub(crate) mod grid;
 pub(crate) mod hotkey_recorder;
 pub(crate) mod list;
+pub(crate) mod preview;
 pub(crate) mod rehome;
 pub(crate) mod scratchpad;
 

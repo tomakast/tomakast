@@ -5,7 +5,7 @@
 //! each reply to the controller, as the daemon does. A recording presenter stands in for
 //! Quick Look and the Linux overlay.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -20,10 +20,14 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, CoreUpdate, Effect, Item, ItemId, ItemKind, ListRow, ListView, LocalNow, PREVIEW_ACTION,
-    Preview, PreviewBody, RankWeights, SearchMode, View, ViewEvent, ViewId,
+    Core, CoreUpdate, Effect, Icon, Item, ItemId, ItemKind, ListRow, ListView, LocalNow,
+    PREVIEW_ACTION, Preview, PreviewBody, RankWeights, SearchMode, View, ViewEvent, ViewId,
 };
-use tomakast_ui::{LauncherController, Presenter};
+use tomakast_ui::{LauncherController, LauncherView, Presenter};
+
+#[path = "support/font_recorder.rs"]
+mod font_recorder;
+use font_recorder::{FontRecorder, families_of};
 
 /// The preview key of this platform.
 const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {
@@ -147,6 +151,11 @@ fn rows() -> Vec<ListRow> {
 }
 
 fn push_files() -> anyhow::Result<Vec<Effect>> {
+    push_list(rows())
+}
+
+/// Pushes the file list with `rows`.
+fn push_list(rows: Vec<ListRow>) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
         id: ViewId("fake/files".into()),
         title: "Files".into(),
@@ -154,7 +163,7 @@ fn push_files() -> anyhow::Result<Vec<Effect>> {
         search: SearchMode::CoreFilter,
         query: String::new(),
         revision: 0,
-        rows: rows(),
+        rows,
         show_detail: false,
         layout: tomakast_core::ListLayout::Rows,
         footer_action: None,
@@ -192,6 +201,24 @@ fn setup_with(
     store: Store,
     before_init: impl FnOnce(&mut gpui_kit::App),
 ) -> (Rc<RefCell<Core>>, Log) {
+    let log = Log::default();
+    let presenter = Box::new(Recorder(log.clone()));
+    let core = start(cx, modules, store, |cx| {
+        before_init(cx);
+        tomakast_ui::init(cx);
+        tomakast_ui::set_preview_presenter(cx, presenter);
+    });
+    (core, log)
+}
+
+/// Initializes the UI over a core with `modules` once they have published their items
+/// (`init` initializes it, and picks the presenter), and shows the launcher.
+fn start(
+    cx: &mut TestAppContext,
+    modules: Vec<FakeModule>,
+    store: Store,
+    init: impl FnOnce(&mut gpui_kit::App),
+) -> Rc<RefCell<Core>> {
     let mut core = new_core(store);
     let count = modules.len();
     for module in modules {
@@ -203,17 +230,13 @@ fn setup_with(
         core.apply(ev, LocalNow::now());
     }
     let core = Rc::new(RefCell::new(core));
-    let log = Log::default();
-    let presenter = Box::new(Recorder(log.clone()));
     cx.update(|cx| {
         cx.set_quit_mode(QuitMode::Explicit);
-        before_init(cx);
-        tomakast_ui::init(cx);
-        tomakast_ui::set_preview_presenter(cx, presenter);
+        init(cx);
         cx.set_global(LauncherController::new(core.clone()));
     });
     show_launcher(cx);
-    (core, log)
+    core
 }
 
 /// The launcher over the root files.
@@ -227,14 +250,18 @@ fn root(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Calls) {
 type Calls = Arc<Mutex<Vec<(ItemId, String)>>>;
 type Events = Arc<Mutex<Vec<(ViewId, ViewEvent)>>>;
 
-/// The module whose one root item, Search Files, pushes the file list.
-fn list_module() -> FakeModule {
-    let search = Item {
+/// The root item that pushes the file list.
+fn search_files() -> Item {
+    Item {
         kind: ItemKind::Command,
         actions: vec![action("run", "Run")],
         ..file("Search Files")
-    };
-    FakeModule::new(vec![search], push_files).with_view_events(answer_rows)
+    }
+}
+
+/// The module whose one root item, Search Files, pushes the file list.
+fn list_module() -> FakeModule {
+    FakeModule::new(vec![search_files()], push_files).with_view_events(answer_rows)
 }
 
 /// The launcher on the pushed file list, its first row selected.
@@ -921,4 +948,227 @@ fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) 
     deliver(cx, &core);
     assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
     assert_eq!(*log.borrow(), [show("root preview")]);
+}
+
+// The overlay: the launcher's own preview over the results (Linux's presenter), installed
+// here on every system.
+
+/// The rows of the overlay's file list: a text file, a folder, a song, a file in iCloud
+/// only, and a photo.
+const OVERLAY_ROWS: [&str; 5] = ["notes.txt", "folder", "song.mp3", "cloud.zip", "photo.png"];
+
+/// A line of the text file, found nowhere else in the launcher.
+const TEXT_LINE: &str = "let overlay_text = 42;";
+
+/// 12 Nov 2024 and 5 Mar 2023, both at noon UTC: the same day in every time zone.
+const MODIFIED: i64 = 1_731_412_800;
+const CREATED: i64 = 1_678_017_600;
+
+fn push_overlay_files() -> anyhow::Result<Vec<Effect>> {
+    let rows = OVERLAY_ROWS
+        .iter()
+        .map(|&id| ListRow {
+            id: id.to_string(),
+            section: None,
+            title: id.to_string(),
+            subtitle: None,
+            icon: None,
+            accessories: Vec::new(),
+            detail_markdown: None,
+            actions: file_actions(),
+        })
+        .collect();
+    push_list(rows)
+}
+
+/// The preview of the chosen row, as the files module makes them on Linux.
+fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    let ViewEvent::ActionChosen { row_id, action_id } = event else {
+        return Ok(vec![]);
+    };
+    if action_id != PREVIEW_ACTION {
+        return Ok(vec![]);
+    }
+    let file = Preview {
+        path: PathBuf::from("/files").join(&row_id),
+        title: row_id.clone(),
+        size: Some(1_234_567),
+        modified: MODIFIED,
+        created: Some(CREATED),
+        dataless: false,
+        body: PreviewBody::System,
+    };
+    let preview = match row_id.as_str() {
+        "notes.txt" => Preview {
+            body: PreviewBody::Text(format!("{TEXT_LINE}\nsecond line\n")),
+            ..file
+        },
+        "folder" => Preview {
+            size: None,
+            body: PreviewBody::Entries(vec!["src".into(), "Cargo.toml".into(), "README.md".into()]),
+            ..file
+        },
+        "song.mp3" => Preview {
+            body: PreviewBody::Info(Icon::Named("music".into())),
+            ..file
+        },
+        "photo.png" => Preview {
+            body: PreviewBody::Image(PathBuf::from("/previews/photo.png")),
+            ..file
+        },
+        _ => Preview {
+            size: Some(12_000_000_000),
+            dataless: true,
+            body: PreviewBody::Info(Icon::Named("file-archive".into())),
+            ..file
+        },
+    };
+    Ok(vec![Effect::Preview(Box::new(preview))])
+}
+
+/// The launcher on the overlay's file list, its first row selected, drawing its previews
+/// itself.
+fn overlay(cx: &mut TestAppContext) -> Rc<RefCell<Core>> {
+    let module =
+        FakeModule::new(vec![search_files()], push_overlay_files).with_view_events(answer_overlay);
+    let core = start(cx, vec![module], Store::open_in_memory().unwrap(), |cx| {
+        tomakast_ui::init(cx);
+        tomakast_ui::set_preview_overlay(cx);
+    });
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    core
+}
+
+/// The title the overlay shows a preview of, if it shows one.
+fn overlay_title(cx: &mut TestAppContext) -> Option<String> {
+    label_of(cx, "preview-overlay")
+}
+
+/// Counts the launcher view's redraw requests from now on.
+fn redraws(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
+    let w = window(cx);
+    let count = Rc::new(Cell::new(0));
+    let counted = count.clone();
+    cx.update(|cx| {
+        let view = w.downcast::<LauncherView>().unwrap().root(cx).unwrap();
+        cx.observe(&view, move |_, _| counted.set(counted.get() + 1))
+            .detach();
+    });
+    count
+}
+
+/// Feedback: a text file reads like code, in the monospace font.
+#[test]
+fn overlay_text_body_renders_in_mono() {
+    let recorder = Arc::new(FontRecorder::default());
+    let mut cx = TestAppContext::build_with_text_system(
+        gpui_kit::TestDispatcher::new(0),
+        None,
+        recorder.clone(),
+    );
+    let cx = &mut cx;
+    let core = overlay(cx);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("notes.txt"));
+    assert_eq!(families_of(&recorder, TEXT_LINE), ["JetBrains Mono"]);
+    assert_eq!(families_of(&recorder, "second line"), ["JetBrains Mono"]);
+}
+
+#[gpui_kit::test]
+fn overlay_entries_render_each_name(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    down(cx, 1);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("folder"));
+    let entries: Vec<Option<String>> = (0..4usize)
+        .map(|ix| label_of(cx, ("preview-entry", ix)))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            Some("src".into()),
+            Some("Cargo.toml".into()),
+            Some("README.md".into()),
+            None
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn overlay_info_shows_size_and_dates(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    down(cx, 2);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("song.mp3"));
+    assert_eq!(label_of(cx, "preview-name").as_deref(), Some("song.mp3"));
+    assert_eq!(
+        label_of(cx, "preview-size").as_deref(),
+        Some("Size: 1.2 MB")
+    );
+    assert_eq!(
+        label_of(cx, "preview-modified").as_deref(),
+        Some("Modified: 12 Nov 2024")
+    );
+    assert_eq!(
+        label_of(cx, "preview-created").as_deref(),
+        Some("Created: 5 Mar 2023")
+    );
+    assert_eq!(label_of(cx, "preview-status"), None, "downloaded");
+}
+
+#[gpui_kit::test]
+fn overlay_placeholder_says_not_downloaded(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    down(cx, 2);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.zip"));
+    assert_eq!(
+        label_of(cx, "preview-status").as_deref(),
+        Some("In iCloud, not downloaded")
+    );
+    assert_eq!(label_of(cx, "preview-size").as_deref(), Some("Size: 12 GB"));
+    // Asked for, it is the file itself.
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.zip"));
+    assert_eq!(label_of(cx, "preview-status"), None);
+}
+
+#[gpui_kit::test]
+fn overlay_image_fills_below_its_name(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    down(cx, 4);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("photo.png"));
+    assert_eq!(label_of(cx, "preview-name").as_deref(), Some("photo.png"));
+    assert_eq!(label_of(cx, "preview-image").as_deref(), Some("photo.png"));
+}
+
+/// The overlay keeps no keyboard: arrows move the selection and it follows, Esc closes it,
+/// typing goes to the field and closes it; and the launcher redraws as it shows and hides.
+#[gpui_kit::test]
+fn overlay_leaves_the_keyboard_to_the_field(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("notes.txt"));
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("folder"));
+    let redrawn = redraws(cx);
+    press(cx, "escape");
+    assert!(
+        redrawn.get() > 0,
+        "the launcher redraws without the overlay"
+    );
+    assert_eq!(overlay_title(cx), None);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("folder"));
+    type_text(cx, "s");
+    assert_eq!(overlay_title(cx), None);
+    assert_eq!(list_query(cx), "s");
 }

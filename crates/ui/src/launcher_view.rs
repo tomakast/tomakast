@@ -23,7 +23,7 @@ use crate::chrome;
 use crate::hotkeys::{self, SharedHotkeys};
 use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
-use crate::preview::{self, PreviewState};
+use crate::preview::{self, PreviewPresenter, PreviewState};
 use crate::root_sections::{RootRow, kind_label, root_rows};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
@@ -267,6 +267,9 @@ impl LauncherView {
             });
         }
         vec![
+            // The presenter changed what it shows: the launcher's own preview is drawn in
+            // this window.
+            cx.observe_global::<PreviewPresenter>(|_, cx| cx.notify()),
             cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.search(cx);
@@ -2315,8 +2318,18 @@ impl Render for LauncherView {
                     .shadow(palette.shadow.to_vec())
                     .text_color(palette.text)
                     .child(header)
-                    // No padding: rows and labels bring their own gutter.
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                    // No padding: rows and labels bring their own gutter. The launcher's own
+                    // preview goes over the results.
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(body)
+                            .children(views::preview::render(cx)),
+                    )
                     .child(chrome::footer(
                         left,
                         &self.toasts,
