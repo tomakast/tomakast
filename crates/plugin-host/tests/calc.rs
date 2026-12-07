@@ -2699,3 +2699,18 @@ fn travel_time_from_here_asks_the_location() {
     });
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// A country's code after a city picks among namesakes, through the real search path:
+/// `St. Petersburg, US` is the one in Florida, about 30 km from Tampa.
+#[test]
+fn a_country_code_picks_the_city_in_search() {
+    let mut calc = start();
+    let shown = calc.answers("distance from St. Petersburg, US to Tampa");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let km: f64 = shown[0]
+        .result
+        .trim_end_matches(" km")
+        .parse()
+        .unwrap_or_else(|_| panic!("{:?}", shown[0].result));
+    assert!((20.0..40.0).contains(&km), "{km}");
+}

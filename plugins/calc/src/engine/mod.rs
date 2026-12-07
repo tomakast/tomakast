@@ -2104,7 +2104,12 @@ mod tests {
             assert_eq!(answer(q), None, "query: {q:?}");
         }
         // Some answer, whatever the text (the value depends on the clock and the places).
-        for q in ["week 44 2026", "distance from Paris to Berlin"] {
+        for q in [
+            "week 44 2026",
+            "distance from Paris to Berlin",
+            "distance from St. Petersburg, US to Tampa",
+            "distance between Birmingham, US and London",
+        ] {
             assert!(answer(q).is_some(), "query: {q:?}");
         }
         // A query over 1 KiB is never evaluated.
