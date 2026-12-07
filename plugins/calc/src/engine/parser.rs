@@ -227,6 +227,9 @@ pub enum Expr {
     },
     /// `10pm to 2am`, `from 1700000000 to 1700003600`: the time from one to the other.
     Interval(Box<Expr>, Box<Expr>),
+    /// `monday in 3 weeks`: a moment and the duration after it. Anything else before `in`
+    /// and a duration is the conversion it was (`60 min in 1 h` is no sum).
+    Later(Box<Expr>, Box<Expr>),
     /// `time diff Paris`: the zone's UTC offset less the user's.
     ZoneDiff(ZoneId),
     /// `2024-03-15T14:30:00Z`: unix seconds, or with no offset written (`local`) the wall
@@ -260,11 +263,13 @@ const MODES: [(&[&str], places::Mode); 5] = [
     (&["walking"], places::Mode::Foot),
 ];
 
-/// Whether `words` hold `phrase` from index `at`.
+/// Whether `words` hold `phrase` from index `at`, in any case.
 fn phrase_at(words: &[String], at: usize, phrase: &[&str]) -> bool {
-    words
-        .get(at..at + phrase.len())
-        .is_some_and(|run| run.iter().zip(phrase).all(|(w, p)| w == p))
+    words.get(at..at + phrase.len()).is_some_and(|run| {
+        run.iter()
+            .zip(phrase)
+            .all(|(w, p)| w.eq_ignore_ascii_case(p))
+    })
 }
 
 /// An operation on colours; each variant names its operands in [`Expr::ColorOp`], in order.
@@ -775,14 +780,23 @@ fn power_of_length(word: &str, length: &str) -> Option<String> {
 
 /// `12 in cm` means inches converted to centimetres, since a plain number cannot be converted.
 /// Rewrite it to `12 in in cm` (inch, then the `in` operator) so the parser needs no special
-/// case and `2 * 12 in cm` groups like `2 * 12 km in m`.
+/// case and `2 * 12 in cm` groups like `2 * 12 km in m`. Not after a soft function's name:
+/// `asin 1 in deg` converts the result (see `Parser::name`); after an old one the number
+/// stays inches, as it was (`abs 12 in cm` is 30.48 cm).
 fn split_inch_conversion(toks: Vec<Tok>) -> Vec<Tok> {
     let mut out = Vec::with_capacity(toks.len() + 1);
     for tok in toks {
-        let after_inch = matches!(
-            out.as_slice(),
-            [.., Tok::Num(..), Tok::Ident(w)] if w == "in"
-        );
+        let after_inch = match out.as_slice() {
+            [.., Tok::Ident(f), Tok::Num(..), Tok::Ident(_)]
+                if Func::lookup(f).is_some()
+                    && !Func::reserved(f)
+                    && units::lookup(f).is_none() =>
+            {
+                false
+            }
+            [.., Tok::Num(..), Tok::Ident(w)] => w == "in",
+            _ => false,
+        };
         if after_inch && matches!(&tok, Tok::Ident(u) if u != "in" && units::lookup(u).is_some()) {
             out.push(Tok::Ident("in".into()));
         }
@@ -912,7 +926,7 @@ impl Parser<'_> {
                 Infix::Convert if word == "in" && self.duration_at(0) => {
                     let (rhs, d) = self.nested(|p| p.expr(rbp))?;
                     depth = up(depth.max(d))?;
-                    Expr::Bin(Op::Add, Box::new(lhs), Box::new(rhs))
+                    Expr::Later(Box::new(lhs), Box::new(rhs))
                 }
                 // `10pm to 2am`: from one clock time to the next.
                 Infix::Convert
@@ -993,7 +1007,9 @@ impl Parser<'_> {
     /// colour or a clock, or a word that is no operator.
     fn value_at(&self, offset: usize) -> bool {
         match self.toks.get(self.pos + offset) {
-            Some(Tok::Num(..) | Tok::LParen | Tok::Hex(_) | Tok::Clock(..)) => true,
+            Some(Tok::Num(..) | Tok::LParen | Tok::Hex(_) | Tok::Clock(..) | Tok::Stamp(..)) => {
+                true
+            }
             Some(Tok::Ident(w)) => !matches!(
                 w.as_str(),
                 "in" | "to" | "as" | "of" | "mod" | "power" | "until" | "is"
@@ -1208,22 +1224,24 @@ impl Parser<'_> {
     }
 
     /// After a phrase word (`distance`): `from A to B` or `between A and B`, two cities of
-    /// any case and any number of words, up to the end or one of `stops` (`in` and the unit
-    /// it converts to; `by car`); `None` when neither opener and a `to`/`and` follow, so that
-    /// a variable of that name is read. An error names the city that is unknown, reading the
-    /// second city up to the last stop that `after` more words end.
+    /// any case and up to 5 words each, up to the end or one of `stops` (`in`, `as` or `to`
+    /// and the unit it converts to; `by car`); `None` when neither opener and a `to`/`and`
+    /// follow, so that a variable of that name is read. An error names the city that is
+    /// unknown, reading the second city up to the last stop that `after` more words end.
     fn city_pair(
         &mut self,
         stops: &[&[&str]],
         after: usize,
     ) -> Result<Option<(places::Point, places::Point)>, String> {
-        let from = self.words_at(0, &["from"]);
-        if !(from || self.words_at(0, &["between"])) {
+        // The phrase's words in any case, as `TIME FROM PARIS TO BERLIN BY CAR` is read.
+        let from = self.words_at_any_case(0, &["from"]);
+        if !(from || self.words_at_any_case(0, &["between"])) {
             return Ok(None);
         }
         let words = self.words_from(self.pos + 1);
         let sep = if from { "to" } else { "and" };
-        if !words.iter().skip(1).any(|w| w == sep) {
+        let is_sep = |w: &String| w.eq_ignore_ascii_case(sep);
+        if !words.iter().skip(1).any(is_sep) {
             return Ok(None);
         }
         let stop = |e: usize| stops.iter().find(|stop| phrase_at(&words, e, stop));
@@ -1237,9 +1255,13 @@ impl Parser<'_> {
                 return Ok(Some(pair));
             }
         }
-        let end = (1..words.len())
+        // A stop that is also the separator (`to`) ends the second city only after one.
+        let end = (3..words.len())
             .rev()
-            .find(|&e| stop(e).is_some_and(|stop| e + stop.len() + after == words.len()))
+            .find(|&e| {
+                stop(e).is_some_and(|stop| e + stop.len() + after == words.len())
+                    && words[1..e - 1].iter().any(is_sep)
+            })
             .unwrap_or(words.len());
         Err(places::split_error(&words[..end]))
     }
@@ -1263,7 +1285,11 @@ impl Parser<'_> {
             None if is_time(name) => self.pos,
             _ => return Ok(None),
         };
-        let opens = |word: &str| matches!(word, "from" | "between" | "to");
+        let opens = |word: &str| {
+            ["from", "between", "to"]
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
+        };
         if !matches!(self.toks.get(opener), Some(Tok::Ident(w)) if opens(w)) {
             return Ok(None);
         }
@@ -1279,7 +1305,7 @@ impl Parser<'_> {
         }
         let start = self.pos;
         self.pos = opener;
-        if self.words_at(0, &["to"]) {
+        if self.words_at_any_case(0, &["to"]) {
             let name = words[..words.len() - tail.map_or(0, |(phrase, _)| phrase.len())].join(" ");
             let to = places::city(&name).ok_or_else(|| format!("unknown city '{name}'"))?;
             self.pos += 1 + words.len();
@@ -1296,7 +1322,7 @@ impl Parser<'_> {
             return Ok(None);
         };
         if let Some((phrase, _)) = tail
-            && self.words_at(0, phrase)
+            && self.words_at_any_case(0, phrase)
         {
             self.pos += phrase.len();
         }
@@ -1398,6 +1424,16 @@ impl Parser<'_> {
     }
 
     /// Whether the words `words` come `offset` tokens after the cursor.
+    /// [`Self::words_at`] in any case.
+    fn words_at_any_case(&self, offset: usize, words: &[&str]) -> bool {
+        let at = self.pos + offset;
+        self.toks.get(at..at + words.len()).is_some_and(|toks| {
+            toks.iter()
+                .zip(words)
+                .all(|(tok, word)| matches!(tok, Tok::Ident(w) if w.eq_ignore_ascii_case(word)))
+        })
+    }
+
     fn words_at(&self, offset: usize, words: &[&str]) -> bool {
         let at = self.pos + offset;
         self.toks.get(at..at + words.len()).is_some_and(|toks| {
@@ -1420,6 +1456,10 @@ impl Parser<'_> {
         }
         let (target, len) = match target_at(&self.toks[self.pos..]) {
             Some(found) => found,
+            // `K` was kelvin before it was a thousand.
+            None if name == "K" => {
+                return Err("unknown unit 'K' (K is a thousand; write kelvin)".into());
+            }
             None => return Err(format!("unknown unit '{name}'")),
         };
         self.pos += len;
@@ -1716,15 +1756,28 @@ impl Parser<'_> {
             return self.call_n(func);
         }
         // `sec` is a function only before `(`; alone it is the unit, as in `5 sec`.
-        // The new names are soft: with no `(` they are a variable, as `sec` is the unit.
+        // The new names are soft: with no `(` they are a variable, as `sec` is the unit,
+        // except before a number (`cbrt 27`): a name followed by a number reads nothing
+        // else. Not before `-`: `exp - 1` subtracts from a variable `exp`.
         if let Some(func) = Func::lookup(&name).filter(|_| {
             self.peek() == Some(&Tok::LParen)
-                || (Func::reserved(&name) && units::lookup(&name).is_none())
+                || ((Func::reserved(&name) || matches!(self.peek(), Some(Tok::Num(..))))
+                    && units::lookup(&name).is_none())
         }) {
             let (arg, depth) = match self.peek() {
                 Some(Tok::LParen) => {
                     self.pos += 1;
                     self.parenthesised()?
+                }
+                // `asin 1 in deg`: the result converts, the number is no inches (after an old
+                // name it is, as it was: `abs 12 in cm`).
+                Some(&Tok::Num(n, _))
+                    if !Func::reserved(&name)
+                        && matches!(self.toks.get(self.pos + 1), Some(Tok::Ident(w)) if w == "in")
+                        && target_at(&self.toks[self.pos + 2..]).is_some() =>
+                {
+                    self.pos += 1;
+                    (Expr::Lit(Value::plain(n)), 1)
                 }
                 // `tan in hex`: a function name with no number after it may be a colour.
                 Some(Tok::Num(..) | Tok::Minus) => self.call_arg()?,
@@ -1768,7 +1821,7 @@ impl Parser<'_> {
         }
         // `distance from Paris to Berlin`, `distance between Paris and Berlin`.
         if name == "distance"
-            && let Some((a, b)) = self.city_pair(&[&["in"]], 1)?
+            && let Some((a, b)) = self.city_pair(&[&["in"], &["as"], &["to"]], 1)?
         {
             return Ok((Expr::Distance(a, b), 1));
         }

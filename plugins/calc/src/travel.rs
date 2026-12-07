@@ -8,6 +8,8 @@
 //! first, once per rest, and is fetched from there. Answers, good or not, are kept for the
 //! session by (mode, from, to) to 4 decimals; a failed one is forgotten when the route is
 //! searched again, so that it is retried. Only the pending route's answer redraws its tile.
+//! One route request is in flight at a time, so that routes never take all of the host's
+//! concurrent requests from the rate feeds: a route due meanwhile is fetched once it answers.
 //!
 //! This module holds the state and decides; `lib.rs` makes the calls (timers, `http`,
 //! `location`), so that all of it runs in native tests.
@@ -221,12 +223,20 @@ impl Travel {
         self.due(&route).map_or(Next::Nothing, Next::Fetch)
     }
 
-    /// The key of `route` when it should be fetched: it has an origin, and no answer is
-    /// known or awaited.
+    /// The key of `route` when it should be fetched: it has an origin, no answer is known,
+    /// and no request is in flight (its own or another route's).
     fn due(&self, route: &Route) -> Option<Key> {
         let key = self.key(route)?;
-        let asked = self.requests.values().any(|k| *k == key);
-        (!asked && !self.cache.contains_key(&key)).then_some(key)
+        (self.requests.is_empty() && !self.cache.contains_key(&key)).then_some(key)
+    }
+
+    /// A request answered: the pending route's key, when it is due and waited only for that
+    /// (its search rested, and it is not waiting for the location).
+    pub fn next_due(&self) -> Option<Key> {
+        if self.rest.is_some() || self.locating {
+            return None;
+        }
+        self.pending.and_then(|route| self.due(&route))
     }
 
     /// The fetch of `key` started as `request`.
@@ -424,6 +434,52 @@ mod tests {
         assert_eq!(t.rested(), Next::Fetch(key));
         assert!(t.failed(key, "Routing request failed".into()));
         assert_eq!(t.shown(&route), "Routing request failed");
+    }
+
+    /// One route request at a time (the host's concurrent requests are shared with the rate
+    /// feeds): a route that rests while another's request is in flight is fetched once that
+    /// answers, if it is still the search's and its search has rested.
+    #[test]
+    fn one_route_request_at_a_time() {
+        let mut t = Travel::default();
+        let first = by_car(Some(PARIS));
+        let second = Route {
+            from: Some(BERLIN),
+            to: PARIS,
+            mode: Mode::Car,
+        };
+        t.searched(Some(first));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key);
+        assert!(t.searched(Some(second)));
+        assert_eq!(t.rested(), Next::Nothing);
+        assert_eq!(t.answered(1, parse(200, OK)), Some(false));
+        let due = t.next_due().expect("the second route");
+        assert_eq!(due, Key::new(Mode::Car, BERLIN, PARIS));
+        t.started(2, due);
+        assert_eq!(t.next_due(), None);
+        // A third route searched while the second is in flight waits for its rest first.
+        let third = by_car(Some(BERLIN));
+        assert!(t.searched(Some(third)));
+        t.rest = Some(9);
+        assert_eq!(t.answered(2, parse(200, OK)), Some(false));
+        assert_eq!(t.next_due(), None);
+        assert!(t.rest_fired(9));
+        assert!(matches!(t.rested(), Next::Fetch(_)));
+        // A route no longer searched is not fetched when the request in flight answers.
+        let mut t = Travel::default();
+        t.searched(Some(first));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key);
+        t.searched(Some(second));
+        assert_eq!(t.rested(), Next::Nothing);
+        t.searched(None);
+        t.answered(1, parse(200, OK));
+        assert_eq!(t.next_due(), None);
     }
 
     #[test]

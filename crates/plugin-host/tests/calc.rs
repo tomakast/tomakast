@@ -1625,6 +1625,36 @@ fn pad_and_search_stay_within_budget() {
     );
 }
 
+/// A city phrase reads each city's name from at most 5 words, so a 1 KiB one stays within
+/// the search budget. The first city query of a session builds the city table: its cost is
+/// printed, not held to the budget (it is paid once).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a timing test: run with --release")]
+fn city_phrases_stay_within_budget() {
+    let mut calc = start();
+    let started = Instant::now();
+    let items = calc.answers("distance from Paris to Berlin");
+    eprintln!(
+        "first city query (builds the table): {:?}",
+        started.elapsed()
+    );
+    assert_eq!(items.len(), 1);
+    let query = format!("distance from a{}", " to a".repeat(201));
+    assert!(query.len() <= 1024);
+    let best = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let answer = calc.search_answer(&query);
+            let took = start.elapsed();
+            assert!(answer.widgets.is_empty());
+            took
+        })
+        .min()
+        .unwrap();
+    eprintln!("1 KiB distance query, round trip through the core: {best:?}");
+    assert!(best <= Duration::from_millis(10), "took {best:?}");
+}
+
 /// "now" is in the zone the launcher tells (the user's choice or the computer's).
 #[test]
 fn now_uses_the_launchers_time_zone() {
@@ -2298,6 +2328,48 @@ fn refresh_now_fetches_both_feeds() {
     assert_eq!(told[0].title, "Rates updated");
 }
 
+/// After Refresh Currencies the search tile shows, and Copy Result copies, the answer at the
+/// new rates, not the one its params hold.
+#[test]
+fn refresh_now_updates_the_search_tile() {
+    let (responder, seen) = fake_rates();
+    let fetched = unix_now() - 60;
+    let old = [
+        (
+            "rates:fiat",
+            format!("{fetched} USD=1 EUR=0.92 RUB=80 GBP=0.79 JPY=150"),
+        ),
+        ("rates:crypto", format!("{fetched} BTC=67000 ETH=3500")),
+    ];
+    let mut calc = served(&old, responder);
+    let query = "100 usd in rub";
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("8 000.00 RUB"));
+    assert_eq!(texts(&calc.drawn("8 000.00 RUB", query))[2], "8 000.00 RUB");
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    calc.widget_event(ANSWER, refresh).unwrap();
+    wait_requests(&mut calc, &seen, 2);
+    settle_until(&mut calc, "the toast", |calc| {
+        !toasts(&calc.unsolicited).is_empty()
+    });
+    assert_eq!(toasts(&calc.unsolicited)[0].title, "Rates updated");
+    settle_until(&mut calc, "the tile at the new rate", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "9 312.50 RUB")
+    });
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    assert_eq!(
+        calc.widget_event(ANSWER, copy).unwrap(),
+        [Effect::CopyText("9 312.50 RUB".into())]
+    );
+}
+
 #[test]
 fn refresh_now_tells_when_it_fails() {
     let (responder, seen) = gated_rates(Arc::new(AtomicBool::new(false)));
@@ -2435,6 +2507,48 @@ fn travel_time_fetches_after_rest() {
     assert_eq!(param(&tile.params, "result"), Some(fetched));
     calc.settle(Duration::from_millis(400));
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// One route request at a time, so that routes never take the host's concurrent requests
+/// from the rate feeds: a route searched while another's request is in flight is fetched
+/// once that answers, and its tile shows the answer.
+#[test]
+fn route_requests_wait_for_the_one_in_flight() {
+    let open = Arc::new(AtomicBool::new(false));
+    let seen = Seen::default();
+    let (log, gate) = (Arc::clone(&seen), Arc::clone(&open));
+    let responder: Responder = Arc::new(move |_: &str, url: &str| {
+        if !url.starts_with(OSRM) {
+            return Err("offline".into());
+        }
+        log.lock().unwrap().push(url.to_owned());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gate.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok((200, OSRM_BODY.into()))
+    });
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.search_answer("time from Paris to Berlin by car");
+    settle_until(&mut calc, "the first request", |_| {
+        seen.lock().unwrap().len() == 1
+    });
+    let second = "time from Berlin to Paris by car";
+    calc.search_answer(second);
+    // Rested well past 300 ms: still the one request.
+    calc.settle(Duration::from_millis(600));
+    assert_eq!(seen.lock().unwrap().len(), 1, "{:?}", seen.lock().unwrap());
+    open.store(true, Ordering::SeqCst);
+    settle_until(&mut calc, "the second request", |_| {
+        seen.lock().unwrap().len() == 2
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("/driving/2."), "{requests:?}");
+    assert!(requests[1].contains("/driving/13."), "{requests:?}");
+    settle_until(&mut calc, "the second route's answer", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "10 h 47 min · 1 051 km")
+    });
 }
 
 /// `time to …` starts where the computer is: calc asks the launcher once the query rests,

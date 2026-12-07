@@ -193,6 +193,11 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Weekday(day, which) => Ok(Value::Moment(time::weekday(ctx, *day, *which)?)),
         Expr::Relative { duration, ago } => relative(env, ctx, duration, *ago),
         Expr::Interval(from, to) => between(env, ctx, from, to),
+        Expr::Later(base, span) => match eval(env, ctx, base)? {
+            moment @ Value::Moment(_) => moment_binary(Op::Add, moment, eval(env, ctx, span)?),
+            // What `in` said before it could add, as a variable holding no date says.
+            _ => Err("expected a unit after 'in'".into()),
+        },
         Expr::ZoneDiff(zone) => time::offset_diff(ctx, *zone),
         Expr::Stamp {
             seconds,
@@ -234,10 +239,17 @@ fn relative(env: &Env, ctx: &Context, duration: &Expr, ago: bool) -> Result<Valu
 const DAY: f64 = 86_400.0;
 
 /// `10pm to 2am` (a day later when the second clock time is earlier), `from 1 dec to 25 dec`,
-/// or `from 1700000000 to 1700003600` (unix seconds), as a duration.
+/// or `from 1700000000 to 1700003600` (unix seconds, from 2001 on: smaller numbers are no
+/// time), as a duration. A weekday at the end is the first on or after the start's date:
+/// `from monday to friday` is 4 days.
 fn between(env: &Env, ctx: &Context, from: &Expr, to: &Expr) -> Result<Value, String> {
     let clocks = matches!(from, Expr::Clock { .. }) && matches!(to, Expr::Clock { .. });
-    match (eval(env, ctx, from)?, eval(env, ctx, to)?) {
+    let start = eval(env, ctx, from)?;
+    let end = match (&start, coming_weekday(env, to)) {
+        (Value::Moment(a), Some(day)) if a.date_only => Value::Moment(time::weekday_from(*a, day)?),
+        _ => eval(env, ctx, to)?,
+    };
+    match (start, end) {
         (Value::Moment(a), Value::Moment(b)) => {
             let day = units::lookup("day").expect("`day` is a unit");
             let b = if clocks && b.unix < a.unix {
@@ -248,11 +260,20 @@ fn between(env: &Env, ctx: &Context, from: &Expr, to: &Expr) -> Result<Value, St
             Ok(time::between(b, a))
         }
         (a, b) => match (a.quantity(), b.quantity()) {
-            (Some((a, None)), Some((b, None))) => whole_duration(fin(b - a)?),
+            (Some((a, None)), Some((b, None))) if a >= UNIX_FROM && b >= UNIX_FROM => {
+                whole_duration(fin(b - a)?)
+            }
+            (Some((_, None)), Some((_, None))) => {
+                Err("'from … to' needs two dates or two unix times".into())
+            }
             _ => Err("'from … to' needs two dates or two numbers".into()),
         },
     }
 }
+
+/// The smallest number `from … to` reads as a unix time (2001-09-09): below it a number is
+/// more likely a year or a count (`from 2020 to 2026`, `from 1 to 10`).
+const UNIX_FROM: f64 = 1e9;
 
 /// `seconds` in the largest of days, hours, minutes and seconds that counts it whole.
 fn whole_duration(seconds: f64) -> Result<Value, String> {
@@ -819,6 +840,16 @@ pub fn time_word(name: &str) -> Option<Option<i64>> {
 fn relative_day(env: &Env, e: &Expr) -> Option<i64> {
     match e {
         Expr::Name(name) if !env.vars.contains_key(name) => time_word(name).flatten(),
+        _ => None,
+    }
+}
+
+/// The weekday of a weekday's name written alone (`friday`, not a variable of that name).
+fn coming_weekday(env: &Env, e: &Expr) -> Option<u8> {
+    match e {
+        Expr::Name(name) if !env.vars.contains_key(name) && time_word(name).is_none() => {
+            time::weekday_word(name)
+        }
         _ => None,
     }
 }

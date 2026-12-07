@@ -357,6 +357,14 @@ fn weekday_of(day_number: i64) -> i64 {
     (day_number + 3).rem_euclid(7)
 }
 
+/// The first `weekday` on or after the date `m`: `from monday to friday` ends on the Friday
+/// of that Monday's week.
+pub fn weekday_from(m: Moment, weekday: u8) -> Result<Moment, String> {
+    let from = day_number(&m).map_or(0, weekday_of);
+    let offset = (i64::from(weekday) - from).rem_euclid(7);
+    add(m, offset as f64, unit_named("day"))
+}
+
 /// Which day of a weekday's name: `monday` is the coming one (today included), `next
 /// monday` the one in the next Monday-to-Sunday week, `last monday` in the previous one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

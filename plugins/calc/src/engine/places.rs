@@ -42,20 +42,39 @@ pub fn km((lat_a, lon_a): Point, (lat_b, lon_b): Point) -> f64 {
     cities::km(lat_a, lon_a, lat_b, lon_b)
 }
 
-fn splits(words: &[String]) -> impl Iterator<Item = usize> + '_ {
-    (1..words.len().saturating_sub(1)).filter(|&i| matches!(words[i].as_str(), "to" | "and"))
+/// The most words (not counting hyphens) a city's name is read from. No main name in the
+/// table has more, and it bounds the work of trying every end and split of a long query.
+const MAX_WORDS: usize = 5;
+
+/// The words of `part`, not counting the hyphens (`Rostov-on-Don` is three).
+fn word_count(part: &[String]) -> usize {
+    part.iter().filter(|w| *w != "-").count()
 }
 
-/// Two cities written `A to B` or `A and B` (the words after `from` / `between`). Every
-/// `to` / `and` is tried as the split and the first that names two cities wins, so a city
-/// whose name holds one of those words still works.
-pub fn split_cities(words: &[String]) -> Option<(Point, Point)> {
-    splits(words).find_map(|i| {
-        Some((
-            city(&words[..i].join(" "))?,
-            city(&words[i + 1..].join(" "))?,
-        ))
+fn splits(words: &[String]) -> impl Iterator<Item = usize> + '_ {
+    (1..words.len().saturating_sub(1)).filter(|&i| {
+        ["to", "and"]
+            .iter()
+            .any(|w| words[i].eq_ignore_ascii_case(w))
     })
+}
+
+/// Two cities written `A to B` or `A and B` (the words after `from` / `between`), each of
+/// at most [`MAX_WORDS`] words. Every `to` / `and` is tried as the split and the first that
+/// names two cities wins, so a city whose name holds one of those words still works.
+pub fn split_cities(words: &[String]) -> Option<(Point, Point)> {
+    if word_count(words) > 2 * MAX_WORDS + 1 {
+        return None;
+    }
+    splits(words)
+        .filter(|&i| word_count(&words[..i]) <= MAX_WORDS)
+        .filter(|&i| word_count(&words[i + 1..]) <= MAX_WORDS)
+        .find_map(|i| {
+            Some((
+                city(&words[..i].join(" "))?,
+                city(&words[i + 1..].join(" "))?,
+            ))
+        })
 }
 
 /// Why `words` name no two cities: the first part that is not a city, or the missing split.

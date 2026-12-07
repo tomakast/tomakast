@@ -324,6 +324,7 @@ fn is_mathy(e: &Expr) -> bool {
         | Expr::Weekday(..)
         | Expr::Relative { .. }
         | Expr::Interval(..)
+        | Expr::Later(..)
         | Expr::ZoneDiff(_)
         | Expr::Stamp { .. } => true,
         Expr::Name(name) => {
@@ -509,10 +510,35 @@ mod tests {
         assert!((630.0..640.0).contains(&km("distance from Москва to Санкт-Петербург")));
         assert!((5560.0..5590.0).contains(&km("distance from New York to London")));
         assert!(one("distance from Paris to Berlin in mi").ends_with(" mi"));
-        table(&[(
-            "distance from Paris to Nowhereville",
-            "error: unknown city 'Nowhereville'",
-        )]);
+        // `as` and `to` convert as `in` does.
+        let paris_berlin_mi = one("distance from Paris to Berlin in mi");
+        for q in [
+            "distance from Paris to Berlin as mi",
+            "distance from Paris to Berlin to mi",
+            "distance between Paris and Berlin to mi",
+        ] {
+            assert_eq!(one(q), paris_berlin_mi, "{q}");
+        }
+        assert_eq!(
+            eval_query("distance from Paris to Berlin to mi", &ctx()).map(|v| format(&v)),
+            Some(paris_berlin_mi)
+        );
+        let nearest = one("distance from Paris to Berlin to nearest 10");
+        assert!(nearest.ends_with("0 km"), "{nearest}");
+        table(&[
+            (
+                "distance from Paris to Nowhereville",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "distance from Paris to Nowhereville to mi",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "distance from Paris to Nowhereville as mi",
+                "error: unknown city 'Nowhereville'",
+            ),
+        ]);
         assert_eq!(run("distance = 5\ndistance * 2"), ["distance = 5", "10"]);
     }
 
@@ -533,9 +559,19 @@ mod tests {
             // The head words in any case, as `Time to Berlin` is read.
             "Time to Berlin by car",
             "Driving Time from Paris to Berlin",
+            // The mode and the other words of the phrase too.
+            "TIME FROM PARIS TO BERLIN BY CAR",
+            "time from Paris to Berlin By Bicycle",
+            "Time To Berlin On Foot",
+            "WALKING TIME BETWEEN PARIS AND BERLIN",
+            "time from Paris to Berlin Walking",
         ] {
             assert!(route(q).is_some(), "{q}");
         }
+        assert_eq!(
+            route("TIME FROM PARIS TO BERLIN BY CAR"),
+            route("time from Paris to Berlin by car")
+        );
         assert!(route("time to Berlin").is_none());
         assert!(route("Time to Berlin").is_none());
         assert_eq!(
@@ -660,6 +696,23 @@ mod tests {
             run("sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)"),
             ["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"]
         );
+        // A variable before `-` keeps its reading.
+        assert_eq!(run("exp = 2\nexp - 1"), ["exp = 2", "1"]);
+    }
+
+    #[test]
+    fn new_function_names_take_a_bare_number() {
+        table(&[
+            ("cbrt 27", "3"),
+            ("log2 8", "3"),
+            ("exp 0", "1"),
+            ("asin 1 in deg", "90 deg"),
+            ("sinh 0", "0"),
+            // After an old name the number before `in` is still inches.
+            ("abs 12 in cm", "30.48 cm"),
+            ("floor 12.5 in cm", "30.48 cm"),
+            ("sqrt 16 in hex", "0x4"),
+        ]);
     }
 
     #[test]
@@ -1017,6 +1070,12 @@ mod tests {
             ("100 f to c", "37.77777778 °C"),
             ("20 celsius in fahrenheit", "68 °F"),
             ("5 C in km", "error: cannot convert °C to km"),
+            // `K` is a thousand: the error says how to write the unit, shown `K`.
+            (
+                "20 C in K",
+                "error: unknown unit 'K' (K is a thousand; write kelvin)",
+            ),
+            ("20 C in kelvin", "293.15 K"),
         ]);
     }
 
@@ -1325,6 +1384,15 @@ mod tests {
             .unwrap();
     }
 
+    /// A `Value` and an `Expr` are on every frame of the recursive parser and evaluator, and
+    /// the guest's stack is small (see `pathological_inputs_do_not_panic`): a variant that
+    /// grows them grows every frame. Box it rather than raise these.
+    #[test]
+    fn values_and_expressions_stay_small() {
+        assert_eq!(std::mem::size_of::<Value>(), 80);
+        assert_eq!(std::mem::size_of::<parser::Expr>(), 80);
+    }
+
     fn pathological_inputs() {
         let inputs = [
             "9^9^9^9".to_string(),
@@ -1355,6 +1423,9 @@ mod tests {
             format!("1{}", " mod 7".repeat(170)),
             format!("2{}", "^2".repeat(500)),
             format!("{}1{}", "sqrt(".repeat(63), ")".repeat(63)),
+            format!("{}1{}", "2(".repeat(63), ")".repeat(63)),
+            format!("{}1{}", "5! * (".repeat(63), ")".repeat(63)),
+            format!("{}2{}", "(2)(".repeat(63), ")".repeat(63)),
             format!("0x{}", "f".repeat(1000)),
             "°".repeat(500),
             "x/".repeat(511) + "x",
@@ -1539,9 +1610,10 @@ mod tests {
                 "workdays = 1 h\nworkdays in min",
                 ["workdays = 1 h", "60 min"],
             ),
+            // The variable is no date: `in` is the conversion it was on main.
             (
                 "friday = 3\nfriday in 2 weeks",
-                ["friday = 3", "error: cannot add a number and week"],
+                ["friday = 3", "error: expected a unit after 'in'"],
             ),
         ] {
             assert_eq!(run(text), want, "sheet: {text:?}");
@@ -1593,6 +1665,62 @@ mod tests {
             ),
             ("in 3 km", "error: 'in' is a unit; put a number before it"),
         ]);
+    }
+
+    /// `from A to B` reads numbers only as unix times, a weekday at the end from the start,
+    /// and ISO timestamps on both sides.
+    #[test]
+    fn from_to_reads_only_plausible_ends() {
+        table(&[
+            ("from monday to friday", "4 days"),
+            ("from friday to monday", "3 days"),
+            ("from monday to monday", "0 days"),
+            ("from 2024-03-15T10:00Z to 2024-03-16T10:00Z", "1 day"),
+            ("from 1700000000 to 1700003600", "1 h"),
+            (
+                "from 2020 to 2026",
+                "error: 'from … to' needs two dates or two unix times",
+            ),
+            (
+                "from 1 to 10",
+                "error: 'from … to' needs two dates or two unix times",
+            ),
+        ]);
+        for q in ["from 2020 to 2026", "from 1 to 10", "from 5 to 1700000000"] {
+            assert_eq!(eval_query(q, &ctx()), None, "query: {q:?}");
+        }
+    }
+
+    /// `in <duration>` adds only to a moment; after anything else `in` is the conversion it
+    /// was, which a duration cannot follow.
+    #[test]
+    fn in_a_duration_adds_only_to_a_moment() {
+        table(&[
+            ("monday in 3 weeks", "Mon, 14 Dec 2026"),
+            ("now in 2 h", "Thu, 19 Nov 2026, 19:42 MSK"),
+            ("today + 1 day in 2 days", "Sun, 22 Nov 2026"),
+            ("31 dec in 1 week", "Thu, 7 Jan 2027"),
+            ("60 min in 1 h", "error: expected a unit after 'in'"),
+            ("1 day in 24 h", "error: expected a unit after 'in'"),
+            ("(2 + 3) in 2 h", "error: expected a unit after 'in'"),
+        ]);
+        assert_eq!(
+            run("x = 5\nx in 2 h"),
+            ["x = 5", "error: expected a unit after 'in'"]
+        );
+        // A variable holding a date adds, one holding a duration does not.
+        assert_eq!(
+            run("d = 31 dec\nd in 1 week\nspan = 60 min\nspan in 1 h"),
+            [
+                "d = Thu, 31 Dec 2026",
+                "Thu, 7 Jan 2027",
+                "span = 60 min",
+                "error: expected a unit after 'in'"
+            ]
+        );
+        for q in ["60 min in 1 h", "1 day in 24 h"] {
+            assert_eq!(eval_query(q, &ctx()), None, "query: {q:?}");
+        }
     }
 
     #[test]
@@ -2085,10 +2213,21 @@ mod tests {
             format!("{}1{}", "(".repeat(64), ")".repeat(64)),
             "9".repeat(1024),
             "x/".repeat(511) + "x",
+            // City phrases: every end and split of the words is tried, each name at most 5
+            // words long. (The city table is built on first use, before the clock starts.)
+            format!("distance from a{}", " to a".repeat(201)),
+            format!("distance from Paris{}", " to Paris".repeat(111)),
+            format!("distance between a{}", " and a".repeat(167)),
+            format!("time from a{} by car", " to a".repeat(201)),
+            format!("distance from Paris to Berlin{}", " in mi".repeat(165)),
         ] {
+            assert!(query.len() <= 1024, "{}", query.len());
+            let _ = places::city("Paris");
             let started = Instant::now();
             let _ = eval_query(&query, &ctx);
-            assert!(started.elapsed().as_micros() < 10_000, "slow: {query:.40?}");
+            let took = started.elapsed().as_micros();
+            eprintln!("{took} us: {}", &query[..40.min(query.len())]);
+            assert!(took < 10_000, "slow: {query:.40?}");
         }
     }
 

@@ -177,11 +177,13 @@ pub fn last_route() -> Option<Route> {
     LAST.with_borrow(|last| last.as_ref().and_then(|(_, parts)| parts.route))
 }
 
-/// What the search tile's Copy Result copies when `input` is a route: its travel time once
-/// fetched, else the straight-line distance; `None` for any other input.
-pub fn route_copy(input: &str, ctx: &Context) -> Option<String> {
+/// What the search tile's Copy Result copies when its params may be stale: a route's travel
+/// time once fetched (else the straight-line distance), a currency answer at the rates held
+/// now; `None` for any other input.
+pub fn live_copy(input: &str, ctx: &Context) -> Option<String> {
     match engine::eval_query(input, ctx)? {
         Value::Route(route) => Some(travel::with(|t| t.copied(&route))),
+        value if used_rates(ctx) => Some(engine::format(&value)),
         _ => None,
     }
 }
@@ -332,9 +334,10 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
 /// the right.
 ///
 /// A search tile (with a query) shows the params, what search computed and Enter copies
-/// (`now` moves on, rates change); its captions are those of the last search answer when
-/// the params are its, else the query is read again. A route's tile is read again on every
-/// draw: it shows its travel time as fetched by now. A Home tile (no query) shows
+/// (`now` moves on); its captions are those of the last search answer when the params are
+/// its, else the query is read again. A route's tile, and one that used exchange rates, is
+/// read again on every draw: it shows its travel time as fetched by now, or the answer at
+/// the rates held now (Refresh Currencies redraws it). A Home tile (no query) shows
 /// [`home_parts`], and its frame's actions ([`HOME_ACTIONS`]) copy that.
 pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, String> {
     let no_answer = || "no answer".to_owned();
@@ -351,12 +354,12 @@ pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, S
             .map(|(_, parts)| parts.clone())
     });
     let parts = match searched {
-        Some(parts) if parts.route.is_none() => parts,
-        // Its travel time may have come since.
-        Some(_) => answer_parts(input, ctx).ok_or_else(no_answer)?,
+        Some(parts) if parts.route.is_none() && !parts.rates => parts,
+        // Its travel time may have come since, or new rates.
+        Some(parts) => answer_parts(input, ctx).unwrap_or(parts),
         None => answer_parts(query, ctx).ok_or_else(no_answer)?,
     };
-    if parts.route.is_some() {
+    if parts.route.is_some() || parts.rates {
         let result = parts.result.clone();
         return draw_answer(&result, input, parts);
     }
@@ -950,37 +953,42 @@ mod tests {
     #[test]
     fn the_tile_draws_what_search_computed() {
         // The params are what Enter copies: the tile shows them, even if the query would
-        // evaluate to something else by now (`now`, new rates).
+        // evaluate to something else by now (`now`; a currency answer is read again).
         let frame = answer_tile(&tile_ctx(Some("2+2"), Some(("5", "2+2"))), &ctx()).unwrap();
         let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
         assert_eq!(shown, ["2+2", "Expression", "5", "Number"]);
     }
 
-    /// The tile's captions are what search read: rendered later, with newer rates, it still
-    /// says the rates its result came from were old. Other params are read again.
+    /// A currency answer's tile is read again on every draw: rendered later, with newer
+    /// rates (Refresh Currencies), it shows the result and the caption of those rates, and
+    /// Copy Result copies that result.
     #[test]
-    fn the_tile_keeps_the_captions_search_computed() {
+    fn the_tile_reads_a_currency_answer_again() {
         let now = 1_795_099_320;
-        let rates = |fetched| Rates {
+        let rates = |fetched, eur| Rates {
             fiat: Some(Table {
                 fetched,
-                values: [("EUR", 2.0)].into_iter().collect(),
+                values: [("EUR", eur)].into_iter().collect(),
             }),
             crypto: None,
         };
-        let (old, fresh) = (rates(now - 3 * 86_400), rates(now - 60));
+        let (old, fresh) = (rates(now - 3 * 86_400, 2.0), rates(now - 60, 4.0));
         let at_search = Context::new(now, zones::utc(), &old);
         let later = Context::new(now, zones::utc(), &fresh);
         let query = "1 eur in usd";
         let answer = answer(query, &at_search).unwrap().expect("an answer");
-
         let shown = tile_params(&answer.params).unwrap();
+        assert_eq!(shown.0, "0.50 USD");
+        let frame = answer_tile(&tile_ctx(Some(query), Some(shown)), &at_search).unwrap();
+        assert_eq!(texts(&frame)[1].text, "rates from 3 days ago");
+
         let frame = answer_tile(&tile_ctx(Some(query), Some(shown)), &later).unwrap();
 
-        assert_eq!(texts(&frame)[1].text, "rates from 3 days ago");
-        let other =
-            answer_tile(&tile_ctx(Some(query), Some(("9", "1 eur in usd"))), &later).unwrap();
-        assert_eq!(texts(&other)[1].text, "Conversion");
+        let drawn: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
+        assert_eq!(drawn, [query, "Conversion", "0.25 USD", "Currency"]);
+        assert_eq!(live_copy(query, &later).as_deref(), Some("0.25 USD"));
+        let plain = Context::new(now, zones::utc(), &fresh);
+        assert_eq!(live_copy("2+2", &plain), None);
     }
 
     #[test]
@@ -1483,7 +1491,7 @@ mod tests {
         assert_eq!(param(&shown.params, RESULT), Some("…"));
         let route = last_route().expect("the search's route");
         // Before the answer, Copy Result copies the straight-line distance.
-        let straight = route_copy(q, &ctx()).unwrap();
+        let straight = live_copy(q, &ctx()).unwrap();
         assert!(a.input_caption.starts_with(&straight), "{straight}");
         travel::with(|t| {
             t.searched(Some(route));
@@ -1503,11 +1511,11 @@ mod tests {
         let shown: Vec<&str> = texts(&frame).iter().map(|t| t.text.as_str()).collect();
         assert_eq!(shown[2..], ["10 h 47 min · 1 051 km", "Driving"]);
         assert_eq!(
-            route_copy(q, &ctx()).as_deref(),
+            live_copy(q, &ctx()).as_deref(),
             Some("10 h 47 min · 1 051 km")
         );
         assert_eq!(raw_for(q, &ctx()), None);
-        assert_eq!(route_copy("2+2", &ctx()), None);
+        assert_eq!(live_copy("2+2", &ctx()), None);
         // On Home: the straight-line distance, and why there is no time.
         let home = home_parts("…", q, &ctx());
         assert_eq!(home.result, straight);
