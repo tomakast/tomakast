@@ -35,13 +35,18 @@ thread_local! {
 /// `St` or `St.` is also tried with the other two, as the list may write any of them; such a
 /// spelling wins when the written name is no city's, or when it finds a city at least
 /// [`NAMESAKE`] times as populous: `St. Petersburg` is Saint Petersburg, Russia (5.4 M), not
-/// St. Petersburg, Florida (0.26 M).
-pub fn city(text: &str) -> Option<Point> {
+/// St. Petersburg, Florida (0.26 M). With a `country` (ISO code) only its cities are tried:
+/// `St. Petersburg, US` is the one in Florida.
+pub fn city(text: &str, country: Option<&str>) -> Option<Point> {
     CITIES.with(|cities| {
         let cities = cities.get_or_init(Cities::builtin);
-        let written = cities.find_with_population(text);
+        let find = |name: &str| match country {
+            Some(code) => cities.find_in(name, code),
+            None => cities.find_with_population(name),
+        };
+        let written = find(text);
         let other = saints(text)
-            .filter_map(|name| cities.find_with_population(&name))
+            .filter_map(|name| find(&name))
             .reduce(|best, next| if next.1 > best.1 { next } else { best });
         let (place, _) = match (written, other) {
             (Some(w), Some(o)) if o.1 >= w.1.saturating_mul(NAMESAKE) => o,
@@ -69,12 +74,30 @@ fn saints(text: &str) -> impl Iterator<Item = String> {
         .map(move |prefix| format!("{prefix} {rest}"))
 }
 
-/// The city named by `words`, read from at most [`MAX_WORDS`] of them (more name none).
+/// The city named by `words`, read from at most [`MAX_WORDS`] of them (more name none),
+/// and after a comma, a country's code: `St. Petersburg , US` (the words as read).
 pub fn city_of(words: &[String]) -> Option<Point> {
-    if word_count(words) > MAX_WORDS {
+    let (name, country) = match words {
+        [name @ .., comma, code] if comma == "," => (name, Some(country_code(code)?)),
+        _ => (words, None),
+    };
+    if name.is_empty() || name.iter().any(|w| w == ",") || word_count(name) > MAX_WORDS {
         return None;
     }
-    city(&words.join(" "))
+    city(&name.join(" "), country.as_deref())
+}
+
+/// The ISO code a word after a city's comma stands for: two letters of any case, or `USA`
+/// and `UK`.
+pub fn country_code(word: &str) -> Option<String> {
+    match word.to_ascii_uppercase().as_str() {
+        "USA" => Some("US".into()),
+        "UK" => Some("GB".into()),
+        code if code.len() == 2 && code.chars().all(|c| c.is_ascii_uppercase()) => {
+            Some(code.into())
+        }
+        _ => None,
+    }
 }
 
 /// The great-circle distance between two places, in km.
@@ -82,13 +105,23 @@ pub fn km((lat_a, lon_a): Point, (lat_b, lon_b): Point) -> f64 {
     cities::km(lat_a, lon_a, lat_b, lon_b)
 }
 
+/// `words` as a message shows them: `St. Petersburg, US`.
+pub fn shown(words: &[String]) -> String {
+    words.join(" ").replace(" , ", ", ")
+}
+
 /// The most words (not counting hyphens) a city's name is read from. No main name in the
 /// table has more, and it bounds the work of trying every end and split of a long query.
 const MAX_WORDS: usize = 5;
 
-/// The words of `part`, not counting the hyphens (`Rostov-on-Don` is three).
+/// The words of `part`, not counting the hyphens (`Rostov-on-Don` is three) or a country
+/// (`, US`).
 fn word_count(part: &[String]) -> usize {
-    part.iter().filter(|w| *w != "-").count()
+    let name = match part {
+        [name @ .., comma, _] if comma == "," => name,
+        _ => part,
+    };
+    name.iter().filter(|w| *w != "-").count()
 }
 
 fn splits(words: &[String]) -> impl Iterator<Item = usize> + '_ {
@@ -103,7 +136,7 @@ fn splits(words: &[String]) -> impl Iterator<Item = usize> + '_ {
 /// at most [`MAX_WORDS`] words. Every `to` / `and` is tried as the split and the first that
 /// names two cities wins, so a city whose name holds one of those words still works.
 pub fn split_cities(words: &[String]) -> Option<(Point, Point)> {
-    if word_count(words) > 2 * MAX_WORDS + 1 {
+    if word_count(words) > 2 * (MAX_WORDS + 2) + 1 {
         return None;
     }
     splits(words).find_map(|i| Some((city_of(&words[..i])?, city_of(&words[i + 1..])?)))
@@ -125,7 +158,7 @@ pub fn split_error(words: &[String]) -> String {
     };
     for part in [&words[..i], &words[i + 1..]] {
         if city_of(part).is_none() {
-            return format!("unknown city '{}'", part.join(" "));
+            return format!("unknown city '{}'", shown(part));
         }
     }
     "unknown city".into()

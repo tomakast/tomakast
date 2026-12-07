@@ -2232,7 +2232,7 @@ mod tests {
             format!("distance from Paris to Berlin{}", " in mi".repeat(165)),
         ] {
             assert!(query.len() <= 1024, "{}", query.len());
-            let _ = places::city("Paris");
+            let _ = places::city("Paris", None);
             let started = Instant::now();
             let _ = eval_query(&query, &ctx);
             let took = started.elapsed().as_micros();
@@ -3015,6 +3015,40 @@ mod tests {
         let petersburg = km("distance from St. Petersburg to Moscow");
         assert!((600.0..660.0).contains(&petersburg), "{petersburg}");
         assert_eq!(km("distance from Saint Petersburg to Moscow"), petersburg);
+        // A country's code after a comma picks among cities of one name, so the smaller of
+        // two is reached too: Florida's St. Petersburg, Alabama's Birmingham.
+        let florida = km("distance from St. Petersburg, US to Tampa");
+        assert!((20.0..40.0).contains(&florida), "{florida}");
+        assert_eq!(km("distance from st petersburg, usa to tampa"), florida);
+        assert_eq!(
+            km("distance from Saint Petersburg, RU to Moscow"),
+            petersburg
+        );
+        let birmingham = km("distance from Birmingham to London");
+        assert_eq!(km("distance from Birmingham, UK to London, GB"), birmingham);
+        let alabama = km("distance between Birmingham, US and London");
+        assert!((6850.0..7050.0).contains(&alabama), "{alabama}");
+        assert!(matches!(
+            eval_query("time from St. Petersburg, US to Tampa by car", &ctx()),
+            Some(Value::Route(_))
+        ));
+        table(&[
+            (
+                "distance from Berlin, FR to Paris",
+                "error: unknown city 'Berlin, FR'",
+            ),
+            (
+                "time to Berlin, FR by car",
+                "error: unknown city 'Berlin, FR'",
+            ),
+        ]);
+        // A comma before no country's code still ends the phrase, as between arguments.
+        let paris_berlin = km("distance from Paris to Berlin");
+        assert_eq!(
+            one("max(distance from Paris to Berlin, 100 km)"),
+            one("distance from Paris to Berlin")
+        );
+        assert!(paris_berlin > 100.0);
         let xian = km("distance from Xi'an to Beijing");
         assert!((900.0..930.0).contains(&xian), "{xian}");
         assert_eq!(km("distance from Xi’an to Beijing"), xian);
