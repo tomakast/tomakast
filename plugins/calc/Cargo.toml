@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # The engine is hand-written: no parser crates, so the wasm stays small.
 [dependencies]
 tomakast-plugin = { path = "../../crates/plugin-sdk" }
+tomakast-places = { path = "../../crates/places" }
 # Dates and time zones, with the tz database bundled (no `tz-system`: native tests and the
 # wasm read the same data on every OS).
 jiff = { version = "1.0.1", default-features = false, features = ["std", "tzdb-bundle-always"] }

@@ -18,6 +18,7 @@
 use super::color::{self, Form};
 use super::currency;
 use super::lexer::Tok;
+use super::places;
 use super::time::{self, Current, Which};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
@@ -243,6 +244,9 @@ pub enum Expr {
     },
     /// An operation on colours and its operands, in the order written (see [`ColorOp`]).
     ColorOp(ColorOp, Vec<Expr>),
+    /// `distance from Paris to Berlin`: the great-circle distance between two places
+    /// (latitude, longitude), in km.
+    Distance((f64, f64), (f64, f64)),
 }
 
 /// An operation on colours; each variant names its operands in [`Expr::ColorOp`], in order.
@@ -1171,6 +1175,46 @@ impl Parser<'_> {
         Ok(None)
     }
 
+    /// After a phrase word (`distance`): `from A to B` or `between A and B`, two cities of
+    /// any case and any number of words, up to the end or an `in <unit>`; `None` when
+    /// neither opener and a `to`/`and` follow, so that a variable of that name is read. An
+    /// error names the city that is unknown.
+    fn city_pair(&mut self) -> Result<Option<(places::Point, places::Point)>, String> {
+        let from = self.words_at(0, &["from"]);
+        if !(from || self.words_at(0, &["between"])) {
+            return Ok(None);
+        }
+        let words: Vec<String> = self.toks[self.pos + 1..]
+            .iter()
+            .map_while(|tok| match tok {
+                Tok::Ident(w) => Some(w.clone()),
+                Tok::Num(_, text) => Some(text.clone()),
+                Tok::Minus => Some("-".into()),
+                _ => None,
+            })
+            .collect();
+        let sep = if from { "to" } else { "and" };
+        if !words.iter().skip(1).any(|w| w == sep) {
+            return Ok(None);
+        }
+        // The second city ends at the end, or before an `in` (the unit it converts to);
+        // the longest reading wins.
+        let ends = (0..=words.len())
+            .rev()
+            .filter(|&e| e == words.len() || words[e] == "in");
+        for end in ends {
+            if let Some(pair) = places::split_cities(&words[..end]) {
+                self.pos += 1 + end;
+                return Ok(Some(pair));
+            }
+        }
+        let end = match words.iter().rposition(|w| w == "in") {
+            Some(e) if e > 0 && e + 2 == words.len() => e,
+            _ => words.len(),
+        };
+        Err(places::split_error(&words[..end]))
+    }
+
     /// The colour operations that start with a word (`name`, just read): `lighten X by P`,
     /// `darken`, `saturate`, `desaturate`, `invert X`, `complementary X`, `mix [P] X and Y`,
     /// `contrast X on Y`, `hue of X` (and `saturation`, `lightness`, `alpha`). Each operand
@@ -1628,6 +1672,12 @@ impl Parser<'_> {
         }
         if let Some(found) = self.color_verb(&name)? {
             return Ok(found);
+        }
+        // `distance from Paris to Berlin`, `distance between Paris and Berlin`.
+        if name == "distance"
+            && let Some((a, b)) = self.city_pair()?
+        {
+            return Ok((Expr::Distance(a, b), 1));
         }
         // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
         if name == "transfer" && self.value_at(0) && self.word_later("at", "") {
