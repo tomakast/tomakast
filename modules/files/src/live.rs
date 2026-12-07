@@ -1620,6 +1620,21 @@ mod tests {
         assert!(!skipped(&rules, Path::new("/h/p/target")));
         assert!(!skipped(&rules, Path::new("/h")));
 
+        // With a cloud root, the rest of `~/Library` is still left out.
+        let cloud = Coverage {
+            cloud: vec![CloudRoot {
+                path: home.join("Library/Mobile Documents/com~apple~CloudDocs"),
+                shown: "iCloud Drive".into(),
+            }],
+            ..c.clone()
+        };
+        let with_cloud = Rules::new(&cloud, home);
+        assert!(skipped(&with_cloud, &home.join("Library/Caches/c")));
+        assert!(!skipped(
+            &with_cloud,
+            &home.join("Library/Mobile Documents/com~apple~CloudDocs/a.txt")
+        ));
+
         let hidden = Rules::new(&Coverage { hidden: true, ..c }, home);
         assert!(!skipped(&hidden, Path::new("/h/.cache/x")));
     }

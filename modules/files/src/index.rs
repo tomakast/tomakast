@@ -183,8 +183,17 @@ impl FileIndex {
         // per-thread arenas after the walk (150 MB and more instead of 50 MB for 450k entries
         // in the bench). Paths are gathered as bytes in one buffer, not one allocation each.
         let mut batch = Batch::default();
-        for entry in builder.build().flatten() {
-            batch.push(&entry);
+        // Entries the walker could not read are dropped, a dataless iCloud folder (EDEADLK)
+        // among them; they are counted, not each one logged.
+        let mut unlisted = 0usize;
+        for entry in builder.build() {
+            match entry {
+                Ok(entry) => batch.push(&entry),
+                Err(_) => unlisted += 1,
+            }
+        }
+        if unlisted > 0 {
+            tracing::debug!("files: {unlisted} folders could not be listed");
         }
         let mut order: Vec<u32> = (0..batch.found.len() as u32).collect();
         let bytes = |&f: &u32| batch.bytes(f as usize);
@@ -1344,6 +1353,18 @@ mod tests {
             .filter(|p| p.starts_with(home.join("Library")))
             .collect();
         assert_eq!(library, [&drive.path, &a]);
+
+        // The live path: the same rules on a change.
+        let rules = Rules::new(&c, home);
+        let mut idx = idx;
+        let new = drive.path.join("new.txt");
+        touch(&new);
+        idx.upsert(&new, &rules);
+        assert!(idx.id_of(&new).is_some());
+        let cache = home.join("Library/Caches/c");
+        touch(&cache);
+        idx.upsert(&cache, &rules);
+        assert!(idx.id_of(&cache).is_none());
     }
 
     #[test]

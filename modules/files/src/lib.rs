@@ -1235,7 +1235,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn package_is_shown_as_a_file() {
-        use tomakast_platform::file_icons::{IconSource, icon_source};
         let env = Env::new();
         let inner = env.touch("apps/Fireworks.app/Contents/Info.plist");
         let app = env.home.join("apps/Fireworks.app");
@@ -1245,11 +1244,20 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, item_id(&app));
         assert_eq!(items[0].kind, ItemKind::File);
-        // Its own icon, not its type's.
-        assert_eq!(
-            icon_source(&app, true, false, &env.home),
-            IconSource::Path(app.clone())
-        );
+        // Its own icon, not a plain folder's: the PNG the item carries is the one rendered for
+        // the app itself (the file name is a hash of what the system was asked for).
+        let rendered = |path: &Path, is_dir: bool| {
+            let icons = tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"));
+            icons
+                .icon(path, is_dir, cloud::is_dataless_at(path), &env.home)
+                .and_then(|png| png.file_name().map(|n| n.to_owned()))
+        };
+        let Some(Icon::File(png)) = &items[0].icon else {
+            panic!("{:?}", items[0].icon);
+        };
+        let shown = png.file_name().map(|n| n.to_owned());
+        assert_eq!(shown, rendered(&app, true));
+        assert_ne!(shown, rendered(&env.home.join("apps/Plain"), true));
     }
 
     #[test]

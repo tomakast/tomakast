@@ -169,6 +169,10 @@ impl Rules {
 
     /// [`is_package`], the last answer remembered.
     fn in_package(&self, folder: &Path) -> bool {
+        // Packages are a macOS notion: no lock, no stat elsewhere.
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
         // Most folders are let through here, before any lock.
         if folder.extension().is_none() {
             return false;
