@@ -1610,6 +1610,7 @@ impl LauncherView {
         let Some((target, actions)) = self.selection() else {
             return;
         };
+        let has_preview = self.previews(&target, actions);
         let mut entries: Vec<PanelEntry> =
             actions.iter().cloned().map(PanelEntry::Action).collect();
         if let PanelTarget::Tile(key) = &target
@@ -1644,6 +1645,9 @@ impl LauncherView {
         let mut panel = ActionPanel::new(target, entries, window, cx);
         if on_pad {
             panel = panel.with_first_keys(shortcut::submit_chips());
+        }
+        if has_preview {
+            panel = panel.with_preview();
         }
         self.panel = Some(panel);
         cx.notify();
@@ -1682,6 +1686,7 @@ impl LauncherView {
             return;
         };
         let target = panel.target.clone();
+        let has_preview = panel.has_preview();
         match entry {
             PanelEntry::Action(action) if action.id == hotkeys::ASSIGN_HOTKEY => {
                 if let PanelTarget::Root(item) = target {
@@ -1689,7 +1694,7 @@ impl LauncherView {
                 }
             }
             // As the preview key opens it.
-            PanelEntry::Action(action) if action.id == PREVIEW_ACTION => {
+            PanelEntry::Action(action) if has_preview && action.id == PREVIEW_ACTION => {
                 self.close_panel(window, cx);
                 self.open_preview(target, cx);
             }
@@ -2091,10 +2096,13 @@ impl Render for LauncherView {
         }
         // The preview, while the selection has one: its action's title, with the
         // launcher's key.
-        let preview_title = selection.as_ref().and_then(|(_, actions)| {
-            let action = actions.iter().find(|a| a.id == PREVIEW_ACTION)?;
-            Some(action.title.clone())
-        });
+        let preview_title = selection
+            .as_ref()
+            .filter(|(target, actions)| self.previews(target, actions))
+            .and_then(|(_, actions)| {
+                let action = actions.iter().find(|a| a.id == PREVIEW_ACTION)?;
+                Some(action.title.clone())
+            });
         // A list's footer action: its title and keys while the selected row has it.
         let extra = match self.stack.top() {
             Some(StackEntry {

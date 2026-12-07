@@ -90,9 +90,17 @@ fn file_actions() -> Vec<Action> {
     ]
 }
 
+/// The provider of the files module: only its items and rows have a preview.
+const FILES: &str = "files";
+
+/// A fake files module over `items`, answering every root action with `result`.
+fn files_module(items: Vec<Item>, result: fn() -> anyhow::Result<Vec<Effect>>) -> FakeModule {
+    FakeModule::new(items, result).with_id(FILES)
+}
+
 fn file(local: &str) -> Item {
     Item {
-        id: ItemId::new("fake", local),
+        id: ItemId::new(FILES, local),
         title: local.to_string(),
         subtitle: None,
         keywords: Vec::new(),
@@ -157,7 +165,7 @@ fn push_files() -> anyhow::Result<Vec<Effect>> {
 /// Pushes the file list with `rows`.
 fn push_list(rows: Vec<ListRow>) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
-        id: ViewId("fake/files".into()),
+        id: ViewId("files/files".into()),
         title: "Files".into(),
         placeholder: "Search files…".into(),
         search: SearchMode::CoreFilter,
@@ -241,7 +249,7 @@ fn start(
 
 /// The launcher over the root files.
 fn root(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, Log, Calls) {
-    let module = FakeModule::new(files(), root_preview);
+    let module = files_module(files(), root_preview);
     let calls = module.calls.clone();
     let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
     (core, log, calls)
@@ -261,7 +269,7 @@ fn search_files() -> Item {
 
 /// The module whose one root item, Search Files, pushes the file list.
 fn list_module() -> FakeModule {
-    FakeModule::new(vec![search_files()], push_files).with_view_events(answer_rows)
+    files_module(vec![search_files()], push_files).with_view_events(answer_rows)
 }
 
 /// The launcher on the pushed file list, its first row selected.
@@ -431,7 +439,7 @@ fn open(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
 fn mod_y_opens_preview_of_selected_file(cx: &mut TestAppContext) {
     let (core, log, calls) = root(cx);
     open(cx, &core);
-    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
     assert_eq!(*log.borrow(), [show("root preview")]);
     assert!(is_visible(cx), "a preview never closes the launcher");
 }
@@ -441,7 +449,7 @@ fn space_on_empty_field_opens_and_types_nothing(cx: &mut TestAppContext) {
     let (core, log, calls) = root(cx);
     press(cx, "space");
     deliver(cx, &core);
-    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
     assert_eq!(*log.borrow(), [show("root preview")]);
     assert_eq!(value_of(cx, "launcher-input"), "");
 }
@@ -464,7 +472,7 @@ fn preview_key_does_not_redo(
     undo: &str,
     before_init: fn(&mut gpui_kit::App),
 ) {
-    let module = FakeModule::new(files(), root_preview);
+    let module = files_module(files(), root_preview);
     let calls = module.calls.clone();
     let (core, log) = setup_with(
         cx,
@@ -515,7 +523,7 @@ fn kit_redo_on_the_preview_key(cx: &mut gpui_kit::App) {
 fn push_form() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::Form(
         tomakast_core::FormView {
-            id: ViewId("fake/form".into()),
+            id: ViewId("files/form".into()),
             title: "Form".into(),
             fields: vec![tomakast_core::FormField {
                 id: "t".into(),
@@ -535,7 +543,7 @@ fn push_form() -> anyhow::Result<Vec<Effect>> {
 /// nothing is previewed, it does nothing, and does not redo (the spec: Ctrl+Shift+Z does).
 #[gpui_kit::test]
 fn the_preview_key_does_not_redo_in_a_form_field(cx: &mut TestAppContext) {
-    let module = FakeModule::new(files(), push_form);
+    let module = files_module(files(), push_form);
     let store = Store::open_in_memory().unwrap();
     let (core, log) = setup_with(cx, vec![module], store, kit_redo_on_the_preview_key);
     press(cx, "enter");
@@ -604,19 +612,7 @@ fn a_reopen_waits_for_the_request_on_its_way(cx: &mut TestAppContext) {
 /// preview is asked for all the same.
 #[gpui_kit::test]
 fn a_pop_while_asking_does_not_block_the_next_preview(cx: &mut TestAppContext) {
-    let own = |item: Item| Item {
-        id: ItemId::new("files", &item.title),
-        ..item
-    };
-    let files =
-        FakeModule::new(files().into_iter().map(own).collect(), root_preview).with_id("files");
-    let calls = files.calls.clone();
-    let store = Store::open_in_memory().unwrap();
-    let (core, log) = setup_with(cx, vec![list_module(), files], store, |_| {});
-    type_text(cx, "Search");
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(header(cx).as_deref(), Some("Files"));
+    let (core, log, events) = list(cx);
     open(cx, &core);
     press(cx, "down");
     press(cx, "escape");
@@ -625,16 +621,12 @@ fn a_pop_while_asking_does_not_block_the_next_preview(cx: &mut TestAppContext) {
     // The answer for b, then the module's answer to the view's Closed.
     deliver(cx, &core);
     deliver(cx, &core);
-    for _ in "Search".chars() {
-        press(cx, "backspace");
-    }
-    type_text(cx, "alpha");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
     open(cx, &core);
-    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
-    assert_eq!(
-        *log.borrow(),
-        [show("a"), Drawn::Hide, show("root preview")]
-    );
+    assert_eq!(asked(&events), ["a", "b", "a"]);
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide, show("a")]);
 }
 
 /// Dispatches a key-down of the preview key, a repeat if `held`, and no key-up: AppKit
@@ -887,7 +879,7 @@ fn row_without_preview_action_hides_presenter(cx: &mut TestAppContext) {
 fn preview_runs_record_no_usage(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("usage.db");
-    let module = FakeModule::new(files(), root_preview);
+    let module = files_module(files(), root_preview);
     let (core, log) = setup_with(cx, vec![module], Store::open(&path).unwrap(), |_| {});
     type_text(cx, "beta");
     open(cx, &core);
@@ -946,8 +938,66 @@ fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) 
     press(cx, "down");
     press(cx, "enter");
     deliver(cx, &core);
-    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
     assert_eq!(*log.borrow(), [show("root preview")]);
+}
+
+/// Another module's action of the preview's id (a plugin's, were the plugin host to let it
+/// through) is no preview: Space types, the preview key does nothing, no hint shows the
+/// key, and the panel runs it as any other action.
+#[gpui_kit::test]
+fn another_modules_preview_action_is_no_preview(cx: &mut TestAppContext) {
+    let other = |item: Item| Item {
+        id: ItemId::new("fake", &item.title),
+        ..item
+    };
+    let module = FakeModule::new(files().into_iter().map(other).collect(), || Ok(vec![]));
+    let calls = module.calls.clone();
+    let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
+    assert_eq!(label_of(cx, "footer-preview"), None);
+    press(cx, PREVIEW_KEY);
+    press(cx, "space");
+    assert_eq!(value_of(cx, "launcher-input"), " ");
+    press(cx, "backspace");
+    assert_nothing_asked(&core);
+    assert!(ran(&calls).is_empty());
+    let panel = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    press(cx, panel);
+    assert_eq!(label_of(cx, ("action-keys", 1usize)), None);
+    press(cx, PREVIEW_KEY);
+    assert_nothing_asked(&core);
+    assert!(ran(&calls).is_empty());
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(ran(&calls), ["fake/alpha.txt preview"]);
+    assert!(log.borrow().is_empty());
+}
+
+/// The same in a pushed list of another module.
+#[gpui_kit::test]
+fn another_modules_rows_have_no_preview(cx: &mut TestAppContext) {
+    let search = Item {
+        id: ItemId::new("fake", "Search Files"),
+        ..search_files()
+    };
+    let module = FakeModule::new(vec![search], push_files).with_view_events(answer_rows);
+    let events = module.view_events.clone();
+    let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    assert_eq!(label_of(cx, "footer-preview"), None);
+    press(cx, PREVIEW_KEY);
+    press(cx, "space");
+    assert_eq!(list_query(cx), " ");
+    assert_nothing_asked(&core);
+    assert!(asked(&events).is_empty());
+    assert!(log.borrow().is_empty());
 }
 
 // The overlay: the launcher's own preview over the results (Linux's presenter), installed
@@ -1044,7 +1094,7 @@ fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
 /// itself.
 fn overlay(cx: &mut TestAppContext) -> Rc<RefCell<Core>> {
     let module =
-        FakeModule::new(vec![search_files()], push_overlay_files).with_view_events(answer_overlay);
+        files_module(vec![search_files()], push_overlay_files).with_view_events(answer_overlay);
     let core = start(cx, vec![module], Store::open_in_memory().unwrap(), |cx| {
         tomakast_ui::init(cx);
         tomakast_ui::set_preview_overlay(cx);

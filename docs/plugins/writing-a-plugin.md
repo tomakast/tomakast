@@ -189,6 +189,10 @@ Which view an effect acts on depends on where it comes from:
 
 One answer pushes at most one view, and the stack holds at most 32.
 
+**The action id `preview`** is the launcher's own: it opens the file preview (Quick Look on
+macOS) of the files module's rows, with Space and Ctrl/Cmd+Y. An action of the plugin with
+that id is invalid, and the answer holding it is rejected.
+
 **View ids.** The stack holds at most one view of a plugin with a given id. Pushing an id that
 the plugin already has on the stack does not stack a copy: the launcher returns to that view.
 The views above it are popped and get their `closed`, and the view is replaced by the pushed

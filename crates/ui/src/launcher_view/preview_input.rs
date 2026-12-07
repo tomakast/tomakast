@@ -3,6 +3,7 @@
 //! the modules for the previews.
 
 use gpui_kit::{App, Context, Focusable as _, KeyDownEvent, Window};
+use tomakast_core::index::Action;
 use tomakast_core::{PREVIEW_ACTION, Preview, RequestId, ViewEvent};
 
 use super::LauncherView;
@@ -12,12 +13,26 @@ use crate::views::ViewState;
 use crate::views::action_panel::PanelTarget;
 
 impl LauncherView {
-    /// The selection, if it has a preview: a root item or a row (only those can be asked)
-    /// with the preview action among its actions.
+    /// The selection, if it has a preview ([`Self::previews`]).
     fn preview_target(&self) -> Option<PanelTarget> {
         let (target, actions) = self.selection()?;
-        let askable = matches!(target, PanelTarget::Root(_) | PanelTarget::Row { .. });
-        (askable && actions.iter().any(|action| action.id == PREVIEW_ACTION)).then_some(target)
+        self.previews(&target, actions).then_some(target)
+    }
+
+    /// Whether `target`, with `actions`, has a preview: a root item or a row (only those can
+    /// be asked) of the files module ([`preview::PROVIDER`]) with the preview action among
+    /// its actions. Another module's action of that id is an action like any other.
+    pub(super) fn previews(&self, target: &PanelTarget, actions: &[Action]) -> bool {
+        let provider = match target {
+            PanelTarget::Root(id) => Some(id.provider()),
+            PanelTarget::Row { instance, .. } => self
+                .stack
+                .get(*instance)
+                .map(|entry| entry.provider.as_str()),
+            PanelTarget::Tile(_) | PanelTarget::HomeEdit(_) | PanelTarget::Toolbar { .. } => None,
+        };
+        provider == Some(preview::PROVIDER)
+            && actions.iter().any(|action| action.id == PREVIEW_ACTION)
     }
 
     /// The preview key (`mod+y`): opens the preview on the selection, closes it, or on a
@@ -37,10 +52,10 @@ impl LauncherView {
         if !preview::is_preview_key(&event.keystroke) {
             return false;
         }
-        let panel_target = self.panel.as_ref().map(|panel| {
-            let previewable = panel.actions().any(|action| action.id == PREVIEW_ACTION);
-            previewable.then(|| panel.target.clone())
-        });
+        let panel_target = self
+            .panel
+            .as_ref()
+            .map(|panel| panel.has_preview().then(|| panel.target.clone()));
         if event.is_held {
             return match panel_target {
                 Some(target) => target.is_some(),

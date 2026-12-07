@@ -51,6 +51,11 @@ fn present(cx: &mut App, f: impl FnOnce(&mut dyn Presenter)) {
     }
 }
 
+/// The module whose files and folders have a preview: the built-in files module. A
+/// plugin's action of the preview's id is refused by the plugin host, and would be no
+/// preview here either.
+pub(crate) const PROVIDER: &str = "files";
+
 /// The preview key in GPUI keystroke syntax: Cmd+Y on macOS, Ctrl+Y elsewhere (the text
 /// fields' Redo there; Ctrl+Shift+Z still redoes).
 pub(crate) const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {

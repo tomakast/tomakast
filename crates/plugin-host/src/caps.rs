@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use tomakast_core::view::{FieldKind, ToolbarButton, View};
 use tomakast_core::widget::WidgetDecl;
 use tomakast_core::{
-    ADD_TO_HOME, Accessory, Action, EDIT_HOME, Effect, Icon, Item, is_hidden_char, is_valid_id,
+    ADD_TO_HOME, Accessory, Action, EDIT_HOME, Effect, Icon, Item, PREVIEW_ACTION, is_hidden_char,
+    is_valid_id,
 };
 
 use crate::manifest::{Permissions, PrefKind, PreferenceDecl};
@@ -146,6 +147,13 @@ fn is_titled(title: &str, own: &str) -> bool {
 
 fn action(a: &Action) -> Checked {
     id("action", &a.id)?;
+    // The launcher takes an action of this id for the files module's preview (its key,
+    // Space, its hint), which a plugin cannot answer.
+    if a.id == PREVIEW_ACTION {
+        return fail(format!(
+            "action id {PREVIEW_ACTION:?} is the launcher's own (the file preview)"
+        ));
+    }
     label("action title", &a.title)?;
     for own in [ADD_TO_HOME, EDIT_HOME] {
         if is_titled(&a.title, own) {
@@ -1322,6 +1330,20 @@ mod tests {
             assert!(check(with_item(|i| i.actions = vec![titled(title)])).is_err());
         }
         assert!(check(with_row(|r| r.actions = vec![titled("Edit Home page")])).is_ok());
+    }
+
+    /// The preview action is the files module's: the launcher would take a plugin's action
+    /// of that id for the file preview (its key, Space, its hint). None may have it.
+    #[test]
+    fn an_action_with_the_preview_id_is_refused() {
+        let preview = act(tomakast_core::PREVIEW_ACTION);
+        let err = check(with_row(|r| r.actions = vec![preview.clone()])).unwrap_err();
+        assert!(err.0.contains("preview"), "{err}");
+        assert!(check(with_item(|i| i.actions = vec![preview.clone()])).is_err());
+        assert!(check(detail(|d| d.actions = vec![preview.clone()])).is_err());
+        assert!(check(pad(|p| p.actions = vec![preview.clone()])).is_err());
+        assert!(check(with_row(|r| r.actions = vec![act("previews")])).is_ok());
+        assert!(check(with_row(|r| r.actions = vec![act("Preview")])).is_ok());
     }
 
     #[test]

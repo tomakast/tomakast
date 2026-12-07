@@ -36,10 +36,15 @@ fn action_shortcut(selected: bool) -> Option<&'static str> {
 }
 
 /// The chips of an action's usable shortcut, labelled `Ctrl+Shift+C`; the preview's are
-/// the launcher's preview key.
-fn shortcut_chips(ix: usize, action: &Action, palette: &Palette) -> Option<AnyElement> {
+/// the launcher's preview key, on a panel over a target with a preview (`has_preview`).
+fn shortcut_chips(
+    ix: usize,
+    action: &Action,
+    has_preview: bool,
+    palette: &Palette,
+) -> Option<AnyElement> {
     let chips = match action.id.as_str() {
-        tomakast_core::PREVIEW_ACTION => crate::preview::key_chips(),
+        tomakast_core::PREVIEW_ACTION if has_preview => crate::preview::key_chips(),
         _ => crate::shortcut::chips(&crate::shortcut::usable(action)?),
     };
     Some(chips_element(ix, chips, palette))
@@ -199,6 +204,8 @@ pub(crate) struct ActionPanel {
     /// Chips shown on the first entry instead of its own shortcut: a pad's first action,
     /// run by Ctrl+Enter (Cmd+Enter on macOS).
     first_keys: Option<Vec<String>>,
+    /// The target has a preview: its preview action opens it, with the preview key.
+    has_preview: bool,
     _input_events: Subscription,
 }
 
@@ -265,6 +272,7 @@ impl ActionPanel {
             scroll: ScrollHandle::new(),
             scroll_pending: Cell::new(false),
             first_keys: None,
+            has_preview: false,
             _input_events: input_events,
         }
     }
@@ -329,6 +337,17 @@ impl ActionPanel {
         self
     }
 
+    /// The target has a preview, which its preview action opens.
+    pub(crate) fn with_preview(mut self) -> Self {
+        self.has_preview = true;
+        self
+    }
+
+    /// Whether the target has a preview, which its preview action opens.
+    pub(crate) fn has_preview(&self) -> bool {
+        self.has_preview
+    }
+
     /// Whether it is a toolbar menu.
     pub(crate) fn is_menu(&self) -> bool {
         self.is_menu
@@ -386,7 +405,7 @@ impl ActionPanel {
                     Some(chips) => Some(chips_element(ix, chips, palette)),
                     None => entry
                         .action()
-                        .and_then(|action| shortcut_chips(ix, action, palette)),
+                        .and_then(|action| shortcut_chips(ix, action, self.has_preview, palette)),
                 };
                 if let PanelEntry::Choice { option, current } = entry {
                     return Some(choice_row(
