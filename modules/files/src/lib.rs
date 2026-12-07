@@ -319,8 +319,9 @@ pub struct FilesModule {
     refresh: Arc<Refresh>,
     /// Unix seconds now (a test fixes it).
     clock: Box<dyn Fn() -> i64 + Send>,
-    /// Whether the file at a path is not downloaded now (a test fakes it).
-    dataless_at: fn(&Path) -> bool,
+    /// Whether the file at a path is not downloaded now, `None` when the disk cannot say
+    /// (a test fakes it).
+    dataless_at: fn(&Path) -> Option<bool>,
     /// The applications, default and launcher behind Open With….
     #[cfg(target_os = "linux")]
     open_with_backend: Box<dyn open_with::Backend>,
@@ -543,12 +544,13 @@ impl FilesModule {
             .cloned()
     }
 
-    /// Whether the entry at `path` is not downloaded: as the index last found it (`cloud`), or
-    /// as its own metadata reads now. The index's flag of a folder lags (a folder written to
-    /// is not walked again), and asking the system for a dataless package's own icon would
-    /// read it on this thread, which may download.
+    /// Whether the entry at `path` is not downloaded: as its metadata reads now, else (it
+    /// cannot be looked at) as the index last found it (`cloud`). The index's flag lags: a
+    /// folder written to is not walked again, and a file downloaded since is no longer
+    /// dataless. Asking the system for a dataless package's own icon would read it on this
+    /// thread, which may download.
     fn is_dataless(&self, path: &Path, cloud: bool) -> bool {
-        cloud || (self.dataless_at)(path)
+        (self.dataless_at)(path).unwrap_or(cloud)
     }
 
     /// The icon of the file or folder at `path`, named `name`: on macOS the system's own (as
@@ -1520,20 +1522,30 @@ mod tests {
         let walked = env.touch("docs/fire-walked.txt");
         let now = env.touch("docs/fire-now.txt");
         let plain = env.touch("docs/fire-plain.txt");
+        let fetched = env.touch("docs/fire-fetched.txt");
         let mut module = env.start(&walked);
-        wait_for("all three", || {
-            module.indexed(&now) && module.indexed(&plain)
+        wait_for("all four", || {
+            module.indexed(&now) && module.indexed(&plain) && module.indexed(&fetched)
         });
-        module
-            .live
-            .as_ref()
-            .unwrap()
-            .write_index(|i| i.set_cloud(&walked));
-        module.dataless_at = |path| path.ends_with("fire-now.txt");
-        let items = module.root("fire");
-        let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
-        for (path, dataless) in [(&walked, true), (&now, true), (&plain, false)] {
-            let preview = preview_of(&mut module, item(path));
+        module.live.as_ref().unwrap().write_index(|i| {
+            i.set_cloud(&walked);
+            i.set_cloud(&fetched);
+        });
+        // The disk cannot say of `walked`: the index's flag holds. `fetched` was downloaded
+        // since the index looked: the disk's answer wins.
+        module.dataless_at =
+            |path| (!path.ends_with("fire-walked.txt")).then(|| path.ends_with("fire-now.txt"));
+        for (path, dataless) in [
+            (&walked, true),
+            (&now, true),
+            (&plain, false),
+            (&fetched, false),
+        ] {
+            // The root list shows three files: each is looked for by its own name.
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let items = module.root(name);
+            let item = items.iter().find(|i| i.id == item_id(path)).unwrap();
+            let preview = preview_of(&mut module, item);
             assert_eq!(preview.dataless, dataless, "{}", path.display());
             if cfg!(target_os = "macos") {
                 assert_eq!(preview.body, tomakast_core::PreviewBody::System);
@@ -2312,6 +2324,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .write_index(|i| i.set_cloud(&fire));
+            module.dataless_at = |path| Some(path.ends_with("fire.txt"));
             #[track_caller]
             fn marked(env: &Env, icon: &Option<Icon>) {
                 let Some(Icon::InCloud(inner)) = icon else {
@@ -2350,7 +2363,7 @@ mod tests {
             let draft = env.home.join("Draft.zzz");
             fs::create_dir_all(&draft).unwrap();
             let mut module = env.start(&draft);
-            module.dataless_at = |path| path.ends_with("Draft.zzz");
+            module.dataless_at = |path| Some(path.ends_with("Draft.zzz"));
             let by_type =
                 tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"))
                     .icon(&draft, true, true, &env.home)
