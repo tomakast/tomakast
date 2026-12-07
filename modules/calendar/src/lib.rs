@@ -779,9 +779,9 @@ impl Module for CalendarModule {
     /// and feeds read for another day or zone are read again from the cache, `[calendar]` is
     /// read again when the config file changed, the system's events on the tick and the
     /// access check, the next-event items are published, the widgets redrawn.
-    // ponytail: the config file is polled each minute instead of the spec's `notify` watcher;
-    // the module's own writes apply at once, hand edits within a minute; add a watcher if
-    // that lag bothers anyone.
+    // ponytail: the config file is polled each minute (the core has no settings-changed
+    // hook for built-in modules); the module's own writes apply at once, other edits within
+    // a minute. A `notify` watcher would make them immediate.
     // ponytail: the minute tick stands in for `EKEventStoreChangedNotification`; an edit in
     // Calendar.app shows within a minute.
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {

@@ -207,9 +207,12 @@ links = ["https://calendar.google.com/calendar/ical/…/private-…/basic.ics"]
 hidden = ["<link hash or EventKit calendar identifier>"]
 ```
 
-- The module watches `config.toml` for changes the way `modules/files` does (`live.rs`
-  `watch_config`, re-read with `Settings::load`), so edits by hand or by the settings window
-  apply live.
+- The module's own writes (add, remove, hide, show) apply at once. Other edits of
+  `[calendar]` (by hand, by the settings window) apply within a minute: the minute tick
+  compares the file's modification time and re-reads it with `Settings::load` when it moved.
+  (Amended 2026-12-07: the core has no settings-changed hook for built-in modules — `Module`
+  has no such callback, and the daemon's config watcher feeds only hotkeys and preferences —
+  so the minute poll replaces a `notify` watcher of the module's own.)
 - `links` and `hidden` are listed as known keys (like `FILES_KEYS`) so the settings window
   does not flag them; they have no control in the settings window, the Calendars command is
   their editor.
@@ -250,7 +253,9 @@ builder's call.
 - `just install` writes `NSCalendarsFullAccessUsageDescription` and
   `NSCalendarsUsageDescription` into the bundle's `Info.plist` ("tomakast shows your upcoming
   events and lets you join meetings.").
-- Events are re-read on the minute tick and on `EKEventStoreChangedNotification`.
+- Events are re-read on the minute tick (a fresh `EKEventStore` each time), so an edit in
+  Calendar.app shows within a minute. (Amended 2026-12-07: the minute re-read replaces
+  `EKEventStoreChangedNotification`.)
 
 **Risk, checked first.** "One prompt, then zero configuration" depends on things not verified:
 that the prompt appears for the launchd-started bundle, that it is attributed to tomakast (not

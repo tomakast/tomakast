@@ -259,6 +259,22 @@ mod tests {
     }
 
     #[test]
+    fn fetch_refuses_a_body_over_32_mib() {
+        let len = MAX_BODY as usize + 1;
+        let mut body = String::from("BEGIN:VCALENDAR\r\n");
+        body.push_str(&"X".repeat(len - body.len()));
+        let response: &'static str = Box::leak(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}")
+                .into_boxed_str(),
+        );
+        let port = serve_once(response);
+        assert_eq!(
+            fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false),
+            Err(FetchError::TooLarge)
+        );
+    }
+
+    #[test]
     fn fetch_reports_status() {
         let port =
             serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

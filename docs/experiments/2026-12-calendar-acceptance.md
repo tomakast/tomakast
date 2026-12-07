@@ -22,8 +22,13 @@ attribution and the grant surviving a rebuild, are open and repeated below).
 
 `big_feed_parses_in_budget` (`modules/calendar/tests/ics.rs`): a 5.29 MB feed of 5000 events
 (4500 single, 500 recurring, Google's PRODID) parses in about 30-55 ms in a release build on
-an arm64 Mac, after the review fixes (107-112 ms before them). The test asserts under 2 s in
-a release build and only the event count in a debug build.
+an arm64 Mac, after the review fixes (107-112 ms before them). The test is `#[ignore]`d, as
+are the other timing tests (`many_dense_rules_stay_in_budget`, `many_zone_aliases_stay_fast`):
+a plain `cargo test` does not run them. Run them with `cargo test --release -p
+tomakast-module-calendar --test ics -- --ignored`; they assert their time limits only in a
+release build. The feed-wide instance budget itself is checked on every run by
+`the_feed_budget_skips_later_series` (ten secondly rules spend it; a series after them is
+skipped).
 
 ## Goals
 
@@ -75,12 +80,13 @@ a release build and only the event count in a debug build.
 | M1 | One system prompt, shown once, attributed to tomakast, no other configuration | Manual (spike questions 1-2) | | n/a | n/a |
 | M2 | The grant survives `just install` rebuilding and re-signing with the Developer ID identity; with an ad-hoc signature it is asked again | Manual (spike question 3) | | n/a | n/a |
 | M3 | Outside an `.app` bundle (`just try`, `cargo run`) the module never asks for access | Manual: no prompt from the terminal | | n/a | n/a |
-| M4 | Denied access: the Calendars view says so and offers links | Manual | | n/a | n/a |
+| M4 | Denied access, no links: My Schedule's one row is "Allow Calendar Access" and opens System Settings, Privacy, Calendars (the Calendars view has no row for it; links can still be added there) | Automated: `schedule_with_calendar_access_denied_opens_privacy_settings`; manual: deny in the installed bundle | | n/a | n/a |
 | M5 | "Calendars", "Add calendar": a pasted link is checked, fetched, parsed and saved; bad input stays in the form with the reason | Automated: `adding_link_saves_after_fetch`, `adding_bad_link_keeps_form`, `adding_duplicate_link_is_refused`, `add_form_has_the_link_field` | n/a | Manual: paste a real Google secret address and a Fastmail link | Manual: the same |
 | M6 | `webcal://` becomes `https://`; `http://` and other schemes are refused | Automated: `normalize_trims_and_rewrites_webcal`, `normalize_refuses_http_and_junk`, `https_only_never_follows_to_http` | n/a | | |
 | M7 | Hide, show and remove a calendar; removal deletes the cache | Automated: `hide_and_show_write_the_config`, `removing_link_drops_cache`, `removing_the_last_link_leaves_a_loadable_file`, `hidden_link_events_are_left_out` | n/a | | |
 | M8 | A hand edit of `[calendar]` applies within a minute | Automated: `config_change_applies_on_tick` | n/a | Manual | Manual |
-| M9 | Refresh every 5 min, on wake from sleep, and on "Refresh"; offline keeps the cached copy and says when it was fetched | Automated: `refresher_passes_at_start_and_on_poke`, `failed_fetch_keeps_cached_feed`, `cached_feed_reports_when_it_was_stored`; manual for the sleep jump | n/a | Manual: close the lid, open it | Manual |
+| M9 | Refresh every 5 min, on wake from sleep (within 5 s of the wake), and on "Refresh" (a progress toast until the pass ends; a link fetched under a minute ago is skipped); offline keeps the cached copy, says when it was fetched, and moves its window with the day | Automated: `refresher_passes_at_start_and_on_poke`, `refresh_stores_a_fetched_feed`, `failed_fetch_keeps_cached_feed`, `cached_feed_reports_when_it_was_stored`, `offline_for_days_the_cached_feed_follows_the_window`, `a_link_fetched_a_moment_ago_is_not_fetched_again`, `refresh_shows_progress_until_the_pass_ends`, `tick_waits_in_slices_until_the_wall_clock_is_due`; manual for the sleep jump | n/a | Manual: close the lid, open it | Manual |
+| M10 | A change of the system's time zone moves the shown times (and all-day and floating events) at the next minute tick | Automated: `a_new_zone_moves_the_times_on_the_next_wake` | Manual: change the zone in System Settings | Manual | Manual |
 
 ### Feed correctness (ICS, same on every platform)
 
@@ -88,17 +94,17 @@ a release build and only the event count in a debug build.
 |---|---|---|
 | F1 | RRULE with EXDATE, RDATE, COUNT, UNTIL (UTC and wall time), endless rules only inside the window | Automated: `weekly_rule_skips_exdate`, `rdate_instances_honour_exdate_and_overrides`, `count_and_utc_until_end_the_series`, `endless_rule_expands_only_in_window`, `two_endless_series_both_expand`, `utc_recurring_rule_keeps_utc_exdate_and_override`, `rdate_equal_to_an_instance_is_one_occurrence` |
 | F2 | Moved and cancelled instances (RECURRENCE-ID) | Automated: `moved_instance_replaces_original`, `cancelled_instance_is_marked` |
-| F3 | Time zones: wall clock kept over DST, gaps and overlaps, floating and UTC times, all-day as local midnight, Windows zone names, unknown zone falls back to local | Automated: `dst_keeps_wall_clock`, `wall_time_in_a_dst_gap_moves_forward`, `dtstart_in_dst_overlap_or_gap_keeps_the_series`, `floating_time_is_local`, `utc_time_is_utc`, `all_day_is_local_midnight`, `windows_zone_name_is_mapped`, `unknown_zone_falls_back_to_local`, `many_zone_aliases_stay_fast` |
+| F3 | Time zones: wall clock kept over DST, gaps and overlaps, floating and UTC times, all-day as local midnight, Windows zone names, unknown zone falls back to local | Automated: `dst_keeps_wall_clock`, `wall_time_in_a_dst_gap_moves_forward`, `dtstart_in_dst_overlap_or_gap_keeps_the_series`, `floating_time_is_local`, `utc_time_is_utc`, `all_day_is_local_midnight`, `windows_zone_name_is_mapped`, `unknown_zone_falls_back_to_local`; timing, `#[ignore]`d: `many_zone_aliases_stay_fast` |
 | F4 | Google and Fastmail shapes: name, colour, DURATION, owner decline | Automated: `fastmail_feed_reads_name_color_rdate_and_duration`, `declined_by_owner` |
-| F5 | Hostile and large input stays in budget and never panics | Automated: `hostile_durations_do_not_panic`, `many_dense_rules_stay_in_budget`, `big_feed_parses_in_budget`, `not_a_calendar_is_an_error` |
-| F6 | Body at most 32 MiB, 30 s timeout, at most 5 redirects, https only | Automated: `fetch_reports_status`, `https_only_never_follows_to_http`, `fetch_accepts_calendar_body` |
+| F5 | Hostile and large input stays in budget and never panics | Automated: `hostile_durations_do_not_panic`, `the_feed_budget_skips_later_series`, `not_a_calendar_is_an_error`; timing, `#[ignore]`d (see "Big feed"): `many_dense_rules_stay_in_budget`, `big_feed_parses_in_budget` |
+| F6 | Body at most 32 MiB, 30 s timeout, at most 5 redirects, https only | Automated: `fetch_refuses_a_body_over_32_mib`, `https_only_never_follows_to_http`, `fetch_reports_status`, `fetch_accepts_calendar_body`. The 30 s timeout and the 5-redirect cap are configured on the `ureq` agent (`fetch.rs`), not tested |
 
 ### Anti-goals
 
 | # | Check | Kind |
 |---|---|---|
-| A1 | A calendar link is never logged, toasted, shown or in an error string | Automated: `fetch_error_never_contains_link`, `link_status_debug_hides_the_link`; manual: grep the log after adding and refreshing a real link |
-| A2 | Config and cache are private (0600 on Unix) | Automated: `a_file_with_links_is_made_private`, `cache_roundtrip_is_private` |
+| A1 | A calendar link is never logged, toasted, shown or in an error string | Automated: `fetch_error_never_contains_link`, `link_status_debug_hides_the_link`, `calendar_debug_counts_the_links_and_never_shows_them`, `offline_and_odd_feeds_warn_once` (also: a failing link warns once, a feed's skipped events are one warning); manual: grep the log after adding and refreshing a real link |
+| A2 | Config and cache are private (0600 on Unix) | Automated: `a_file_with_links_is_made_private`, `write_config_writes_through_a_private_temp_file`, `cache_roundtrip_is_private`. A link added by hand leaves the file's mode alone until the module next writes it |
 | A3 | No prompt or settings screen on every start or rebuild | Manual (M1-M3) |
 | A4 | The root list gets no slower | By construction (see N9); manual feel check |
 | A5 | Cancelled and declined events are never "next" | Automated (N4) |
