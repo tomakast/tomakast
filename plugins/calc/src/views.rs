@@ -79,8 +79,9 @@ pub struct Answer {
     /// The note of what the answer read that does not show (its zone, old rates), or what
     /// was computed: "Conversion" or "Expression".
     pub input_caption: String,
-    /// The kind of the result in words: its unit's dimension, "Date and time", "Number" or
-    /// "Color" (with the CSS name of a named colour: "Color · orange").
+    /// The kind of the result in words: its unit's dimension, "Date and time", "Number",
+    /// "Percentage", "Fraction" or "Color" (with the CSS name of a named colour:
+    /// "Color · orange").
     pub result_caption: String,
     /// A colour result's channels and alpha, drawn as a swatch.
     pub swatch: Option<[u8; 4]>,
@@ -118,11 +119,14 @@ pub fn color_copy(input: &str, form: Form, ctx: &Context) -> Option<String> {
     }
 }
 
-/// What `input` computes: "Conversion" when it holds ` to ` or ` in ` (in any case), else
-/// "Expression".
+/// What `input` computes: "Conversion" when it holds ` to `, ` in ` or ` as ` (in any case),
+/// else "Expression".
 fn computed(input: &str) -> &'static str {
     let lower = input.to_ascii_lowercase();
-    if lower.contains(" to ") || lower.contains(" in ") {
+    if [" to ", " in ", " as "]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         "Conversion"
     } else {
         "Expression"
@@ -160,7 +164,9 @@ fn result_caption(value: &Value) -> &'static str {
         } => dim_words(unit.dim),
         Value::Moment(_) => "Date and time",
         Value::Color(_) => "Color",
-        Value::Num { unit: None, .. } | Value::Based { .. } => "Number",
+        Value::Percent(_) => "Percentage",
+        Value::Fraction { .. } => "Fraction",
+        Value::Num { unit: None, .. } | Value::Based { .. } | Value::Sci(_) => "Number",
     }
 }
 
@@ -675,6 +681,12 @@ mod tests {
         assert_eq!(computed("5 km TO m"), "Conversion");
         assert_eq!(computed("now In Tokyo"), "Conversion");
         assert_eq!(computed("tokyo"), "Expression");
+        assert_eq!(parts("0.35 as %", &ctx()).2, "Conversion");
+        assert_eq!(parts("0.35 as %", &ctx()).3, "Percentage");
+        assert_eq!(parts("50 is what % of 200", &ctx()).3, "Percentage");
+        assert_eq!(parts("1.75 as fraction", &ctx()).3, "Fraction");
+        assert_eq!(parts("1500000 as sci", &ctx()).3, "Number");
+        assert_eq!(parts("20% off 80", &ctx()).2, "Expression");
         assert_eq!(parts("now", &ctx()).3, "Date and time");
         assert_eq!(parts("1 h to min", &ctx()).3, "Duration");
         // The input is the query as one trimmed line.

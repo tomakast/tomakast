@@ -25,7 +25,70 @@ pub fn format(value: &Value) -> String {
         Value::Based { number, base } => based(number, base),
         Value::Moment(m) => super::time::format(&m),
         Value::Color(c) => super::color::format(&c, c.form),
+        Value::Percent(share) => format!("{}%", number(share * 100.0)),
+        Value::Fraction {
+            number: n,
+            improper,
+        } => fraction(n, improper).unwrap_or_else(|()| number(n)),
+        Value::Sci(n) => sci(n),
     }
+}
+
+/// The largest denominator of a fraction.
+const MAX_DENOMINATOR: u128 = 10_000;
+
+/// `x` as a fraction: mixed (`1 3/4`, the sign before the whole part) or improper (`7/4`); a
+/// whole number prints plain. The fraction is the first convergent of `x`'s continued
+/// fraction within `1e-9 · max(1, |x|)` of it, with a denominator up to 10 000; `Err` when
+/// there is none.
+pub fn fraction(x: f64, improper: bool) -> Result<String, ()> {
+    if !x.is_finite() {
+        return Err(());
+    }
+    if x.fract() == 0.0 {
+        return Ok(number(x));
+    }
+    let (n, d) = convergent(x.abs()).ok_or(())?;
+    let sign = if x < 0.0 { "-" } else { "" };
+    Ok(match (n / d, n % d) {
+        (whole, 0) => format!("{sign}{whole}"),
+        (0, _) => format!("{sign}{n}/{d}"),
+        _ if improper => format!("{sign}{n}/{d}"),
+        (whole, rest) => format!("{sign}{whole} {rest}/{d}"),
+    })
+}
+
+/// The numerator and denominator of the first convergent of `x` (positive, not whole) close
+/// enough to it, or `None` when the denominator would pass [`MAX_DENOMINATOR`] first. A
+/// convergent of 0 is never close enough: a tiny value is no simple fraction, not `0`.
+fn convergent(x: f64) -> Option<(u128, u128)> {
+    let tolerance = 1e-9 * x.max(1.0);
+    // The two convergents before the current one, numerator and denominator.
+    let (mut p0, mut q0, mut p1, mut q1) = (0u128, 1u128, 1u128, 0u128);
+    let mut rest = x;
+    loop {
+        let a = rest.floor();
+        // `as` saturates: a huge term only makes the denominator too large.
+        let term = a as u128;
+        let p = term.saturating_mul(p1).saturating_add(p0);
+        let q = term.saturating_mul(q1).saturating_add(q0);
+        if q > MAX_DENOMINATOR {
+            return None;
+        }
+        if p > 0 && (p as f64 / q as f64 - x).abs() <= tolerance {
+            return Some((p, q));
+        }
+        (p0, q0, p1, q1) = (p1, q1, p, q);
+        rest = 1.0 / (rest - a);
+    }
+}
+
+/// `x` in scientific notation: a mantissa of at most 10 significant digits, trailing zeros
+/// trimmed, and the exponent (`1.5e6`, `1.2e-4`).
+pub fn sci(x: f64) -> String {
+    let text = format!("{:.*e}", SIGNIFICANT - 1, x);
+    let (mantissa, exp) = text.split_once('e').expect("`{:e}` always has an exponent");
+    format!("{}e{exp}", trim(mantissa))
 }
 
 /// The number part of an amount of money. Fiat has 2 decimals, but one below 0.01 (not 0) is
@@ -181,6 +244,37 @@ mod tests {
         ] {
             assert_eq!(number(x), want, "{x:e}");
         }
+    }
+
+    #[test]
+    fn fraction_table() {
+        for (x, improper, want) in [
+            (1.75, false, Ok("1 3/4")),
+            (1.75, true, Ok("7/4")),
+            (-1.75, false, Ok("-1 3/4")),
+            (-1.75, true, Ok("-7/4")),
+            (0.5, false, Ok("1/2")),
+            (-0.5, true, Ok("-1/2")),
+            (2.0, false, Ok("2")),
+            (1.0 / 3.0, false, Ok("1/3")),
+            (0.0001, false, Ok("1/10000")),
+            (0.00001, false, Err(())),
+            (std::f64::consts::PI, false, Err(())),
+            (1e300, false, Ok("1e300")),
+            (5e-324, false, Err(())),
+            (1e-10, false, Err(())),
+        ] {
+            assert_eq!(fraction(x, improper).ok().as_deref(), want.ok(), "{x:e}");
+        }
+    }
+
+    #[test]
+    fn sci_table() {
+        assert_eq!(sci(1_500_000.0), "1.5e6");
+        assert_eq!(sci(0.00012), "1.2e-4");
+        assert_eq!(sci(-2.0), "-2e0");
+        assert_eq!(sci(0.0), "0e0");
+        assert_eq!(sci(1.0 / 3.0), "3.333333333e-1");
     }
 
     #[test]
