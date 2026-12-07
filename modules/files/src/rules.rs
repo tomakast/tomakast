@@ -51,8 +51,12 @@ pub struct Rules {
     roots: Vec<PathBuf>,
     /// The iCloud roots, their paths resolved.
     cloud: Vec<CloudRoot>,
-    /// The system folders skipped (`~/Library`), except for what lies in an iCloud root.
+    /// The system folders skipped (`~/Library`), except for what lies in a root inside one
+    /// ([`open_system`](Self::open_system)).
     system: Vec<PathBuf>,
+    /// The roots inside a system folder, walked all the same: the iCloud ones, and any the
+    /// user gave (`~/Library/Mobile Documents/com~apple~CloudDocs/Work`).
+    open_system: Vec<PathBuf>,
     /// The `exclude` paths, skipped everywhere.
     prefixes: Vec<PathBuf>,
     names: GlobSet,
@@ -84,6 +88,11 @@ impl Rules {
         if cfg!(windows) {
             system.push(resolve(home.join("AppData")));
         }
+        let open_system = roots
+            .iter()
+            .filter(|root| system.iter().any(|folder| root.starts_with(folder)))
+            .cloned()
+            .collect();
         let mut prefixes = Vec::new();
         let mut globs = GlobSetBuilder::new();
         for entry in &c.exclude {
@@ -103,6 +112,7 @@ impl Rules {
             roots,
             cloud,
             system,
+            open_system,
             prefixes,
             names,
             hidden: c.hidden,
@@ -145,14 +155,14 @@ impl Rules {
     }
 
     /// Name-level and prefix-level exclusion (built-in names, `exclude` globs and paths,
-    /// hidden when !hidden, `~/Library` outside the iCloud roots), and the contents of a
+    /// hidden when !hidden, `~/Library` outside the roots inside it), and the contents of a
     /// package (macOS). Gitignore is applied by the walker, not here.
     pub fn excludes(&self, path: &Path, is_dir: bool) -> bool {
         if self.prefixes.iter().any(|p| path.starts_with(p)) {
             return true;
         }
         if self.system.iter().any(|p| path.starts_with(p))
-            && !self.cloud.iter().any(|root| path.starts_with(&root.path))
+            && !self.open_system.iter().any(|root| path.starts_with(root))
         {
             return true;
         }
@@ -302,6 +312,26 @@ mod tests {
         assert!(r.excludes(Path::new("/Users/u/Library/Mobile Documents/other"), true));
         // Without the cloud root, iCloud is part of Library like the rest.
         assert!(with_cloud(&[], Vec::new()).excludes(&drive.join("Notes"), true));
+    }
+
+    /// A root of the user's under `~/Library` is walked, as an iCloud root is, even with
+    /// the iCloud switch off; the rest of Library is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn user_root_under_library_is_walked() {
+        let work = icloud_drive().path.join("Work");
+        let c = Coverage {
+            roots: vec!["~".into(), work.to_str().unwrap().into()],
+            global_ignore: false,
+            ..Coverage::default()
+        };
+        let r = Rules::new(&c, Path::new("/Users/u"));
+        assert!(!r.excludes(&work.join("Notes"), true));
+        assert!(!r.excludes(&work.join("Notes/a.txt"), false));
+        assert!(r.excludes(&icloud_drive().path.join("Other"), true));
+        assert!(r.excludes(Path::new("/Users/u/Library/Caches/x"), false));
+        // Its exclusions still apply.
+        assert!(r.excludes(&work.join("p/node_modules"), true));
     }
 
     #[test]
