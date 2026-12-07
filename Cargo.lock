@@ -7983,7 +7983,10 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "linkify",
+ "md-5",
+ "tempfile",
  "tracing",
+ "ureq",
  "url",
 ]
 
