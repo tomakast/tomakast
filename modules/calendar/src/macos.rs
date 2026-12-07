@@ -16,13 +16,13 @@ use chrono::{DateTime, Days, Utc};
 use chrono_tz::Tz;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{Bool, NSObjectProtocol};
-use objc2::sel;
+use objc2::{msg_send, sel};
 use objc2_core_graphics::{CGColor, CGColorRenderingIntent, CGColorSpace, kCGColorSpaceSRGB};
 use objc2_event_kit::{
     EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStatus, EKEventStore,
     EKParticipantStatus,
 };
-use objc2_foundation::{NSArray, NSDate, NSError};
+use objc2_foundation::{NSArray, NSDate, NSError, NSString};
 use url::Url;
 
 use crate::agenda::day_start;
@@ -218,9 +218,11 @@ struct EventFields {
     /// `calendarItemExternalIdentifier`, else `eventIdentifier`.
     uid: String,
     external_id: Option<String>,
-    title: String,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
+    /// `title`, `startDate` and `endDate` are `null_unspecified` in EventKit's headers, so
+    /// they are read as maybe nil: objc2 panics on a nil it was told cannot be.
+    title: Option<String>,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
     /// The start before a recurring event's occurrence was moved.
     original_start: Option<DateTime<Utc>>,
     all_day: bool,
@@ -231,18 +233,20 @@ struct EventFields {
     declined: bool,
 }
 
-/// The occurrence of an event. An all-day event spans local midnights in `tz` (EventKit ends
-/// one at 23:59:59 of its last day).
-fn occurrence(f: EventFields, tz: Tz) -> Occurrence {
+/// The occurrence of an event; `None` without a start or an end. An all-day event spans local
+/// midnights in `tz` (EventKit ends one at 23:59:59 of its last day). No title is an empty
+/// one, as a feed's event without `SUMMARY`.
+fn occurrence(f: EventFields, tz: Tz) -> Option<Occurrence> {
+    let (f_start, f_end) = (f.start?, f.end?);
     let (start, end) = if f.all_day {
-        let first = f.start.with_timezone(&tz).date_naive();
-        let last = (f.end - chrono::Duration::seconds(1))
+        let first = f_start.with_timezone(&tz).date_naive();
+        let last = (f_end - chrono::Duration::seconds(1))
             .with_timezone(&tz)
             .date_naive()
             .max(first);
         (day_start(first, tz), day_start(last + Days::new(1), tz))
     } else {
-        (f.start, f.end.max(f.start))
+        (f_start, f_end.max(f_start))
     };
     let non_empty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
     let (location, notes, url) = (non_empty(f.location), non_empty(f.notes), non_empty(f.url));
@@ -251,15 +255,15 @@ fn occurrence(f: EventFields, tz: Tz) -> Occurrence {
         location.as_deref().unwrap_or(""),
         notes.as_deref().unwrap_or(""),
     ]);
-    Occurrence {
+    Some(Occurrence {
         id: format!(
             "{}:{}:{}",
             f.calendar.key,
             f.uid,
-            f.original_start.unwrap_or(f.start).timestamp()
+            f.original_start.unwrap_or(f_start).timestamp()
         ),
         calendar: f.calendar,
-        title: f.title,
+        title: f.title.unwrap_or_default(),
         start,
         end,
         all_day: f.all_day,
@@ -272,7 +276,7 @@ fn occurrence(f: EventFields, tz: Tz) -> Occurrence {
             .external_id
             .filter(|id| !id.is_empty())
             .map_or(OpenWith::Detail, |id| OpenWith::Url(event_url(&id))),
-    }
+    })
 }
 
 fn utc(date: &NSDate) -> Option<DateTime<Utc>> {
@@ -322,7 +326,7 @@ pub fn occurrences(
         .to_vec()
         .iter()
         .filter_map(|e| fields(e, &refs))
-        .map(|f| occurrence(f, tz))
+        .filter_map(|f| occurrence(f, tz))
         .collect()
 }
 
@@ -335,6 +339,10 @@ fn fields(event: &EKEvent, calendars: &[CalendarRef]) -> Option<EventFields> {
         let external_id = event
             .calendarItemExternalIdentifier()
             .map(|s| s.to_string());
+        // Declared non-null by objc2-event-kit, `null_unspecified` in the headers.
+        let title: Option<Retained<NSString>> = msg_send![event, title];
+        let start: Option<Retained<NSDate>> = msg_send![event, startDate];
+        let end: Option<Retained<NSDate>> = msg_send![event, endDate];
         Some(EventFields {
             calendar,
             uid: external_id
@@ -342,9 +350,9 @@ fn fields(event: &EKEvent, calendars: &[CalendarRef]) -> Option<EventFields> {
                 .or_else(|| event.eventIdentifier().map(|s| s.to_string()))
                 .unwrap_or_default(),
             external_id,
-            title: event.title().to_string(),
-            start: utc(&event.startDate())?,
-            end: utc(&event.endDate())?,
+            title: title.map(|s| s.to_string()),
+            start: start.and_then(|d| utc(&d)),
+            end: end.and_then(|d| utc(&d)),
             original_start: event.occurrenceDate().and_then(|d| utc(&d)),
             all_day: event.isAllDay(),
             location: event.location().map(|s| s.to_string()),
@@ -440,9 +448,9 @@ mod tests {
             },
             uid: "EXT-1".into(),
             external_id: Some("EXT-1".into()),
-            title: "Standup".into(),
-            start: at(2026, 12, 8, 10, 0, 0),
-            end: at(2026, 12, 8, 10, 15, 0),
+            title: Some("Standup".into()),
+            start: Some(at(2026, 12, 8, 10, 0, 0)),
+            end: Some(at(2026, 12, 8, 10, 15, 0)),
             original_start: None,
             all_day: false,
             location: Some("Room 4".into()),
@@ -455,7 +463,7 @@ mod tests {
 
     #[test]
     fn event_fields_to_occurrence() {
-        let o = occurrence(fields(), Berlin);
+        let o = occurrence(fields(), Berlin).unwrap();
         assert_eq!(
             o.id,
             format!("CAL-1:EXT-1:{}", at(2026, 12, 8, 10, 0, 0).timestamp())
@@ -485,7 +493,7 @@ mod tests {
         let mut moved = fields();
         moved.original_start = Some(at(2026, 12, 8, 9, 0, 0));
         assert_eq!(
-            occurrence(moved, Berlin).id,
+            occurrence(moved, Berlin).unwrap().id,
             format!("CAL-1:EXT-1:{}", at(2026, 12, 8, 9, 0, 0).timestamp())
         );
     }
@@ -496,7 +504,7 @@ mod tests {
         f.url = Some(String::new());
         f.location = Some("  ".into());
         f.external_id = None;
-        let o = occurrence(f, Berlin);
+        let o = occurrence(f, Berlin).unwrap();
         assert_eq!(o.meeting.as_deref(), Some("https://acme.zoom.us/j/1"));
         assert_eq!(o.location, None);
         assert_eq!(o.open, OpenWith::Detail);
@@ -507,9 +515,9 @@ mod tests {
         // EventKit: two days, ending 23:59:59 on the second.
         let mut f = fields();
         f.all_day = true;
-        f.start = at(2026, 12, 8, 0, 0, 0);
-        f.end = at(2026, 12, 9, 23, 59, 59);
-        let o = occurrence(f, Berlin);
+        f.start = Some(at(2026, 12, 8, 0, 0, 0));
+        f.end = Some(at(2026, 12, 9, 23, 59, 59));
+        let o = occurrence(f, Berlin).unwrap();
         assert!(o.all_day);
         assert_eq!(
             (o.start, o.end),
@@ -518,13 +526,28 @@ mod tests {
         // An end at midnight already is kept.
         let mut f = fields();
         f.all_day = true;
-        f.start = at(2026, 12, 8, 0, 0, 0);
-        f.end = at(2026, 12, 9, 0, 0, 0);
-        let o = occurrence(f, Berlin);
+        f.start = Some(at(2026, 12, 8, 0, 0, 0));
+        f.end = Some(at(2026, 12, 9, 0, 0, 0));
+        let o = occurrence(f, Berlin).unwrap();
         assert_eq!(
             (o.start, o.end),
             (at(2026, 12, 8, 0, 0, 0), at(2026, 12, 9, 0, 0, 0))
         );
+    }
+
+    /// EventKit's headers leave these getters' nullability unspecified: a nil one is read as
+    /// `None`, never a panic.
+    #[test]
+    fn nil_title_is_empty_and_nil_dates_skip_the_event() {
+        let mut f = fields();
+        f.title = None;
+        assert_eq!(occurrence(f, Berlin).unwrap().title, "");
+        let mut f = fields();
+        f.start = None;
+        assert_eq!(occurrence(f, Berlin), None);
+        let mut f = fields();
+        f.end = None;
+        assert_eq!(occurrence(f, Berlin), None);
     }
 
     #[test]
