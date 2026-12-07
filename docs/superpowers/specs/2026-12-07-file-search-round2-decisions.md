@@ -33,6 +33,8 @@ See its own design.
 - Privacy prompts (user, 2026-12-07): `just install` signs `tomakast.app` with a stable local
   self-signed identity, `tomakast local`, created once by the user. Permissions then survive
   rebuilds; this also serves Photos and Automation in part 4.
+- A Files page in the settings window for every `[files]` key (user, 2026-12-07); today those
+  keys have no control there.
 
 - Preview key: `mod+y` (Cmd+Y on macOS, Ctrl+Y elsewhere) always; Space only while the search
   field is empty. In the preview: arrows move through the results and the preview follows;

@@ -131,8 +131,8 @@ fails.
   - The set is recomputed when the apps module rescans the application folders.
   - Nothing else under `~/Library` is indexed; the `~/Library` exclusion stays for everything
     else.
-- **Setting:** `[files] icloud = true` (default), also a switch on the Files settings page.
-  Off: none of the above is indexed. Applied live like the other `[files]` keys.
+- **Setting:** `[files] icloud = true` (default), also a switch on the new Files settings page
+  (below). Off: none of the above is indexed. Applied live like the other `[files]` keys.
 - The existing rules apply inside iCloud too: hidden files, `.gitignore`, the excluded names,
   `exclude` patterns.
 - **No file contents downloaded while indexing.**
@@ -269,6 +269,46 @@ later Photos and Automation) survives rebuilds.
 
 - `[files] icloud` (above) is the only new key.
 - No new state; the preview's open/closed state is not remembered.
+
+### The Files settings page
+
+Today no `[files]` key has a control in the settings window
+(`settings_schema::FILES_KEYS`: "no control in the settings window"); they are edited only in
+`config.toml`. The user asked for a page (2026-12-07). It covers every `[files]` key, as the
+other pages cover theirs:
+
+- **Where it sits:** a "Files" page in the sidebar after Widgets, before About, with a
+  file-search icon. The settings search finds it and its rows, as with any page.
+- **Switches:**
+  - **Files in search results** (`in_root`);
+  - **iCloud Drive** (`icloud`, macOS only, absent elsewhere);
+  - **Hidden files** (`hidden`);
+  - **Respect .gitignore** (`gitignore`).
+- **Folders** (`roots`): a list of the folders, shown as the launcher shows paths (`~/…`,
+  `iCloud Drive › …`).
+  - Each has a remove button.
+  - "Add Folder…" opens the system folder picker. A path under the home folder is written
+    with `~`.
+  - Removing the last folder is allowed. The page then says that nothing is indexed but
+    iCloud.
+- **Excluded** (`exclude`): a list of the entries as written (paths and name patterns).
+  - Each has a remove button.
+  - "Add Folder…" uses the folder picker.
+  - A text field with "Add" takes a name pattern (`*.iso`). A pattern that does not parse is
+    refused under the field with the parser's reason, and is not written.
+- **Behaviour like every other page:**
+  - each change is written at once, keeping the file's comments and order;
+  - the page follows outside edits of the file;
+  - each key has the same reset-to-default and conflict handling as other keys;
+  - the module applies the change live (a re-walk), as it does for a hand edit today.
+- Lists of strings are a new kind of value for the settings window. Builder's call: a
+  `ValueKind` of its own in the schema, or a custom page like Hotkeys and Widgets.
+- Tests:
+  - the page lists the keys' values;
+  - add and remove write the right `config.toml`, comments kept;
+  - a bad pattern is refused and not written;
+  - the iCloud switch exists only on macOS;
+  - an outside edit updates the page.
 
 ## Acceptance
 
