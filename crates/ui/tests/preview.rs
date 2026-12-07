@@ -815,6 +815,101 @@ fn esc_space_and_mod_y_close(cx: &mut TestAppContext) {
     assert_eq!(header(cx), None);
 }
 
+/// While the preview is open, Space closes it even with text in the field, and types
+/// nothing: only with no preview open does the field get the space.
+#[gpui_kit::test]
+fn space_closes_the_preview_over_a_typed_query(cx: &mut TestAppContext) {
+    let (core, log, calls) = root(cx);
+    type_text(cx, "al");
+    open(cx, &core);
+    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
+    press(cx, "space");
+    assert_eq!(*log.borrow(), [show("root preview"), Drawn::Hide]);
+    assert_eq!(value_of(cx, "launcher-input"), "al");
+    // Closed, Space types again.
+    press(cx, "space");
+    assert_eq!(value_of(cx, "launcher-input"), "al ");
+    assert_eq!(log.borrow().len(), 2);
+}
+
+/// A preview that shows nothing (the selection has none, or none came) does not take Esc
+/// or Space: they do their own work, and the preview ends.
+#[gpui_kit::test]
+fn a_preview_that_shows_nothing_takes_no_key(cx: &mut TestAppContext) {
+    let (core, log, _) = list(cx);
+    down(cx, 6);
+    open(cx, &core);
+    press(cx, "down");
+    assert_eq!(*log.borrow(), [show("cloud"), Drawn::Hide]);
+    // On "plain", with no preview: Space types.
+    press(cx, "space");
+    assert_eq!(list_query(cx), " ");
+    // Erased, the first row is selected. The preview ended: moving asks for nothing.
+    press(cx, "backspace");
+    press(cx, "down");
+    assert_nothing_asked(&core);
+    // Followed onto "e", whose preview fails: Esc goes back to the root list.
+    down(cx, 2);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(
+        *log.borrow(),
+        [show("cloud"), Drawn::Hide, show("d"), Drawn::Hide]
+    );
+    press(cx, "escape");
+    assert_eq!(header(cx), None);
+    assert_eq!(log.borrow().len(), 4);
+}
+
+/// A push or a pop of a view closes the preview: the presenter hides it.
+#[gpui_kit::test]
+fn a_push_or_a_pop_closes_the_preview(cx: &mut TestAppContext) {
+    let module = files_module(vec![search_files()], push_files).with_view_events(push_on_open);
+    let (core, log) = setup_with(cx, vec![module], Store::open_in_memory().unwrap(), |_| {});
+    press(cx, "enter");
+    deliver(cx, &core);
+    open(cx, &core);
+    // Enter on "a" pushes another list.
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Pushed"));
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+    open(cx, &core);
+    // Enter on "a" there pops it.
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(header(cx).as_deref(), Some("Files"));
+    assert_eq!(
+        *log.borrow(),
+        [show("a"), Drawn::Hide, show("a"), Drawn::Hide]
+    );
+}
+
+/// The preview of every row; opening a row of the first list pushes another, and one of
+/// that list pops it.
+fn push_on_open(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    match event {
+        ViewEvent::ActionChosen { row_id, action_id } if action_id == PREVIEW_ACTION => {
+            Ok(vec![Effect::Preview(Box::new(preview(&row_id, false)))])
+        }
+        ViewEvent::ActionChosen { action_id, .. } if action_id == "open" => {
+            if view.0 == "files/pushed" {
+                return Ok(vec![Effect::PopView]);
+            }
+            let Effect::PushView(View::List(list)) = push_files()?.remove(0) else {
+                unreachable!()
+            };
+            Ok(vec![Effect::PushView(View::List(ListView {
+                id: ViewId("files/pushed".into()),
+                title: "Pushed".into(),
+                ..list
+            }))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
 #[gpui_kit::test]
 fn typing_closes_and_types(cx: &mut TestAppContext) {
     let (core, log, _) = list(cx);

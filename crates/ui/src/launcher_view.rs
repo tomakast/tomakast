@@ -1832,8 +1832,9 @@ impl LauncherView {
     }
 
     /// Esc: closes the panel, else the preview; else back to the view below, or hide on the
-    /// root list.
+    /// root list. A preview that shows nothing ends, and Esc does its own work.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_hidden_preview(cx);
         if self.panel.is_some() {
             self.close_panel(window, cx);
         } else if self.preview.is_some() {

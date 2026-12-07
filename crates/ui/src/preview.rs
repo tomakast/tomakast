@@ -7,7 +7,8 @@
 //! - The user opens it on the selection (`mod+y`, Space in an empty search field): an
 //!   *explicit* request.
 //! - While it is open, a move of the selection asks for the new one: a *follow* request.
-//!   A selection without a preview hides the presenter; the preview stays open.
+//!   A selection without a preview hides the presenter; the preview stays open, but takes
+//!   no key while it shows nothing (Esc and Space do their own work, and it ends).
 //! - A follow answer for a file not downloaded (in iCloud only) is shown as a placeholder,
 //!   so moving over it downloads nothing. Asking for it explicitly (`mod+y`, Enter) shows
 //!   the file; an explicit answer is never a placeholder.
@@ -147,6 +148,19 @@ impl PreviewState {
         }
         self.target = target;
         self.ask = Ask::Follow;
+    }
+
+    /// Whether the preview shows something, or will once its answer comes: not while its
+    /// selection has none to show (it has no preview, or its module answered none).
+    pub(crate) fn is_visible(&self) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        let answered_none = self
+            .answer
+            .as_ref()
+            .is_some_and(|answer| &answer.target == target && answer.shown.is_none());
+        self.pending.is_some() || !answered_none
     }
 
     /// Whether `selection`, the one the preview is of, is shown as a placeholder.

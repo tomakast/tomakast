@@ -52,6 +52,7 @@ impl LauncherView {
         if !preview::is_preview_key(&event.keystroke) {
             return false;
         }
+        self.end_hidden_preview(cx);
         let panel_target = self
             .panel
             .as_ref()
@@ -87,10 +88,10 @@ impl LauncherView {
         }
     }
 
-    /// Space in the root or list search field while it is empty: opens the preview on
-    /// the selection or closes it, and types nothing. Returns whether it did.
-    /// A held Space where a press would do so is taken too, and does nothing: it neither
-    /// toggles the preview nor types.
+    /// Space in the root or list search field: closes the open preview, else, while the
+    /// field is empty, opens the preview on the selection; it types nothing then. Returns
+    /// whether it did. A held Space where a press would do so is taken too, and does
+    /// nothing: it neither toggles the preview nor types.
     pub(super) fn preview_space(
         &mut self,
         event: &KeyDownEvent,
@@ -101,15 +102,21 @@ impl LauncherView {
         if keystroke.key != "space" || keystroke.modifiers.modified() || self.panel.is_some() {
             return false;
         }
-        if !self.search_field_empty(window, cx) {
+        let Some(empty) = self.focused_search_field_empty(window, cx) else {
+            return false;
+        };
+        self.end_hidden_preview(cx);
+        if self.preview.is_some() {
+            if !event.is_held {
+                self.close_preview(cx);
+            }
+            return true;
+        }
+        if !empty {
             return false;
         }
         if event.is_held {
-            return self.preview.is_some() || self.preview_target().is_some();
-        }
-        if self.preview.is_some() {
-            self.close_preview(cx);
-            return true;
+            return self.preview_target().is_some();
         }
         match self.preview_target() {
             Some(target) => {
@@ -120,18 +127,34 @@ impl LauncherView {
         }
     }
 
-    /// Whether the root or list search field has the focus and no text.
-    fn search_field_empty(&self, window: &Window, cx: &App) -> bool {
+    /// Whether the root or list search field has no text, if it has the focus; `None` when
+    /// neither has it.
+    fn focused_search_field_empty(&self, window: &Window, cx: &App) -> Option<bool> {
         let input = match self.stack.top() {
             None => &self.input,
             Some(StackEntry {
                 state: ViewState::List(state),
                 ..
             }) => state.input(),
-            Some(_) => return false,
+            Some(_) => return None,
         };
         let input = input.read(cx);
-        input.focus_handle(cx).is_focused(window) && input.value().is_empty()
+        input
+            .focus_handle(cx)
+            .is_focused(window)
+            .then(|| input.value().is_empty())
+    }
+
+    /// Ends the open preview if it shows nothing ([`PreviewState::is_visible`]): the keys
+    /// that would close it (Esc, Space, the preview key) do their own work instead.
+    pub(super) fn end_hidden_preview(&mut self, cx: &mut App) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|state| !state.is_visible())
+        {
+            self.close_preview(cx);
+        }
     }
 
     /// On a placeholder, asks for the file itself (Enter, the preview key). Returns
