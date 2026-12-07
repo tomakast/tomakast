@@ -131,6 +131,18 @@ fn dst_keeps_wall_clock() {
     assert!(starts.contains(&utc(2026, 10, 31, 13, 0)), "{starts:?}");
     assert!(starts.contains(&utc(2026, 11, 2, 14, 0)), "{starts:?}");
     assert_eq!(starts.len(), 5, "{starts:?}");
+    // And the March change (2026-03-08): 09:00 EST is 14:00Z, 09:00 EDT is 13:00Z.
+    let feed = parse_in("dst.ics", utc(2026, 3, 6, 0, 0)..utc(2026, 3, 10, 0, 0));
+    let starts: Vec<_> = feed.occurrences.iter().map(|o| o.start).collect();
+    assert_eq!(
+        starts,
+        [
+            utc(2026, 3, 6, 14, 0),
+            utc(2026, 3, 7, 14, 0),
+            utc(2026, 3, 8, 13, 0),
+            utc(2026, 3, 9, 13, 0)
+        ]
+    );
 }
 
 #[test]
@@ -320,6 +332,164 @@ fn unknown_zone_falls_back_to_local() {
     assert_eq!(o.len(), 1);
     // 10:00 read as Europe/Berlin, the `local` zone.
     assert_eq!(o[0].start, utc(2026, 12, 9, 9, 0));
+}
+
+#[test]
+fn utc_recurring_rule_keeps_utc_exdate_and_override() {
+    let feed = parse("utc_recurring.ics");
+    let starts: Vec<_> = feed
+        .occurrences
+        .iter()
+        .map(|o| (o.start, o.title.as_str()))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (utc(2026, 12, 7, 10, 0), "UTC daily"),
+            (utc(2026, 12, 9, 15, 0), "UTC daily (moved)"),
+        ]
+    );
+}
+
+#[test]
+fn dtstart_in_dst_overlap_or_gap_keeps_the_series() {
+    // 02:30 on 2026-10-25 happens twice in Berlin: the first one, CEST, is 00:30Z.
+    let feed = parse_in(
+        "dtstart_dst.ics",
+        utc(2026, 10, 24, 0, 0)..utc(2026, 10, 26, 0, 0),
+    );
+    let starts: Vec<_> = titled(&feed, "Starts in the overlap")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(starts, [utc(2026, 10, 25, 0, 30)]);
+    // Later Sundays are plain 02:30 CET.
+    let feed = parse("dtstart_dst.ics");
+    let starts: Vec<_> = titled(&feed, "Starts in the overlap")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(starts, [utc(2026, 12, 13, 1, 30)]);
+    // 02:30 on 2026-03-29 does not exist: 03:30 CEST (01:30Z), then 02:30 CEST.
+    let feed = parse_in(
+        "dtstart_dst.ics",
+        utc(2026, 3, 28, 0, 0)..utc(2026, 4, 6, 0, 0),
+    );
+    let starts: Vec<_> = titled(&feed, "Starts in the gap")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(starts, [utc(2026, 3, 29, 1, 30), utc(2026, 4, 5, 0, 30)]);
+}
+
+#[test]
+fn rdate_equal_to_an_instance_is_one_occurrence() {
+    let feed = parse("rdate_duplicates.ics");
+    assert_eq!(titled(&feed, "RDATE is DTSTART").len(), 1, "{feed:#?}");
+    let starts: Vec<_> = titled(&feed, "RDATE is an instance")
+        .iter()
+        .map(|o| o.start)
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            utc(2026, 12, 7, 9, 0),
+            utc(2026, 12, 8, 9, 0),
+            utc(2026, 12, 9, 9, 0)
+        ]
+    );
+}
+
+#[test]
+fn conference_and_url_come_first_in_the_meeting_search() {
+    let feed = parse("meeting_order.ics");
+    assert_eq!(
+        titled(&feed, "Conference first")[0].meeting.as_deref(),
+        Some("https://acme.zoom.us/j/111")
+    );
+    assert_eq!(
+        titled(&feed, "URL before location")[0].meeting.as_deref(),
+        Some("https://teams.microsoft.com/l/meetup-join/abc")
+    );
+}
+
+fn one_event(event: &str) -> String {
+    format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n{event}END:VCALENDAR\r\n")
+}
+
+#[test]
+fn hostile_durations_do_not_panic() {
+    for timing in [
+        "DTSTART:20261208T100000Z\r\nDURATION:P4000000000W\r\n",
+        "DTSTART:20261208T100000Z\r\nDURATION:-P4000000000W\r\n",
+        "DTSTART;VALUE=DATE:20261208\r\nDURATION:P4000000000W\r\n",
+    ] {
+        let body = one_event(&format!(
+            "BEGIN:VEVENT\r\nUID:h\r\n{timing}SUMMARY:x\r\nEND:VEVENT\r\n"
+        ));
+        let feed = parse_feed(&body, KEY, window(), Berlin).unwrap();
+        assert!(feed.occurrences.is_empty(), "{timing}: {feed:#?}");
+    }
+}
+
+#[test]
+#[ignore = "timing: cargo test --release -p tomakast-module-calendar --test ics -- --ignored"]
+fn many_dense_rules_stay_in_budget() {
+    let mut events = String::new();
+    for i in 0..50 {
+        events.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20150101T000000Z\r\n\
+             DTEND:20150101T000001Z\r\nRRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\n"
+        ));
+    }
+    let body = one_event(&events);
+    let started = std::time::Instant::now();
+    parse_feed(&body, KEY, window(), Berlin).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("50 secondly rules since 2015: {elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed < std::time::Duration::from_millis(300),
+            "{elapsed:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "timing: cargo test --release -p tomakast-module-calendar --test ics -- --ignored"]
+fn many_zone_aliases_stay_fast() {
+    // 2000 VTIMEZONEs whose TZIDs resolve only through X-LIC-LOCATION, each used by an event.
+    let mut body = String::new();
+    for i in 0..2000 {
+        body.push_str(&format!(
+            "BEGIN:VTIMEZONE\r\nTZID:Custom {i}\r\nX-LIC-LOCATION:Europe/Berlin\r\n\
+             BEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETFROM:+0100\r\n\
+             TZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+        ));
+    }
+    for i in 0..2000 {
+        body.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:e{i}\r\nDTSTART;TZID=Custom {i}:20261208T100000\r\n\
+             DTEND;TZID=Custom {i}:20261208T110000\r\nEND:VEVENT\r\n"
+        ));
+    }
+    let body = one_event(&body);
+    let started = std::time::Instant::now();
+    let feed = parse_feed(&body, KEY, window(), Berlin).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("2000 aliased zones and events: {elapsed:?}");
+    assert_eq!(feed.occurrences.len(), 2000);
+    assert!(
+        feed.occurrences
+            .iter()
+            .all(|o| o.start == utc(2026, 12, 8, 9, 0))
+    );
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed < std::time::Duration::from_millis(300),
+            "{elapsed:?}"
+        );
+    }
 }
 
 #[test]
