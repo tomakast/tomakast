@@ -16,6 +16,9 @@ const HOSTS: &[(&str, bool)] = &[
     ("around.co", false),
     ("bluejeans.com", false),
     ("chime.aws", false),
+    ("telemost.yandex.ru", false),
+    ("telemost.360.yandex.ru", false),
+    ("ktalk.ru", true),
 ];
 
 /// The first URL in `fields`, in the order given, whose host is a known meeting provider.
@@ -87,6 +90,22 @@ mod tests {
         );
         assert_eq!(find_meeting(&["https://sub.meet.google.com/x"]), None);
         assert!(find_meeting(&["https://ACME.webex.com/meet/x"]).is_some());
+        // Seen on the user's calendars: Kontur Talk in the location, Telemost in the notes.
+        assert_eq!(
+            find_meeting(&[
+                "https://acme.ktalk.ru/abc",
+                "https://telemost.yandex.ru/j/1"
+            ]),
+            Some("https://acme.ktalk.ru/abc".into())
+        );
+        assert!(find_meeting(&["https://telemost.yandex.ru/j/1"]).is_some());
+        assert!(find_meeting(&["https://telemost.360.yandex.ru/j/1"]).is_some());
+        assert_eq!(find_meeting(&["https://yandex.ru/maps/x"]), None);
+        // Google's own extra links in a Meet invite are not meetings.
+        assert_eq!(
+            find_meeting(&["https://tel.meet/abc https://support.google.com/a/x"]),
+            None
+        );
         assert!(find_meeting(&["https://webex.com/meet/x"]).is_some());
     }
 

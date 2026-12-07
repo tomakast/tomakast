@@ -47,3 +47,5 @@ Also seen: one event shown twice, from two calendars with the same title
 ("…@gmail.com") and different calendar UUIDs. The two do NOT share an external id:
 `1qlie9dpjbjmt1brtcgi5afuuu@google.com` and `4953625i-1qlie9dpjbjmt1brtcgi5afuuu@google.com`
 (same title, start and calendar name).
+
+Where meeting links sit (`spike links`: hosts only, 39 events in 7 days): Google Meet events (work account) have no URL or location; the link is in the notes, after which come `tel.meet` and `support.google.com` links. One personal event has Kontur Talk (`*.ktalk.ru`) in the location and Yandex Telemost in the notes; another has a `share.google` link in the location. The meeting hosts list gained `ktalk.ru` and Telemost.
