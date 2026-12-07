@@ -45,7 +45,7 @@ fn env() -> Env {
     Env {
         now,
         tz: Berlin,
-        zone: || Berlin,
+        zone: || Some(Berlin),
         open: no_open,
         fetch: fake_fetch,
     }

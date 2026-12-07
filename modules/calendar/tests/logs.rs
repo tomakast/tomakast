@@ -23,6 +23,32 @@ fn status_fetch(_: &str) -> Result<String, FetchError> {
     Err(FetchError::Status(404))
 }
 
+/// Three events in unknown zones (two names), two with an end out of range.
+fn odd_feed() -> String {
+    let mut body = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n");
+    for (i, tzid) in ["Nowhere/One", "Nowhere/Two", "Nowhere/One"]
+        .iter()
+        .enumerate()
+    {
+        body.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:z{i}\r\nDTSTART;TZID={tzid}:20261208T100000\r\n\
+             DTEND;TZID={tzid}:20261208T110000\r\nSUMMARY:z\r\nEND:VEVENT\r\n"
+        ));
+    }
+    for i in 0..2 {
+        body.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:h{i}\r\nDTSTART:20261208T100000Z\r\n\
+             DURATION:P4000000000W\r\nSUMMARY:x\r\nEND:VEVENT\r\n"
+        ));
+    }
+    body.push_str("END:VCALENDAR\r\n");
+    body
+}
+
+fn odd_fetch(_: &str) -> Result<String, FetchError> {
+    Ok(odd_feed())
+}
+
 /// Collects formatted log output in memory.
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
@@ -70,7 +96,7 @@ fn offline_and_odd_feeds_warn_once() {
         let env = Env {
             now,
             tz: Berlin,
-            zone: || Berlin,
+            zone: || Some(Berlin),
             open: |_| Ok(()),
             fetch: unreachable_fetch,
         };
@@ -95,30 +121,30 @@ fn offline_and_odd_feeds_warn_once() {
         refresh_once(&shared, &cache);
         assert_eq!(log.take_warnings().len(), 1);
 
-        // Unknown zones and skipped events: one warning for the whole feed.
-        let mut body = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n");
-        for (i, tzid) in ["Nowhere/One", "Nowhere/Two", "Nowhere/One"]
-            .iter()
-            .enumerate()
-        {
-            body.push_str(&format!(
-                "BEGIN:VEVENT\r\nUID:z{i}\r\nDTSTART;TZID={tzid}:20261208T100000\r\n\
-                 DTEND;TZID={tzid}:20261208T110000\r\nSUMMARY:z\r\nEND:VEVENT\r\n"
-            ));
-        }
-        for i in 0..2 {
-            body.push_str(&format!(
-                "BEGIN:VEVENT\r\nUID:h{i}\r\nDTSTART:20261208T100000Z\r\n\
-                 DURATION:P4000000000W\r\nSUMMARY:x\r\nEND:VEVENT\r\n"
-            ));
-        }
-        body.push_str("END:VCALENDAR\r\n");
+        // Unknown zones and skipped events: parsing logs nothing; the link warns once for the
+        // whole feed, and not again while each refresh reads the same.
         let start = Berlin
             .with_ymd_and_hms(2026, 12, 7, 0, 0, 0)
             .unwrap()
             .with_timezone(&Utc);
-        parse_feed(&body, "0123abcd", start..start + Duration::days(8), Berlin).unwrap();
+        parse_feed(
+            &odd_feed(),
+            "0123abcd",
+            start..start + Duration::days(8),
+            Berlin,
+        )
+        .unwrap();
+        assert_eq!(log.take_warnings(), Vec::<String>::new());
+        shared.lock().unwrap().env.fetch = odd_fetch;
+        let refetch = || {
+            // Not skipped as fresh: the clock is fixed.
+            shared.lock().unwrap().links[0].updated = None;
+            refresh_once(&shared, &cache);
+        };
+        refetch();
         let warnings = log.take_warnings();
         assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        refetch();
+        assert_eq!(log.take_warnings(), Vec::<String>::new());
     });
 }

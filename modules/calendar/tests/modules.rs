@@ -8,8 +8,10 @@ use std::time::{Duration as StdDuration, SystemTime};
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Europe::{Berlin, London};
 use chrono_tz::Tz;
+use tomakast_core::CalendarSettings;
 use tomakast_core::{Effect, ItemKind, Module};
 use tomakast_module_calendar::refresh::refresh_once;
+use tomakast_module_calendar::state::read_feed;
 use tomakast_module_calendar::{
     Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, NextEventModule,
     Occurrence, OpenWith, REFRESHED, State, TICK, link_key, modules_with, next_items,
@@ -30,8 +32,8 @@ fn unreachable_fetch(_: &str) -> Result<String, FetchError> {
     Err(FetchError::Unreachable)
 }
 
-fn berlin() -> Tz {
-    Berlin
+fn berlin() -> Option<Tz> {
+    Some(Berlin)
 }
 
 fn env() -> Env {
@@ -296,12 +298,12 @@ END:VCALENDAR\r\n";
 
 static IN_LONDON: AtomicBool = AtomicBool::new(false);
 
-fn travelling_zone() -> Tz {
-    if IN_LONDON.load(Ordering::SeqCst) {
+fn travelling_zone() -> Option<Tz> {
+    Some(if IN_LONDON.load(Ordering::SeqCst) {
         London
     } else {
         Berlin
-    }
+    })
 }
 
 fn start_of(occurrences: &[Occurrence], title: &str) -> DateTime<Utc> {
@@ -452,4 +454,83 @@ fn a_link_fetched_a_moment_ago_is_not_fetched_again() {
     assert_eq!(refresh_after(&s, now() - chrono::Duration::minutes(2)), 1);
     // A time ahead of the clock (a cache file's, the clock set back) is not fresh.
     assert_eq!(refresh_after(&s, now() + chrono::Duration::days(1)), 2);
+}
+
+static ZONE_UNREADABLE: AtomicBool = AtomicBool::new(false);
+
+fn flaky_zone() -> Option<Tz> {
+    (!ZONE_UNREADABLE.load(Ordering::SeqCst)).then_some(Berlin)
+}
+
+#[test]
+fn an_unreadable_zone_keeps_the_last_one() {
+    let mut s = setup_with(
+        &config_with("30m"),
+        Env {
+            zone: flaky_zone,
+            ..env()
+        },
+    );
+    Cache::new(&s.data_dir).store(LINK, FLOATING_FEED).unwrap();
+    s.cal.load();
+    s.cal.on_wake(TICK).unwrap();
+    let lunch = |s: &Setup| start_of(&with_state(&s.cal, |s| s.occurrences()), "Lunch");
+    assert_eq!(
+        lunch(&s),
+        Utc.with_ymd_and_hms(2026, 12, 9, 11, 0, 0).unwrap()
+    );
+
+    ZONE_UNREADABLE.store(true, Ordering::SeqCst);
+    s.cal.on_wake(TICK).unwrap();
+
+    // Not read again in UTC (and back once the zone reads again).
+    assert_eq!(with_state(&s.cal, |s| s.env.tz), Berlin);
+    assert_eq!(
+        lunch(&s),
+        Utc.with_ymd_and_hms(2026, 12, 9, 11, 0, 0).unwrap()
+    );
+}
+
+static IN_LONDON_TOO: AtomicBool = AtomicBool::new(false);
+
+fn travelling_zone_too() -> Option<Tz> {
+    Some(if IN_LONDON_TOO.load(Ordering::SeqCst) {
+        London
+    } else {
+        Berlin
+    })
+}
+
+/// A feed read again from the cache (without the lock) is dropped when a refresh pass stored
+/// one meanwhile: that one is newer.
+#[test]
+fn a_reread_older_than_a_store_is_dropped() {
+    let mut state = State::new(Env {
+        zone: travelling_zone_too,
+        ..env()
+    });
+    state.apply_settings(CalendarSettings {
+        links: vec![LINK.to_owned()],
+        ..CalendarSettings::default()
+    });
+    let feed = read_feed(FLOATING_FEED, LINK, &state.env).unwrap();
+    state.store_feed(LINK, feed);
+
+    IN_LONDON_TOO.store(true, Ordering::SeqCst);
+    let stale = state.stale_feeds();
+    assert!(stale.zone_changed);
+    assert_eq!(stale.links.len(), 1);
+    let (link, stored) = stale.links[0].clone();
+    let reread = || read_feed(FLOATING_FEED, &link, &stale.env).unwrap();
+
+    // A refresh pass stores the feed (without lunch) before the reread comes back.
+    state.store_feed(LINK, read_feed(FEED, LINK, &stale.env).unwrap());
+    assert!(!state.store_reread(&link, stored, reread()));
+    let titles: Vec<String> = state.occurrences().into_iter().map(|o| o.title).collect();
+    assert_eq!(titles, ["Standup"]);
+
+    // With nothing stored meanwhile, the reread is kept.
+    let stored = stale.links[0].1 + 1;
+    assert!(state.store_reread(&link, stored, reread()));
+    assert_eq!(state.occurrences().len(), 2);
 }

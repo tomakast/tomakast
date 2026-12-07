@@ -54,10 +54,35 @@ pub struct Feed {
     pub owner: Option<String>,
     /// The occurrences that overlap the window, by start.
     pub occurrences: Vec<Occurrence>,
+    /// What was read in part; the module warns when it changes for a link.
+    pub partial: Partial,
+}
+
+/// What of a feed is read in part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Partial {
+    /// `TZID`s nobody knows: their times are read as local time.
+    pub unknown_zones: BTreeSet<String>,
+    /// Events skipped for invalid dates or rules.
+    pub invalid: usize,
+    /// Events skipped for an end out of range.
+    pub out_of_range: usize,
+    /// Series cut at the per-event limit.
+    pub capped: usize,
+    /// The feed-wide budget ran out: the later series are skipped.
+    pub budget_spent: bool,
+}
+
+impl Partial {
+    /// Nothing was read in part.
+    pub fn is_empty(&self) -> bool {
+        *self == Partial::default()
+    }
 }
 
 /// Parses an ICS body into the occurrences overlapping `window`. Floating and all-day times
-/// are read in `local`, and so is a `TZID` nobody knows (with a warning).
+/// are read in `local`, and so is a `TZID` nobody knows (listed in [`Feed::partial`]). Logs
+/// nothing: the feed is read every 5 minutes.
 pub fn parse_feed(
     body: &str,
     calendar_key: &str,
@@ -79,10 +104,6 @@ pub fn parse_feed(
         name: name.clone().unwrap_or_default(),
         color: other_text(root, "X-APPLE-CALENDAR-COLOR").and_then(|c| normalize_color(&c)),
     };
-    // Logs name a calendar by its name, else by the first 8 digits of its key.
-    let log_name = name
-        .as_deref()
-        .unwrap_or_else(|| calendar_key.get(..8).unwrap_or(calendar_key));
     let resolver = ical.build_owned_tz_resolver().with_default(local);
     let unknown_zones = unknown_zones(&ical, &resolver);
 
@@ -162,22 +183,13 @@ pub fn parse_feed(
             }
         }
     }
-    let out_of_range = ctx.out_of_range.get();
-    if !unknown_zones.is_empty() || invalid + out_of_range + capped > 0 || budget_spent {
-        // One line per feed read, not one per event: a feed is read every 5 minutes. Unknown
-        // zones are read as local time; invalid and out-of-range events are skipped; a capped
-        // series loses its instances past EXPANSION_LIMIT; with the budget spent, the later
-        // series are skipped.
-        tracing::warn!(
-            calendar = log_name,
-            ?unknown_zones,
-            invalid,
-            out_of_range,
-            capped,
-            budget_spent,
-            "calendar: the feed is read in part"
-        );
-    }
+    let partial = Partial {
+        unknown_zones,
+        invalid,
+        out_of_range: ctx.out_of_range.get(),
+        capped,
+        budget_spent,
+    };
     occurrences.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
     // An RDATE equal to DTSTART or to an RRULE instance is the same occurrence.
     occurrences.dedup_by(|a, b| a.id == b.id);
@@ -186,6 +198,7 @@ pub fn parse_feed(
         name,
         owner,
         occurrences,
+        partial,
     })
 }
 
@@ -195,7 +208,7 @@ struct Context<'a> {
     resolver: &'a TzResolver<String>,
     local: chrono_tz::Tz,
     window: &'a Range<DateTime<Utc>>,
-    /// Events skipped for an end out of range; the feed's warning counts them.
+    /// Events skipped for an end out of range.
     out_of_range: Cell<usize>,
 }
 

@@ -67,16 +67,17 @@ pub struct CalendarConfig {
 #[derive(Clone, Copy)]
 pub struct Env {
     pub now: fn() -> DateTime<Utc>,
-    /// The zone in use: what `zone` gave at the module's last wake.
+    /// The zone in use: the last one `zone` read.
     pub tz: chrono_tz::Tz,
-    /// The system's zone now, read on every wake (the machine may have travelled).
-    pub zone: fn() -> chrono_tz::Tz,
+    /// The system's zone now, read on every wake (the machine may have travelled); `None`
+    /// when it cannot be read, and the last one stays.
+    pub zone: fn() -> Option<chrono_tz::Tz>,
     pub open: fn(&str) -> anyhow::Result<()>,
     pub fetch: fn(&str) -> Result<String, FetchError>,
 }
 
 impl Env {
-    /// The system clock and zone (UTC when the zone is unknown), the desktop's URL opener,
+    /// The system clock and zone (UTC until a zone is first read), the desktop's URL opener,
     /// the network.
     pub fn system() -> Env {
         let tz = system_zone().unwrap_or_else(|| {
@@ -86,7 +87,7 @@ impl Env {
         Env {
             now: Utc::now,
             tz,
-            zone: local_zone,
+            zone: system_zone,
             open: tomakast_platform::open::open_url,
             fetch: fetch::fetch,
         }
@@ -96,11 +97,6 @@ impl Env {
 /// The system's zone (`iana-time-zone` reads it afresh each time).
 fn system_zone() -> Option<chrono_tz::Tz> {
     iana_time_zone::get_timezone().ok()?.parse().ok()
-}
-
-/// The system's zone, UTC when it is unknown (warned once, by [`Env::system`]).
-fn local_zone() -> chrono_tz::Tz {
-    system_zone().unwrap_or(chrono_tz::UTC)
 }
 
 /// Both modules, sharing one state; register both, pin and exempt [`NEXT_PROVIDER`].
@@ -790,16 +786,16 @@ impl Module for CalendarModule {
         }
         // ponytail: the zone is taken on wakes only, so a render or an action's publish may use
         // one up to a minute old (rendering is no place for a cache re-parse: its deadline is
-        // CPU time). The re-parse holds the state lock: tens of ms for a big feed, once a day
-        // or after travel.
-        state::lock(&self.shared).follow_zone_and_day(&self.cache);
+        // CPU time).
+        let zone_changed = state::follow_zone_and_day(&self.shared, &self.cache);
         if self.config_mtime() != self.config_mtime
             && self.reload()
             && let Some(refresher) = &self.refresher
         {
             refresher.poke();
         }
-        if token != REFRESHED {
+        // A new zone moves the system's all-day events too, whatever the wake.
+        if token != REFRESHED || zone_changed {
             self.read_system();
         }
         next::publish(&mut state::lock(&self.shared));

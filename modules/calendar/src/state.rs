@@ -14,7 +14,7 @@ use tomakast_core::ModuleContext;
 use crate::Env;
 use crate::agenda::day_start;
 use crate::fetch::{Cache, link_key, normalize_link};
-use crate::ics::parse_feed;
+use crate::ics::{Partial, parse_feed};
 use crate::model::{Access, Occurrence, SystemCalendar};
 
 /// Days of events held in memory, from the start of today.
@@ -32,6 +32,10 @@ pub struct LinkStatus {
     pub error: Option<String>,
     /// What the events in memory were read for; `None` until a feed was read.
     pub basis: Option<Basis>,
+    /// How many feeds were stored for it: a feed read again before a later store is dropped.
+    pub stored: u64,
+    /// What of the last feed stored was read in part; warned about when it changes.
+    pub partial: Partial,
 }
 
 /// Names the calendar, never the link.
@@ -55,6 +59,8 @@ impl LinkStatus {
             updated: None,
             error: None,
             basis: None,
+            stored: 0,
+            partial: Partial::default(),
         }
     }
 }
@@ -140,48 +146,118 @@ impl State {
     }
 
     /// Stores a feed read for `link` (fetched or from the cache); ignored when the link is
-    /// no longer listed.
+    /// no longer listed. What was read in part is a warning when it changed for the link (a
+    /// feed is read every 5 minutes), else debug.
     pub fn store_feed(&mut self, link: &str, feed: LinkFeed) {
         let Some(status) = self.links.iter_mut().find(|s| s.link == link) else {
             return;
         };
+        let partial = &feed.partial;
+        if !partial.is_empty() {
+            let (zones, invalid, out_of_range, capped, budget_spent) = (
+                &partial.unknown_zones,
+                partial.invalid,
+                partial.out_of_range,
+                partial.capped,
+                partial.budget_spent,
+            );
+            // Unknown zones are read as local time; invalid and out-of-range events are
+            // skipped; a capped series loses its later instances; with the budget spent, the
+            // later series are skipped.
+            if *partial != status.partial {
+                tracing::warn!(calendar = %feed.name, unknown_zones = ?zones, invalid,
+                    out_of_range, capped, budget_spent, "calendar: the feed is read in part");
+            } else {
+                tracing::debug!(calendar = %feed.name, unknown_zones = ?zones, invalid,
+                    out_of_range, capped, budget_spent, "calendar: the feed is read in part");
+            }
+        }
+        status.partial = feed.partial;
         status.name = Some(feed.name);
         status.basis = Some(feed.basis);
+        status.stored += 1;
         self.feeds.insert(link_key(link), feed.occurrences);
     }
 
-    /// Takes the system's zone now, and reads again from its cached copy each feed read for
-    /// another window or zone: the day moved on, or the machine travelled. Offline the fetch
-    /// would not do it. Without a cached copy that parses, the events in memory stay.
-    pub fn follow_zone_and_day(&mut self, cache: &Cache) {
-        let tz = (self.env.zone)();
-        if tz != self.env.tz {
+    /// Takes the system's zone now (the last one stays when it cannot be read), and finds the
+    /// feeds read for another window or zone: the day moved on, or the machine travelled. Each
+    /// is marked read for now, so a cache that does not parse is not tried again until the
+    /// window or zone moves again.
+    pub fn stale_feeds(&mut self) -> StaleFeeds {
+        let mut zone_changed = false;
+        if let Some(tz) = (self.env.zone)()
+            && tz != self.env.tz
+        {
             tracing::info!(from = %self.env.tz, to = %tz, "calendar: the time zone changed");
             self.env.tz = tz;
+            zone_changed = true;
         }
         let now = basis(&self.env);
-        let env = self.env;
-        let stale: Vec<String> = self
+        let links = self
             .links
             .iter_mut()
             .filter(|s| s.basis.is_some_and(|b| b != now))
             .map(|s| {
-                // Not tried again until the window or zone moves again.
                 s.basis = Some(now);
-                s.link.clone()
+                (s.link.clone(), s.stored)
             })
             .collect();
-        for link in stale {
-            if let Some(feed) = read_cached(cache, &link, &env) {
-                self.store_feed(&link, feed);
-            }
+        StaleFeeds {
+            zone_changed,
+            links,
+            env: self.env,
         }
+    }
+
+    /// Stores `feed`, read again for `link` without the lock, unless a feed was stored for it
+    /// since [`stale_feeds`](Self::stale_feeds) counted `stored` (a refresh pass): that one
+    /// is newer. Returns whether it was stored.
+    pub fn store_reread(&mut self, link: &str, stored: u64, feed: LinkFeed) -> bool {
+        let current = self
+            .links
+            .iter()
+            .any(|s| s.link == link && s.stored == stored);
+        if current {
+            self.store_feed(link, feed);
+        }
+        current
     }
 
     /// The status of `link`, if it is listed.
     pub fn status_mut(&mut self, link: &str) -> Option<&mut LinkStatus> {
         self.links.iter_mut().find(|s| s.link == link)
     }
+}
+
+/// What [`State::stale_feeds`] found.
+pub struct StaleFeeds {
+    /// The system's zone changed.
+    pub zone_changed: bool,
+    /// The links to read again, each with its [`LinkStatus::stored`] count then.
+    pub links: Vec<(String, u64)>,
+    /// The env to read them with.
+    pub env: Env,
+}
+
+/// Follows the system's zone and the day: each feed read for another window or zone is read
+/// again from its cached copy (offline the fetch would not do it), without the lock held while
+/// parsing. Without a cached copy that parses, the events in memory stay. Returns whether the
+/// zone changed.
+pub fn follow_zone_and_day(shared: &Shared, cache: &Cache) -> bool {
+    let stale = lock(shared).stale_feeds();
+    let feeds: Vec<_> = stale
+        .links
+        .into_iter()
+        .filter_map(|(link, stored)| {
+            let feed = read_cached(cache, &link, &stale.env)?;
+            Some((link, stored, feed))
+        })
+        .collect();
+    let mut state = lock(shared);
+    for (link, stored, feed) in feeds {
+        state.store_reread(&link, stored, feed);
+    }
+    stale.zone_changed
 }
 
 /// `links` in their normalized form (an entry that does not normalize stays as written), each
@@ -202,6 +278,7 @@ pub struct LinkFeed {
     pub name: String,
     pub occurrences: Vec<Occurrence>,
     pub basis: Basis,
+    pub partial: Partial,
 }
 
 /// What a feed's events depend on besides the feed: the window's start (the day) and the zone
@@ -246,6 +323,7 @@ pub fn read_feed(body: &str, link: &str, env: &Env) -> anyhow::Result<LinkFeed> 
         name,
         occurrences,
         basis,
+        partial: feed.partial,
     })
 }
 

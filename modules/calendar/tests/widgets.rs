@@ -53,7 +53,7 @@ fn setup(events: Vec<Occurrence>) -> Setup {
         Env {
             now,
             tz: Berlin,
-            zone: || Berlin,
+            zone: || Some(Berlin),
             open: record_open,
             fetch: no_fetch,
         },
