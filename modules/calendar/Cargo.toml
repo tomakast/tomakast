@@ -29,7 +29,7 @@ iana-time-zone = "=0.1.65"
 # EventKit: calendar access, the system calendars and their events.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSError", "NSObject", "NSPredicate", "NSRunLoop", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSError", "NSObject", "NSPredicate", "NSString", "NSURL"] }
 objc2-event-kit = { version = "0.3", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKSource", "EKTypes", "block2", "objc2-core-graphics"] }
 # The calendars' colours, matched to sRGB.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGColorSpace"] }

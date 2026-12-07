@@ -258,14 +258,7 @@ mod system {
         hidden: &BTreeSet<String>,
         tz: chrono_tz::Tz,
     ) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
-        match macos::access() {
-            Access::Granted => (
-                Access::Granted,
-                macos::calendars(),
-                macos::occurrences(window, hidden, tz),
-            ),
-            access => (access, Vec::new(), Vec::new()),
-        }
+        macos::read(window, hidden, tz)
     }
 }
 

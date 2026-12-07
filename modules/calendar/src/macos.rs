@@ -1,15 +1,15 @@
 //! EventKit: calendar access, the system calendars and their events.
 //!
 //! Used only from the installed app bundle: outside one (`cargo run`, `just try`) the system
-//! would credit the prompt to the terminal. Every query makes its own `EKEventStore`: one made
-//! before access was granted may keep returning nothing.
+//! would credit the prompt to the terminal. Every [`read`] makes one `EKEventStore`, only once
+//! access is granted: a store made before the grant may keep returning nothing, and a fresh one
+//! sees the edits made in Calendar.app since the last read.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use block2::RcBlock;
 use chrono::{DateTime, Days, Utc};
@@ -22,7 +22,8 @@ use objc2_event_kit::{
     EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStatus, EKEventStore,
     EKParticipantStatus,
 };
-use objc2_foundation::{NSArray, NSDate, NSDefaultRunLoopMode, NSError, NSRunLoop};
+use objc2_foundation::{NSArray, NSDate, NSError};
+use url::Url;
 
 use crate::agenda::day_start;
 use crate::meeting::find_meeting;
@@ -62,55 +63,74 @@ fn access_from(status: EKAuthorizationStatus) -> Access {
     }
 }
 
-/// Asks for full access to events (the system prompt, shown once ever) and waits up to
-/// `timeout` for the answer, running this thread's run loop meanwhile: call it on a thread of
-/// its own. Returns the access then.
+/// Asks for full access to events (the system prompt, shown once ever) and blocks up to
+/// `timeout` for the answer: call it on a thread of its own. Returns the access then.
 pub fn request_access(timeout: Duration) -> Access {
-    let done = Arc::new(AtomicBool::new(false));
-    let block = {
-        let done = done.clone();
-        RcBlock::new(move |_granted: Bool, _err: *mut NSError| {
-            done.store(true, Ordering::SeqCst);
-        })
-    };
     autoreleasepool(|_| {
         // SAFETY: `new` of NSObject.
         let store = unsafe { EKEventStore::new() };
-        let completion = RcBlock::as_ptr(&block);
-        // SAFETY: a block of the declared signature, alive until this call returns and copied
-        // by the framework if it keeps it; the store outlives the wait below.
-        unsafe {
-            if store.respondsToSelector(sel!(requestFullAccessToEventsWithCompletion:)) {
-                store.requestFullAccessToEventsWithCompletion(completion);
-            } else {
-                // Before macOS 14.
-                #[allow(deprecated)]
-                store.requestAccessToEntityType_completion(EKEntityType::Event, completion);
+        // The completion runs on a dispatch queue of the framework's: no run loop to run here.
+        wait_for(timeout, |answer| {
+            let block = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
+                let _ = answer.send(granted.as_bool());
+            });
+            let completion = RcBlock::as_ptr(&block);
+            // SAFETY: a block of the declared signature, alive until the call returns and
+            // copied by the framework, which keeps it until it answers; the store outlives the
+            // wait.
+            unsafe {
+                if store.respondsToSelector(sel!(requestFullAccessToEventsWithCompletion:)) {
+                    store.requestFullAccessToEventsWithCompletion(completion);
+                } else {
+                    // Before macOS 14.
+                    #[allow(deprecated)]
+                    store.requestAccessToEntityType_completion(EKEntityType::Event, completion);
+                }
             }
-        }
-        let run_loop = NSRunLoop::currentRunLoop();
-        let deadline = Instant::now() + timeout;
-        while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
-            let slice = NSDate::dateWithTimeIntervalSinceNow(0.1);
-            // SAFETY: the default mode, a valid date.
-            unsafe { run_loop.runMode_beforeDate(NSDefaultRunLoopMode, &slice) };
-        }
+        });
     });
     access()
 }
 
-/// The system's event calendars, by account, then title.
-pub fn calendars() -> Vec<SystemCalendar> {
+/// Calls `ask` with the sender of the answer, then waits up to `timeout` for it. `None` when
+/// none came in time, or the sender was dropped unanswered.
+fn wait_for<T>(timeout: Duration, ask: impl FnOnce(mpsc::Sender<T>)) -> Option<T> {
+    let (answer, answered) = mpsc::channel();
+    ask(answer);
+    answered.recv_timeout(timeout).ok()
+}
+
+/// The access now and, with access granted, the system's calendars and the events overlapping
+/// `window` in those not `hidden` (by `calendarIdentifier`), all-day ones as local midnights
+/// in `tz`. One store for both.
+pub fn read(
+    window: Range<DateTime<Utc>>,
+    hidden: &BTreeSet<String>,
+    tz: Tz,
+) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
+    let access = access();
+    if access != Access::Granted {
+        return (access, Vec::new(), Vec::new());
+    }
     autoreleasepool(|_| {
         // SAFETY: `new` of NSObject.
         let store = unsafe { EKEventStore::new() };
-        let mut calendars: Vec<SystemCalendar> = event_calendars(&store)
-            .iter()
-            .map(|c| system_calendar(c))
-            .collect();
-        calendars.sort_by(|a, b| (&a.account, &a.title).cmp(&(&b.account, &b.title)));
-        calendars
+        (
+            access,
+            calendars(&store),
+            occurrences(&store, window, hidden, tz),
+        )
     })
+}
+
+/// The store's event calendars, by account, then title.
+pub fn calendars(store: &EKEventStore) -> Vec<SystemCalendar> {
+    let mut calendars: Vec<SystemCalendar> = event_calendars(store)
+        .iter()
+        .map(|c| system_calendar(c))
+        .collect();
+    calendars.sort_by(|a, b| (&a.account, &a.title).cmp(&(&b.account, &b.title)));
+    calendars
 }
 
 fn event_calendars(store: &EKEventStore) -> Vec<Retained<EKCalendar>> {
@@ -182,7 +202,14 @@ fn declined(attendees: impl IntoIterator<Item = (bool, EKParticipantStatus)>) ->
 // The spike checks this form from the bundle; if it does not open the event, this is the one
 // place to change (to Calendar.app at the event's day).
 pub fn event_url(external_id: &str) -> String {
-    format!("ical://ekevent/{external_id}?method=show&options=more")
+    let mut url = Url::parse("ical://ekevent/").expect("a valid URL");
+    // Percent-encodes what would end the path: `/`, `?`, `#`, space, `%`.
+    url.path_segments_mut()
+        .expect("a URL with a host has a path")
+        .pop_if_empty()
+        .push(external_id);
+    url.set_query(Some("method=show&options=more"));
+    url.into()
 }
 
 /// An event's fields, read out of EventKit.
@@ -256,53 +283,47 @@ fn nsdate(t: DateTime<Utc>) -> Retained<NSDate> {
     NSDate::dateWithTimeIntervalSince1970(t.timestamp_millis() as f64 / 1000.)
 }
 
-/// The events overlapping `window` in the calendars not `hidden` (by `calendarIdentifier`),
-/// all-day ones as local midnights in `tz`.
+/// The store's events overlapping `window` in the calendars not `hidden` (by
+/// `calendarIdentifier`), all-day ones as local midnights in `tz`.
 pub fn occurrences(
+    store: &EKEventStore,
     window: Range<DateTime<Utc>>,
     hidden: &BTreeSet<String>,
     tz: Tz,
 ) -> Vec<Occurrence> {
-    autoreleasepool(|_| {
-        // SAFETY: `new` of NSObject.
-        let store = unsafe { EKEventStore::new() };
-        let shown: Vec<Retained<EKCalendar>> = event_calendars(&store)
-            .into_iter()
-            // SAFETY: a calendar's getter.
-            .filter(|c| !hidden.contains(&unsafe { c.calendarIdentifier() }.to_string()))
-            .collect();
-        if shown.is_empty() {
-            return Vec::new();
-        }
-        let refs: Vec<CalendarRef> = shown
-            .iter()
-            .map(|c| {
-                let c = system_calendar(c);
-                CalendarRef {
-                    key: c.id,
-                    name: c.title,
-                    color: Some(c.color).filter(|c| !c.is_empty()),
-                }
-            })
-            .collect();
-        let calendars = NSArray::from_retained_slice(&shown);
-        let (start, end) = (nsdate(window.start), nsdate(window.end));
-        // SAFETY: valid dates and calendars of this store.
-        let events = unsafe {
-            let predicate = store.predicateForEventsWithStartDate_endDate_calendars(
-                &start,
-                &end,
-                Some(&calendars),
-            );
-            store.eventsMatchingPredicate(&predicate)
-        };
-        events
-            .to_vec()
-            .iter()
-            .filter_map(|e| fields(e, &refs))
-            .map(|f| occurrence(f, tz))
-            .collect()
-    })
+    let shown: Vec<Retained<EKCalendar>> = event_calendars(store)
+        .into_iter()
+        // SAFETY: a calendar's getter.
+        .filter(|c| !hidden.contains(&unsafe { c.calendarIdentifier() }.to_string()))
+        .collect();
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let refs: Vec<CalendarRef> = shown
+        .iter()
+        .map(|c| {
+            let c = system_calendar(c);
+            CalendarRef {
+                key: c.id,
+                name: c.title,
+                color: Some(c.color).filter(|c| !c.is_empty()),
+            }
+        })
+        .collect();
+    let calendars = NSArray::from_retained_slice(&shown);
+    let (start, end) = (nsdate(window.start), nsdate(window.end));
+    // SAFETY: valid dates and calendars of this store.
+    let events = unsafe {
+        let predicate =
+            store.predicateForEventsWithStartDate_endDate_calendars(&start, &end, Some(&calendars));
+        store.eventsMatchingPredicate(&predicate)
+    };
+    events
+        .to_vec()
+        .iter()
+        .filter_map(|e| fields(e, &refs))
+        .map(|f| occurrence(f, tz))
+        .collect()
 }
 
 fn fields(event: &EKEvent, calendars: &[CalendarRef]) -> Option<EventFields> {
@@ -347,6 +368,7 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use chrono_tz::Europe::Berlin;
+    use std::time::Instant;
 
     #[test]
     fn in_app_bundle_detects_path() {
@@ -503,6 +525,44 @@ mod tests {
             (o.start, o.end),
             (at(2026, 12, 8, 0, 0, 0), at(2026, 12, 9, 0, 0, 0))
         );
+    }
+
+    #[test]
+    fn event_url_encodes_the_id() {
+        assert_eq!(
+            event_url("EXT-1"),
+            "ical://ekevent/EXT-1?method=show&options=more"
+        );
+        assert_eq!(
+            event_url("a/b+c=d?e f#g%h"),
+            "ical://ekevent/a%2Fb+c=d%3Fe%20f%23g%25h?method=show&options=more"
+        );
+    }
+
+    #[test]
+    fn waits_for_an_answer_from_another_thread() {
+        let answer = wait_for(Duration::from_secs(5), |answer| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                answer.send(true).unwrap();
+            });
+        });
+        assert_eq!(answer, Some(true));
+    }
+
+    #[test]
+    fn gives_up_after_the_timeout() {
+        let mut kept = None;
+        let begun = Instant::now();
+        let answer: Option<bool> =
+            wait_for(Duration::from_millis(50), |answer| kept = Some(answer));
+        assert_eq!(answer, None);
+        assert!(begun.elapsed() >= Duration::from_millis(50));
+        // A callback that is dropped unanswered ends the wait at once.
+        let begun = Instant::now();
+        let answer: Option<bool> = wait_for(Duration::from_secs(5), drop);
+        assert_eq!(answer, None);
+        assert!(begun.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
