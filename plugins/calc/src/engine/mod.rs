@@ -6,6 +6,7 @@ mod eval;
 mod format;
 mod lexer;
 mod parser;
+pub mod places;
 mod time;
 mod units;
 pub mod zones;
@@ -300,7 +301,11 @@ fn is_mathy(e: &Expr) -> bool {
         // A colour written in hex is a conversion, as `0xff` is.
         Expr::Lit(Value::Color(_)) => true,
         Expr::Lit(_) | Expr::Clock { .. } | Expr::Date { .. } => false,
-        Expr::Radix(_) | Expr::Until(..) | Expr::ColorCall { .. } | Expr::ColorOp(..) => true,
+        Expr::Radix(_)
+        | Expr::Until(..)
+        | Expr::ColorCall { .. }
+        | Expr::ColorOp(..)
+        | Expr::Distance(..) => true,
         // The date words and phrases, and a timestamp (shown in the user's zone).
         Expr::Since(..)
         | Expr::Left(..)
@@ -484,6 +489,21 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(one(input), *want, "input: {input:?}");
         }
+    }
+
+    #[test]
+    fn distances() {
+        let km = |q: &str| one(q).trim_end_matches(" km").parse::<f64>().unwrap();
+        assert!((870.0..885.0).contains(&km("distance from Paris to Berlin")));
+        assert!((870.0..885.0).contains(&km("distance between Paris and Berlin")));
+        assert!((630.0..640.0).contains(&km("distance from Москва to Санкт-Петербург")));
+        assert!((5560.0..5590.0).contains(&km("distance from New York to London")));
+        assert!(one("distance from Paris to Berlin in mi").ends_with(" mi"));
+        table(&[(
+            "distance from Paris to Nowhereville",
+            "error: unknown city 'Nowhereville'",
+        )]);
+        assert_eq!(run("distance = 5\ndistance * 2"), ["distance = 5", "10"]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use super::color::{self, Color, Form};
 use super::currency;
 use super::format;
 use super::parser::{self, ColorFn, ColorOp, Expr, Func, FuncN, Op, Phrase, Target};
+use super::places;
 use super::time::{self, Moment};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
@@ -153,6 +154,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
+        Expr::Distance(a, b) => Ok(Value::with_unit(places::km(*a, *b), units::lookup("km"))),
         Expr::Clock { hour, minute, zone } => {
             let zone = zone.unwrap_or_else(|| home(ctx));
             Ok(Value::Moment(time::at_clock(ctx, *hour, *minute, zone)?))

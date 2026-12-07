@@ -137,7 +137,7 @@ impl Cities {
 }
 
 /// The great-circle distance between two places, in km.
-fn km(lat_a: f64, lon_a: f64, lat_b: f64, lon_b: f64) -> f64 {
+pub fn km(lat_a: f64, lon_a: f64, lat_b: f64, lon_b: f64) -> f64 {
     let (a, b) = (lat_a.to_radians(), lat_b.to_radians());
     let dlat = b - a;
     let dlon = (lon_b - lon_a).to_radians();

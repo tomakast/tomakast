@@ -19,6 +19,7 @@ name = "calc"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "tomakast-places",
  "tomakast-plugin",
 ]
 
@@ -245,6 +246,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "tomakast-places"
+version = "0.1.0"
 
 [[package]]
 name = "tomakast-plugin"
