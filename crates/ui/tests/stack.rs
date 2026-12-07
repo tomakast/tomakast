@@ -813,6 +813,52 @@ fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
     assert_eq!(toast(cx).as_deref(), Some("Synced"));
 }
 
+/// A progress toast does not outlive a hide: the toast that ends it may come while the
+/// launcher is hidden, when a toast has nothing to show in, and it would stay on the kept
+/// screen for good.
+#[gpui_kit::test]
+fn a_progress_toast_goes_with_the_hide(cx: &mut TestAppContext) {
+    let core = setup(cx, FakeModule::new(items(), nothing));
+    set_pop_to_root(cx, KEEP);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    let module_instance = core.borrow().module_instance("fake").unwrap();
+    let toast_of = |kind, title: &str| {
+        Effect::Toast(Toast {
+            kind,
+            title: title.into(),
+            message: None,
+        })
+    };
+    hand(
+        cx,
+        CoreUpdate::ActionDone {
+            request,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Progress, "Refreshing calendars")],
+        },
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+
+    hide_launcher(cx);
+    // The end of the work, while hidden: dropped.
+    hand(
+        cx,
+        CoreUpdate::ModuleEffects {
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
+        },
+    );
+    show(cx);
+    assert_eq!(toast(cx), None);
+}
+
 #[gpui_kit::test]
 fn copy_text_writes_clipboard(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), copy_x));

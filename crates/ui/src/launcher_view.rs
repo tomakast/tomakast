@@ -269,7 +269,8 @@ impl LauncherView {
 
     /// The window goes, and the screen is kept for the next show (pop to root): what lives
     /// only while it is shown goes (the action panel, the hotkey recorder, the Home edit
-    /// mode, a key waiting for tiles), the pushed views stay, and their modules hear only a
+    /// mode, a key waiting for tiles, a progress toast whose end a hidden screen would not
+    /// show), the pushed views stay, and their modules hear only a
     /// scratchpad's unsent text; the tiles are told they are hidden. Needs no window: the
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
@@ -277,6 +278,8 @@ impl LauncherView {
         self.recorder = None;
         self.pending = None;
         self.menu_closed_by = None;
+        self.toasts
+            .update(cx, |toasts, cx| toasts.clear_progress(cx));
         self.forget_home_edit();
         let instances: Vec<u64> = self.stack.instances().collect();
         for instance in instances {
