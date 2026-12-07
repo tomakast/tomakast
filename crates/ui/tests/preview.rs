@@ -504,9 +504,10 @@ fn push_form() -> anyhow::Result<Vec<Effect>> {
     ))])
 }
 
-/// Where nothing is previewed, a form's text field keeps its Redo on the key.
+/// The preview key is the launcher's in every one of its text fields: in a form, where
+/// nothing is previewed, it does nothing, and does not redo (the spec: Ctrl+Shift+Z does).
 #[gpui_kit::test]
-fn the_preview_key_redoes_in_a_form_field(cx: &mut TestAppContext) {
+fn the_preview_key_does_not_redo_in_a_form_field(cx: &mut TestAppContext) {
     let module = FakeModule::new(files(), push_form);
     let store = Store::open_in_memory().unwrap();
     let (core, log) = setup_with(cx, vec![module], store, kit_redo_on_the_preview_key);
@@ -524,7 +525,7 @@ fn the_preview_key_redoes_in_a_form_field(cx: &mut TestAppContext) {
     press(cx, undo);
     assert_eq!(form_text(cx), "a");
     press(cx, PREVIEW_KEY);
-    assert_eq!(form_text(cx), "ab");
+    assert_eq!(form_text(cx), "a");
     assert_nothing_asked(&core);
     assert!(log.borrow().is_empty());
 }
@@ -609,35 +610,43 @@ fn a_pop_while_asking_does_not_block_the_next_preview(cx: &mut TestAppContext) {
     );
 }
 
-/// Holding the preview key opens the preview once: its repeats do nothing.
+/// Dispatches a key-down of the preview key, a repeat if `held`, and no key-up: AppKit
+/// sends none for a key released while Command is down.
+fn preview_key_down(cx: &mut TestAppContext, held: bool) {
+    let w = window(cx);
+    let down = gpui_kit::KeyDownEvent {
+        keystroke: gpui_kit::Keystroke::parse(PREVIEW_KEY).unwrap(),
+        is_held: held,
+        prefer_character_input: false,
+    };
+    cx.update_window(w, |_, window, cx| {
+        window.dispatch_event(gpui_kit::PlatformInput::KeyDown(down), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Holding the preview key opens the preview once: its repeats do nothing. A second press
+/// closes it, with no key-up between, as macOS sends none under Command.
 #[gpui_kit::test]
 fn a_held_preview_key_does_not_toggle(cx: &mut TestAppContext) {
     let (core, log, events) = list(cx);
-    let w = window(cx);
-    let key = gpui_kit::Keystroke::parse(PREVIEW_KEY).unwrap();
-    for is_held in [false, true, true] {
-        let down = gpui_kit::KeyDownEvent {
-            keystroke: key.clone(),
-            is_held,
-            prefer_character_input: false,
-        };
-        cx.update_window(w, |_, window, cx| {
-            window.dispatch_event(gpui_kit::PlatformInput::KeyDown(down), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
+    preview_key_down(cx, false);
+    preview_key_down(cx, true);
+    preview_key_down(cx, true);
     deliver(cx, &core);
-    let up = gpui_kit::KeyUpEvent { keystroke: key };
-    cx.update_window(w, |_, window, cx| {
-        window.dispatch_event(gpui_kit::PlatformInput::KeyUp(up), cx)
-    })
-    .unwrap();
     assert_eq!(asked(&events), ["a"]);
     assert_eq!(*log.borrow(), [show("a")]);
-    // Released, the key closes it again.
-    press(cx, PREVIEW_KEY);
+    preview_key_down(cx, false);
     assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+    // Closed, a repeat opens nothing either.
+    preview_key_down(cx, true);
+    assert_nothing_asked(&core);
+    assert_eq!(*log.borrow(), [show("a"), Drawn::Hide]);
+    // And a press opens it again.
+    preview_key_down(cx, false);
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["a", "a"]);
 }
 
 #[gpui_kit::test]

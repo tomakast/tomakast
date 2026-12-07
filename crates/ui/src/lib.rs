@@ -44,14 +44,14 @@ mod toast;
 mod views;
 mod window;
 
-use gpui_kit::{App, KeyBinding};
+use gpui_kit::{App, KeyBinding, NoAction};
 
 pub use fonts::set_text_preference;
 pub use hotkeys::HotkeyRequests;
 pub use icons::assets;
 pub use launcher_view::{
     Confirm, Dismiss, LauncherView, OpenSettings, SelectLeft, SelectNext, SelectPrev, SelectRight,
-    StripNext, StripPrev, SubmitForm, ToggleActions, TogglePreview,
+    StripNext, StripPrev, SubmitForm, ToggleActions,
 };
 pub use leader_window::{CaptureEvent, CaptureSink, LeaderWindow};
 pub use markdown::LinkPolicy;
@@ -174,11 +174,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(toggle, ToggleActions, context),
         KeyBinding::new(submit, SubmitForm, context),
         KeyBinding::new(settings, OpenSettings, context),
-        KeyBinding::new(preview_key, TogglePreview, context),
-        // In a text field too, where the kit binds the key to Redo off macOS: the preview
-        // takes it there (Ctrl+Shift+Z still redoes). Where nothing is previewed, a form's or
-        // a pad's field gets its Redo.
-        KeyBinding::new(preview_key, TogglePreview, Some(FIELD_KEY_CONTEXT)),
+        // The preview key is the launcher's key listener's, which tells a key repeat from a
+        // press (a binding cannot): in its text fields no binding takes it, not even the
+        // kit's Redo off macOS (Ctrl+Shift+Z still redoes).
+        KeyBinding::new(preview_key, NoAction, Some(FIELD_KEY_CONTEXT)),
         // The kit's select takes the submit key to open itself; on a form
         // dropdown it submits the form, as on every other field. Its open
         // list's own binding is deeper and still chooses the option.

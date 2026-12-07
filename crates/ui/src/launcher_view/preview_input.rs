@@ -2,11 +2,11 @@
 //! placeholder, and the selection it follows. The rules are [`crate::preview`]'s; this asks
 //! the modules for the previews.
 
-use gpui_kit::{App, Context, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Window};
-use tomakast_core::{PREVIEW_ACTION, Preview, RequestId, View, ViewEvent};
+use gpui_kit::{App, Context, Focusable as _, KeyDownEvent, Window};
+use tomakast_core::{PREVIEW_ACTION, Preview, RequestId, ViewEvent};
 
-use super::{LauncherView, TogglePreview};
-use crate::preview::{Ask, PreviewState};
+use super::LauncherView;
+use crate::preview::{self, Ask, PreviewState};
 use crate::stack::{Issuer, RequestKind, StackEntry};
 use crate::views::ViewState;
 use crate::views::action_panel::PanelTarget;
@@ -22,67 +22,54 @@ impl LauncherView {
 
     /// The preview key (`mod+y`): opens the preview on the selection, closes it, or on a
     /// placeholder asks for the file itself. With the panel open, it opens the preview of
-    /// the panel's target, as a shortcut runs its action. A key repeat where the key would
-    /// act does nothing: holding the key does not toggle the preview over and over.
-    pub(super) fn toggle_preview(
+    /// the panel's target, as a shortcut runs its action. A key repeat where a press would
+    /// act is taken and does nothing: holding the key does not toggle the preview over and
+    /// over. Returns whether the key was taken.
+    ///
+    /// A key listener, not a binding: a binding cannot tell a repeat from a press. No
+    /// binding takes the key in the launcher's text fields either (see [`crate::init`]).
+    pub(super) fn preview_key(
         &mut self,
-        _: &TogglePreview,
+        event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        // A binding does not tell a repeat from a press: no key-up since the last press is.
-        let repeat = std::mem::replace(&mut self.preview_key_down, true);
-        if repeat && (self.preview.is_some() || self.preview_target().is_some()) {
-            return;
+    ) -> bool {
+        if !preview::is_preview_key(&event.keystroke) {
+            return false;
         }
-        if let Some(panel) = &self.panel {
-            if panel.actions().any(|action| action.id == PREVIEW_ACTION) {
-                let target = panel.target.clone();
+        let panel_target = self.panel.as_ref().map(|panel| {
+            let previewable = panel.actions().any(|action| action.id == PREVIEW_ACTION);
+            previewable.then(|| panel.target.clone())
+        });
+        if event.is_held {
+            return match panel_target {
+                Some(target) => target.is_some(),
+                None => self.preview.is_some() || self.preview_target().is_some(),
+            };
+        }
+        match panel_target {
+            Some(Some(target)) => {
                 self.close_panel(window, cx);
                 self.open_preview(target, cx);
-            } else {
-                // The panel's filter field has its own key.
-                cx.propagate();
+                return true;
             }
-            return;
+            Some(None) => return false,
+            None => {}
         }
         if self.fetch_preview(cx) {
-            return;
+            return true;
         }
         if self.preview.is_some() {
             self.close_preview(cx);
-            return;
+            return true;
         }
         match self.preview_target() {
-            Some(target) => self.open_preview(target, cx),
-            // A form's or a pad's text field has its own key (Redo, off macOS).
-            None if self.edits_text() => cx.propagate(),
-            None => {}
+            Some(target) => {
+                self.open_preview(target, cx);
+                true
+            }
+            None => false,
         }
-    }
-
-    /// A key-up: the preview key's ends its press, and its next key-down is a press again.
-    pub(super) fn preview_key_up(
-        &mut self,
-        event: &KeyUpEvent,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        let key = Keystroke::parse(crate::preview::PREVIEW_KEY).map(|k| k.key);
-        if key.is_ok_and(|key| key == event.keystroke.key) {
-            self.preview_key_down = false;
-        }
-    }
-
-    /// Whether the view on top is one the user writes in: a form or a pad.
-    fn edits_text(&self) -> bool {
-        matches!(
-            self.stack.top(),
-            Some(StackEntry {
-                view: View::Form(_) | View::Scratchpad(_),
-                ..
-            })
-        )
     }
 
     /// Space in the root or list search field while it is empty: opens the preview on
@@ -182,8 +169,6 @@ impl LauncherView {
     pub(super) fn end_preview(&mut self, cx: &mut App) {
         self.close_preview(cx);
         self.preview_orphan = None;
-        // Its key-up may never come.
-        self.preview_key_down = false;
     }
 
     /// Asks for what the open preview wants shown, if anything. A request that cannot be

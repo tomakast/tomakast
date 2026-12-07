@@ -16,7 +16,7 @@
 //!   for next; when the answer comes, an answer for a selection left since is dropped, and
 //!   the latest selection is asked for.
 
-use gpui_kit::{App, BorrowAppContext as _, Global};
+use gpui_kit::{App, BorrowAppContext as _, Global, Keystroke};
 use tomakast_core::{Hotkey, Preview, RequestId};
 
 use crate::views::action_panel::PanelTarget;
@@ -58,6 +58,13 @@ pub(crate) const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-y"
 };
+
+/// Whether `keystroke` is [`PREVIEW_KEY`]: the same key with the same modifiers.
+pub(crate) fn is_preview_key(keystroke: &Keystroke) -> bool {
+    Keystroke::parse(PREVIEW_KEY).is_ok_and(|key| {
+        key.modifiers == keystroke.modifiers && key.key.eq_ignore_ascii_case(&keystroke.key)
+    })
+}
 
 /// The key chips of [`PREVIEW_KEY`]: `⌘ Y`, `Ctrl Y`.
 pub(crate) fn key_chips() -> Vec<String> {

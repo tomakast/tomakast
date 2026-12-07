@@ -60,8 +60,7 @@ gpui_kit::actions!(
         SubmitForm,
         OpenSettings,
         StripNext,
-        StripPrev,
-        TogglePreview
+        StripPrev
     ]
 );
 
@@ -136,8 +135,6 @@ pub struct LauncherView {
     /// The request of a preview closed before it was answered: the next preview waits for
     /// its answer, so the module's worker has one preview to make at most.
     preview_orphan: Option<RequestId>,
-    /// The preview key is down: pressed, and not released since.
-    preview_key_down: bool,
     /// Since when the view on top has been busy, for the moving line under the header.
     busy_since: std::cell::Cell<Option<std::time::Instant>>,
     /// When the pad on top stopped being busy, and where the busy line's glow was then.
@@ -228,7 +225,6 @@ impl LauncherView {
             panel: None,
             preview: None,
             preview_orphan: None,
-            preview_key_down: false,
             menu_closed_by: None,
             busy_since: Default::default(),
             busy_end: Default::default(),
@@ -1756,7 +1752,9 @@ impl LauncherView {
             }
             return;
         }
-        if !self.home_editing() && self.preview_space(event, window, cx) {
+        if !self.home_editing()
+            && (self.preview_key(event, window, cx) || self.preview_space(event, window, cx))
+        {
             cx.stop_propagation();
             return;
         }
@@ -2266,11 +2264,9 @@ impl Render for LauncherView {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::toggle_actions))
-            .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::submit_top_form))
             .on_key_down(cx.listener(Self::shortcut_key))
-            .on_key_up(cx.listener(Self::preview_key_up))
             // In the Home edit mode, a mouse down outside the tiles leaves it.
             .capture_any_mouse_down(cx.listener(Self::home_edit_outside_down))
             // The window has no kit Root to name the theme's font: every
