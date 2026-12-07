@@ -176,7 +176,7 @@ install:
     fi
     case ":$PATH:" in *":$bin:"*) ;; *) echo "note: $bin is not on your PATH" ;; esac
 
-# Sign a bundle (macOS), its helper first and then the app, so that macOS keeps its permission grants across installs: with your Developer ID, else with a self-signed "tomakast local" certificate, else ad hoc, which macOS asks permissions for again after each install. TOMAKAST_SIGN_IDENTITY names another identity to use first.
+# Sign a bundle (macOS), its helper first and then the app, so that macOS keeps its permission grants across installs: with the identity TOMAKAST_SIGN_IDENTITY names, else your Developer ID, else a self-signed "tomakast local" certificate, else ad hoc, which macOS asks permissions for again after each install. Each is tried once.
 [macos]
 _sign app label:
     #!/usr/bin/env bash
@@ -187,18 +187,27 @@ _sign app label:
         codesign --force --sign "$1" "$app/Contents/MacOS/tomakast-raster" &&
             codesign --force --sign "$1" --identifier '{{ label }}' "$app"
     }
-    id="${TOMAKAST_SIGN_IDENTITY:-}"
-    if [ -z "$id" ]; then
-        id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+    named="${TOMAKAST_SIGN_IDENTITY:-}"
+    if [ -n "$named" ]; then
+        if sign "$named"; then exit 0; fi
+        echo "TOMAKAST_SIGN_IDENTITY names \"$named\", which could not sign tomakast.app; trying the others" >&2
     fi
+    # `|| true`: no identity at all (or no `security`) must not end the install.
+    developer="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1 || true)"
+    if [ -n "$developer" ] && [ "$developer" != "$named" ] && sign "$developer"; then exit 0; fi
     # Tried without checking for it first: `security find-identity -v` may not list an untrusted self-signed one.
-    if [ -n "$id" ] && sign "$id"; then exit 0; fi
-    if sign "${TOMAKAST_SIGN_IDENTITY:-tomakast local}"; then exit 0; fi
+    if [ "$named" != 'tomakast local' ] && sign 'tomakast local'; then exit 0; fi
     sign -
-    printf '%s\n' 'tomakast.app is signed ad hoc: macOS may ask for permissions again after each install.' \
-        'For a stable signature, create a code-signing certificate once: Keychain Access →' \
-        'Certificate Assistant → Create a Certificate…, Name "tomakast local", Identity Type' \
-        '"Self Signed Root", Certificate Type "Code Signing". Then run just install again.'
+    if [ -n "$named" ]; then
+        printf '%s\n' "tomakast.app is signed ad hoc: TOMAKAST_SIGN_IDENTITY names \"$named\", which could not sign it," \
+            'and macOS may ask for permissions again after each install. Check the name against' \
+            '`security find-identity -v -p codesigning`, then run just install again.'
+    else
+        printf '%s\n' 'tomakast.app is signed ad hoc: macOS may ask for permissions again after each install.' \
+            'For a stable signature, create a code-signing certificate once: Keychain Access →' \
+            'Certificate Assistant → Create a Certificate…, Name "tomakast local", Identity Type' \
+            '"Self Signed Root", Certificate Type "Code Signing". Then run just install again.'
+    fi
 
 # Remove what `just install` installed: the service, the binaries, the bundled plugins and the menu entry. The launcher is stopped first. Your settings (~/.config/tomakast) and data (~/.local/share/tomakast) stay.
 [linux]
@@ -231,7 +240,7 @@ uninstall:
     for p in calc weather translator; do rm -rf "$data/plugins/$p"; done
     echo "uninstalled; kept your settings ($config/tomakast) and data ($data)"
 
-# Install tomakast for everyday use (macOS), the optimized build: tomakast.app in ~/Applications (Spotlight and Finder open the launcher), the `tomakast` command in ~/.local/bin, the plugins calc, weather and translator in your data folder (~/Library/Application Support/tomakast/plugins), approved (you built them from this source). While "Start at login" is on (the default), a launchd agent starts the launcher at login and again after a crash; with it off, nothing restarts it after one. Log: ~/Library/Logs/tomakast.log. A running launcher is stopped first, and the new one started. Never touches the home of `just try`. `just uninstall` removes it all but your settings and data.
+# Install tomakast for everyday use (macOS), the optimized build: tomakast.app in ~/Applications (Spotlight and Finder open the launcher), signed so that macOS keeps its permission grants across installs (with the identity TOMAKAST_SIGN_IDENTITY names, else your Developer ID, else a self-signed "tomakast local" certificate, else ad hoc), the `tomakast` command in ~/.local/bin, the plugins calc, weather and translator in your data folder (~/Library/Application Support/tomakast/plugins), approved (you built them from this source). While "Start at login" is on (the default), a launchd agent starts the launcher at login and again after a crash; with it off, nothing restarts it after one. Log: ~/Library/Logs/tomakast.log. A running launcher is stopped first, and the new one started. Never touches the home of `just try`. `just uninstall` removes it all but your settings and data.
 [macos]
 install:
     #!/usr/bin/env bash
