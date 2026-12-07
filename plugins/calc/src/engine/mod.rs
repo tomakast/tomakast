@@ -265,6 +265,8 @@ fn is_mathy(e: &Expr) -> bool {
         | Expr::Juxtaposed(_)
         | Expr::Of(..)
         | Expr::Call(..)
+        | Expr::CallN(..)
+        | Expr::Nearest(..)
         | Expr::Convert(..) => true,
     }
 }
@@ -406,6 +408,54 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(one(input), *want, "input: {input:?}");
         }
+    }
+
+    #[test]
+    fn more_functions() {
+        table(&[
+            ("cbrt(27)", "3"),
+            ("cbrt(-8)", "-2"),
+            ("cube root of 27", "3"),
+            ("log2(8)", "3"),
+            ("exp(0)", "1"),
+            ("asin(1)", "1.570796327 rad"),
+            ("asin(1) in deg", "90 deg"),
+            ("acos(1)", "0 rad"),
+            ("atan(1) in deg", "45 deg"),
+            ("sinh(0)", "0"),
+            ("cosh(0)", "1"),
+            ("cot(pi/4)", "1"),
+            ("sec(0)", "1"),
+            ("csc(pi/2)", "1"),
+            ("5 sec", "5 s"),
+            ("asin(2)", "error: not a number"),
+            ("min(3, 5)", "3"),
+            ("max(3, 5, 4)", "5"),
+            ("sum(1, 2, 3)", "6"),
+            ("avg(1, 2, 3)", "2"),
+            ("average(2, 4)", "3"),
+            ("mean(2, 4)", "3"),
+            ("gcd(48, 18)", "6"),
+            ("lcm(4, 6)", "12"),
+            ("max(150 min, 200 min)", "200 min"),
+            ("min(1 km, 500 m)", "500 m"),
+            ("sum(1 km, 1 kg)", "error: cannot add km and kg"),
+            ("gcd(1.5, 3)", "error: gcd needs whole numbers"),
+            ("min()", "error: min needs at least one value"),
+            ("5 min", "5 min"),
+            ("max(1,000,2)", "2"),
+            ("round(123.456, -1)", "120"),
+            ("round(23.456, 1)", "23.5"),
+            ("round(2.5)", "3"),
+            ("3.14159 to nearest hundredth", "3.14"),
+            ("3.3 to nearest quarter", "3.25"),
+            ("17 to nearest 5", "15"),
+            ("1234 to nearest hundred", "1200"),
+            ("1234 to nearest hundreds", "1200"),
+            ("2.6 to nearest whole", "3"),
+            ("0.123 to nearest tenth", "0.1"),
+            ("7 to nearest half", "7"),
+        ]);
     }
 
     #[test]

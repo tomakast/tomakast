@@ -42,41 +42,103 @@ pub enum Func {
     Sin,
     Cos,
     Tan,
-    /// The real cube root, sign kept; written `cube root of 27` (no name of its own yet).
+    /// The real cube root, sign kept; also written `cube root of 27`.
     Cbrt,
+    Log2,
+    Exp,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
+    Cot,
+    Sec,
+    Csc,
 }
 
-impl Func {
-    pub fn lookup(name: &str) -> Option<Func> {
+/// The names and the functions they stand for, in one table.
+const FUNCS: [(&str, Func); 25] = [
+    ("sqrt", Func::Sqrt),
+    ("abs", Func::Abs),
+    ("round", Func::Round),
+    ("floor", Func::Floor),
+    ("ceil", Func::Ceil),
+    ("ln", Func::Ln),
+    ("log", Func::Log),
+    ("sin", Func::Sin),
+    ("cos", Func::Cos),
+    ("tan", Func::Tan),
+    ("cbrt", Func::Cbrt),
+    ("log2", Func::Log2),
+    ("exp", Func::Exp),
+    ("asin", Func::Asin),
+    ("acos", Func::Acos),
+    ("atan", Func::Atan),
+    ("sinh", Func::Sinh),
+    ("cosh", Func::Cosh),
+    ("tanh", Func::Tanh),
+    ("asinh", Func::Asinh),
+    ("acosh", Func::Acosh),
+    ("atanh", Func::Atanh),
+    ("cot", Func::Cot),
+    ("sec", Func::Sec),
+    ("csc", Func::Csc),
+];
+
+/// Functions of several values: `max(3, 5, 4)`, `round(23.456, 1)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuncN {
+    Min,
+    Max,
+    Sum,
+    Avg,
+    Gcd,
+    Lcm,
+    Round,
+}
+
+impl FuncN {
+    pub fn lookup(name: &str) -> Option<FuncN> {
         Some(match name {
-            "sqrt" => Func::Sqrt,
-            "abs" => Func::Abs,
-            "round" => Func::Round,
-            "floor" => Func::Floor,
-            "ceil" => Func::Ceil,
-            "ln" => Func::Ln,
-            "log" => Func::Log,
-            "sin" => Func::Sin,
-            "cos" => Func::Cos,
-            "tan" => Func::Tan,
+            "min" => FuncN::Min,
+            "max" => FuncN::Max,
+            "sum" => FuncN::Sum,
+            "avg" | "average" | "mean" => FuncN::Avg,
+            "gcd" => FuncN::Gcd,
+            "lcm" => FuncN::Lcm,
+            "round" => FuncN::Round,
             _ => return None,
         })
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Func::Sqrt => "sqrt",
-            Func::Abs => "abs",
-            Func::Round => "round",
-            Func::Floor => "floor",
-            Func::Ceil => "ceil",
-            Func::Ln => "ln",
-            Func::Log => "log",
-            Func::Sin => "sin",
-            Func::Cos => "cos",
-            Func::Tan => "tan",
-            Func::Cbrt => "cbrt",
+            FuncN::Min => "min",
+            FuncN::Max => "max",
+            FuncN::Sum => "sum",
+            FuncN::Avg => "avg",
+            FuncN::Gcd => "gcd",
+            FuncN::Lcm => "lcm",
+            FuncN::Round => "round",
         }
+    }
+}
+
+impl Func {
+    pub fn lookup(name: &str) -> Option<Func> {
+        FUNCS.iter().find(|(n, _)| *n == name).map(|&(_, f)| f)
+    }
+
+    pub fn name(self) -> &'static str {
+        FUNCS
+            .iter()
+            .find(|&&(_, f)| f == self)
+            .map(|&(n, _)| n)
+            .expect("every function is in the table")
     }
 }
 
@@ -98,6 +160,10 @@ pub enum Expr {
     /// `15% of 80`.
     Of(Box<Expr>, Box<Expr>),
     Call(Func, Box<Expr>),
+    /// `max(3, 5)`, `round(23.456, 1)`.
+    CallN(FuncN, Vec<Expr>),
+    /// `3.3 to nearest quarter`: the value rounded to a multiple of the step.
+    Nearest(Box<Expr>, f64),
     /// A literal written `0xff`, `0b1010` or `0o17`.
     Radix(f64),
     /// `5 km in mi`, `255 in hex`.
@@ -267,7 +333,7 @@ pub enum Stmt {
 fn reserved(name: &str) -> Option<String> {
     if units::reserved(name) {
         Some(format!("'{name}' is a unit name and cannot be a variable"))
-    } else if Func::lookup(name).is_some() {
+    } else if Func::lookup(name).is_some() || FuncN::lookup(name).is_some() {
         Some(format!(
             "'{name}' is a function name and cannot be a variable"
         ))
@@ -497,6 +563,11 @@ impl Parser<'_> {
             let word = self.peek().map(Tok::describe).unwrap_or_default();
             self.pos += len;
             lhs = match op {
+                Infix::Convert if self.peek() == Some(&Tok::Ident("nearest".into())) => {
+                    self.pos += 1;
+                    depth = up(depth)?;
+                    Expr::Nearest(Box::new(lhs), self.step()?)
+                }
                 Infix::Convert => {
                     depth = up(depth)?;
                     Expr::Convert(Box::new(lhs), self.target_after(&word)?)
@@ -719,7 +790,16 @@ impl Parser<'_> {
             self.pos += 1;
             return self.nested(|p| p.color_call(func));
         }
-        if let Some(func) = Func::lookup(&name) {
+        if let Some(func) = FuncN::lookup(&name)
+            && self.peek() == Some(&Tok::LParen)
+        {
+            self.pos += 1;
+            return self.call_n(func);
+        }
+        // `sec` is a function only before `(`; alone it is the unit, as in `5 sec`.
+        if let Some(func) = Func::lookup(&name)
+            .filter(|_| self.peek() == Some(&Tok::LParen) || units::lookup(&name).is_none())
+        {
             let (arg, depth) = match self.peek() {
                 Some(Tok::LParen) => {
                     self.pos += 1;
@@ -784,6 +864,48 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// After `max(`: comma-separated values and the closing `)`. `round` with one value is
+    /// the one-argument function, which keeps its unit rules.
+    fn call_n(&mut self, func: FuncN) -> Result<(Expr, usize), String> {
+        let mut args = Vec::new();
+        let mut depth = 0;
+        if self.peek() == Some(&Tok::RParen) {
+            self.pos += 1;
+        } else {
+            loop {
+                let (arg, d) = self.nested(|p| p.expr(0))?;
+                depth = depth.max(d);
+                args.push(arg);
+                match self.bump() {
+                    Some(Tok::Comma) => {}
+                    Some(Tok::RParen) => break,
+                    _ => return Err("expected ')'".into()),
+                }
+            }
+        }
+        if func == FuncN::Round && args.len() == 1 {
+            let arg = args.pop().expect("one argument");
+            return Ok((Expr::Call(Func::Round, Box::new(arg)), up(depth)?));
+        }
+        Ok((Expr::CallN(func, args), up(depth)?))
+    }
+
+    /// After `to nearest`: a step word (`hundredth`, `quarter`) or a number.
+    fn step(&mut self) -> Result<f64, String> {
+        let step = match self.bump() {
+            Some(Tok::Num(n, _)) => n,
+            Some(Tok::Ident(word)) => {
+                step_word(&word).ok_or_else(|| format!("unknown step '{word}'"))?
+            }
+            _ => return Err("expected a step after 'nearest'".into()),
+        };
+        if step > 0.0 && step.is_finite() {
+            Ok(step)
+        } else {
+            Err("the step must be positive".into())
+        }
+    }
+
     /// After `rgb(`: three values and an optional alpha, then `)`. With a comma after the
     /// first value, values are comma-separated expressions and a fourth is the alpha;
     /// otherwise they are separated by spaces, bind tighter than `+ - * /` (so
@@ -845,6 +967,22 @@ impl Parser<'_> {
     }
 }
 
+/// The size a word stands for after `to nearest`.
+fn step_word(word: &str) -> Option<f64> {
+    Some(match word {
+        "whole" | "integer" | "one" => 1.0,
+        "ten" | "tens" => 10.0,
+        "hundred" | "hundreds" => 100.0,
+        "thousand" | "thousands" => 1000.0,
+        "tenth" | "tenths" => 0.1,
+        "hundredth" | "hundredths" => 0.01,
+        "thousandth" | "thousandths" => 0.001,
+        "half" | "halves" => 0.5,
+        "quarter" | "quarters" => 0.25,
+        _ => return None,
+    })
+}
+
 const NOT_A_TIME: &str = "not a time";
 const NOT_A_DATE: &str = "not a date";
 
@@ -875,6 +1013,7 @@ fn juxtaposable(word: &str) -> bool {
     units::lookup(word).is_none()
         && currency::lookup(word).is_none()
         && Func::lookup(word).is_none()
+        && FuncN::lookup(word).is_none()
         && ColorFn::lookup(word).is_none()
         && multiplier_word(word).is_none()
         && time::month(word).is_none()
