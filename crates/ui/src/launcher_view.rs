@@ -251,7 +251,7 @@ impl LauncherView {
     /// gives it the Quick Look panel on macOS.
     fn watch_window(
         input: &Entity<InputState>,
-        number: u64,
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] number: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
