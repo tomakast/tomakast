@@ -246,8 +246,9 @@ fn action_ids(actions: &[tomakast_core::Action]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-const PAD_ACTIONS: [(&str, &str); 3] = [
+const PAD_ACTIONS: [(&str, &str); 4] = [
     ("copy-last", "Copy Last Result"),
+    ("copy-last-raw", "Copy Last Raw Result"),
     ("new", "New Sheet"),
     ("history", "History"),
 ];
@@ -298,7 +299,8 @@ fn calc_answers_math_with_a_double_tile() {
         action_ids(&tile.actions),
         [
             ("copy", "Copy Result"),
-            ("copy-both", "Copy Input + Result")
+            ("copy-both", "Copy Input + Result"),
+            ("copy-raw", "Copy Raw Result")
         ]
     );
     for (query, result, caption, kind) in [
@@ -368,7 +370,7 @@ fn colours_copy_in_every_form_and_show_a_swatch() {
     };
     let tile = &calc.search_answer("#ff8800 in hsl").widgets[0];
     assert_eq!(
-        action_ids(&tile.actions)[2..],
+        action_ids(&tile.actions)[3..],
         [
             ("copy-hex", "Copy as HEX"),
             ("copy-rgb", "Copy as RGB"),
@@ -426,7 +428,7 @@ fn the_answer_tile_on_home_evaluates_its_input_afresh() {
     let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(
         actions,
-        ["copy-live", "copy-both-live"],
+        ["copy-live", "copy-both-live", "copy-raw-live"],
         "Enter on Home copies"
     );
     let action = |id: &str| WidgetEvent::Action {
@@ -2082,6 +2084,7 @@ fn new_rates_update_the_open_sheet() {
         action_ids(&pad.actions),
         [
             ("copy-last", "Copy Last Result"),
+            ("copy-last-raw", "Copy Last Raw Result"),
             ("new", "New Sheet"),
             ("history", "History")
         ]
@@ -2264,4 +2267,52 @@ fn zone_and_currency_queries_stay_within_budget() {
         eprintln!("{query:?}, round trip through the core: {best:?}");
         assert!(best <= Duration::from_millis(10), "{query:?} took {best:?}");
     }
+}
+
+/// Refresh Currencies fetches both feeds although neither is due, and tells once when the
+/// answers are in.
+#[test]
+fn refresh_now_fetches_both_feeds() {
+    let (responder, seen) = fake_rates();
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.settle(Duration::from_millis(300));
+    assert!(seen.lock().unwrap().is_empty());
+    let tile = &calc.search_answer("100 usd in rub").widgets[0];
+    let ids: Vec<_> = tile.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["copy", "copy-both", "copy-raw", "refresh-rates"]);
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    assert_eq!(calc.widget_event(ANSWER, refresh).unwrap(), []);
+    wait_requests(&mut calc, &seen, 2);
+    calc.settle(Duration::from_millis(300));
+    let mut requests = seen.lock().unwrap().clone();
+    requests.sort_by_key(|r| !r.contains("er-api"));
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0], format!("GET {FIAT_URL}"));
+    let told = toasts(&calc.unsolicited);
+    assert_eq!(told.len(), 1, "{:?}", calc.unsolicited);
+    assert_eq!(told[0].title, "Rates updated");
+}
+
+#[test]
+fn refresh_now_tells_when_it_fails() {
+    let (responder, seen) = gated_rates(Arc::new(AtomicBool::new(false)));
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.search_answer("100 usd in rub");
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    calc.widget_event(ANSWER, refresh).unwrap();
+    wait_requests(&mut calc, &seen, 2);
+    calc.settle(Duration::from_millis(300));
+    let told = toasts(&calc.unsolicited);
+    assert_eq!(told.len(), 1, "{:?}", calc.unsolicited);
+    assert!(
+        told[0].title.starts_with("Rates not updated: "),
+        "{:?}",
+        told[0]
+    );
 }

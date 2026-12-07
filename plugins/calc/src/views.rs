@@ -39,15 +39,20 @@ pub const RESULT: &str = "result";
 pub const INPUT: &str = "input";
 /// The search tile's actions, by id and title; the first is Enter. They copy what search
 /// computed.
-const ACTIONS: [(&str, &str); 2] = [
+const ACTIONS: [(&str, &str); 3] = [
     ("copy", "Copy Result"),
     ("copy-both", "Copy Input + Result"),
+    ("copy-raw", "Copy Raw Result"),
 ];
 /// A Home tile's actions (its frame's): the same, of what the tile shows now.
-pub const HOME_ACTIONS: [(&str, &str); 2] = [
+pub const HOME_ACTIONS: [(&str, &str); 3] = [
     ("copy-live", "Copy Result"),
     ("copy-both-live", "Copy Input + Result"),
+    ("copy-raw-live", "Copy Raw Result"),
 ];
+/// The last action of a tile whose answer used exchange rates, on the search tile and on
+/// Home: fetches both feeds now.
+pub const REFRESH_ACTION: (&str, &str) = ("refresh-rates", "Refresh Currencies");
 /// A colour answer's further actions, on the search tile and on Home: the colour copied in
 /// each form, evaluated afresh from the input.
 pub const COLOR_ACTIONS: [(&str, &str, Form); 4] = [
@@ -85,6 +90,14 @@ pub struct Answer {
     pub result_caption: String,
     /// A colour result's channels and alpha, drawn as a swatch.
     pub swatch: Option<[u8; 4]>,
+    /// The answer used exchange rates (or needed them): it gets the Refresh Currencies action.
+    pub rates: bool,
+}
+
+/// Whether what `ctx` has evaluated so far needed exchange rates.
+fn used_rates(ctx: &Context) -> bool {
+    let used = ctx.used();
+    used.fiat || used.crypto
 }
 
 /// The parts of the answer for `query`, if it is math.
@@ -108,7 +121,14 @@ pub fn answer_parts(query: &str, ctx: &Context) -> Option<Answer> {
         input_caption,
         result_caption,
         swatch,
+        rates: used_rates(ctx),
     })
+}
+
+/// `input` as `Copy Raw Result` copies it ([`engine::raw`]); `None` when it is not
+/// math.
+pub fn raw_for(input: &str, ctx: &Context) -> Option<String> {
+    engine::eval_query(input, ctx).map(|value| engine::raw(&value))
 }
 
 /// The colour `input` evaluates to, written in `form`; `None` when it is no colour.
@@ -216,6 +236,9 @@ pub fn answer(query: &str, ctx: &Context) -> Result<Option<WidgetAnswer>, Invali
             answer = answer.action(id, title)?;
         }
     }
+    if parts.rates {
+        answer = answer.action(REFRESH_ACTION.0, REFRESH_ACTION.1)?;
+    }
     let key = (parts.result.clone(), parts.input.clone());
     LAST.with(|last| *last.borrow_mut() = Some((key, parts)));
     Ok(Some(answer))
@@ -235,6 +258,8 @@ pub fn home_parts(result: &str, input: &str, ctx: &Context) -> Answer {
         input_caption: String::new(),
         result_caption: String::new(),
         swatch: None,
+        // No rates yet is when refreshing helps most.
+        rates: used_rates(ctx),
     })
 }
 
@@ -320,6 +345,9 @@ fn draw_answer(result: &str, input: &str, parts: Answer) -> Result<WidgetFrame, 
         for (id, title, _) in COLOR_ACTIONS {
             frame = frame.action(id, title)?;
         }
+    }
+    if parts.rates {
+        frame = frame.action(REFRESH_ACTION.0, REFRESH_ACTION.1)?;
     }
     Ok(frame.build())
 }
@@ -419,6 +447,7 @@ fn pad_view(
         .revision(revision)
         .annotations(annotations(text, ctx))
         .action("copy-last", "Copy Last Result")?
+        .action("copy-last-raw", "Copy Last Raw Result")?
         .action("new", "New Sheet")?
         .action("history", "History")?;
     Ok(pad)
@@ -472,11 +501,20 @@ pub fn annotations(text: &str, ctx: &Context) -> Vec<LineAnnotation> {
 /// The value of the last line of `text` that has one, formatted; only the lines that get
 /// annotations count.
 pub fn last_result(text: &str, ctx: &Context) -> Option<String> {
+    last_value(text, ctx).map(|v| engine::format(&v))
+}
+
+/// [`last_result`] as `Copy Last Raw Result` copies it ([`engine::raw`]).
+pub fn last_raw_result(text: &str, ctx: &Context) -> Option<String> {
+    last_value(text, ctx).map(|v| engine::raw(&v))
+}
+
+fn last_value(text: &str, ctx: &Context) -> Option<Value> {
     Sheet::eval(evaluated(text), ctx)
         .into_iter()
         .rev()
         .find_map(|r| match r {
-            LineResult::Value(v) | LineResult::Assign(_, v) => Some(engine::format(&v)),
+            LineResult::Value(v) | LineResult::Assign(_, v) => Some(v),
             LineResult::Empty | LineResult::Error(_) => None,
         })
 }
@@ -749,7 +787,8 @@ mod tests {
             actions,
             [
                 ("copy", "Copy Result"),
-                ("copy-both", "Copy Input + Result")
+                ("copy-both", "Copy Input + Result"),
+                ("copy-raw", "Copy Raw Result")
             ]
         );
     }
@@ -780,7 +819,7 @@ mod tests {
         let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
         assert_eq!(shown, ["2+2", "Expression", "4", "Number"]);
         let actions: Vec<_> = frame.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(actions, ["copy-live", "copy-both-live"]);
+        assert_eq!(actions, ["copy-live", "copy-both-live", "copy-raw-live"]);
     }
 
     /// A Home tile whose input does not evaluate now (no rates yet) shows the stored result,
@@ -1234,13 +1273,14 @@ mod tests {
             [
                 "copy",
                 "copy-both",
+                "copy-raw",
                 "copy-hex",
                 "copy-rgb",
                 "copy-hsl",
                 "copy-oklch"
             ]
         );
-        let titles: Vec<_> = colour.actions[2..]
+        let titles: Vec<_> = colour.actions[3..]
             .iter()
             .map(|a| a.title.as_str())
             .collect();
@@ -1250,7 +1290,7 @@ mod tests {
         );
         assert_eq!(
             ids(&answer("2+2", &ctx()).unwrap().unwrap()),
-            ["copy", "copy-both"]
+            ["copy", "copy-both", "copy-raw"]
         );
         let home = answer_tile(
             &tile_ctx(None, Some(("rgb(255, 136, 0)", "#ff8800"))),
@@ -1263,11 +1303,74 @@ mod tests {
             [
                 "copy-live",
                 "copy-both-live",
+                "copy-raw-live",
                 "copy-hex",
                 "copy-rgb",
                 "copy-hsl",
                 "copy-oklch"
             ]
+        );
+    }
+
+    /// A rates answer also gets Refresh Currencies, on both tiles; a raw copy is the
+    /// unrounded result, a pad's last raw result likewise.
+    #[test]
+    fn raw_and_refresh_actions() {
+        use crate::engine::Table;
+        let table = |pairs: &[(&'static str, f64)]| Table {
+            fetched: 1_795_099_320,
+            values: pairs.iter().copied().collect(),
+        };
+        let rates = Rates {
+            fiat: Some(table(&[("USD", 1.0), ("RUB", 93.125)])),
+            crypto: None,
+        };
+        let rated = || Context::new(1_795_099_320, zones::find("Europe/Moscow").unwrap(), &rates);
+        let ids = |a: &tomakast_plugin::WidgetAnswer| -> Vec<String> {
+            a.actions.iter().map(|a| a.id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&answer("100 usd in rub", &rated()).unwrap().unwrap()),
+            ["copy", "copy-both", "copy-raw", "refresh-rates"]
+        );
+        assert_eq!(
+            ids(&answer("2+2", &rated()).unwrap().unwrap()),
+            ["copy", "copy-both", "copy-raw"]
+        );
+        let home = answer_tile(
+            &tile_ctx(None, Some(("9 312.50 RUB", "100 usd in rub"))),
+            &rated(),
+        )
+        .unwrap();
+        let home: Vec<_> = home.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            home,
+            [
+                "copy-live",
+                "copy-both-live",
+                "copy-raw-live",
+                "refresh-rates"
+            ]
+        );
+        // With no rates at all the Home tile still offers the refresh.
+        let bare = answer_tile(
+            &tile_ctx(None, Some(("9 312.50 RUB", "100 usd in rub"))),
+            &ctx(),
+        )
+        .unwrap();
+        assert!(bare.actions.iter().any(|a| a.id == "refresh-rates"));
+        assert_eq!(
+            raw_for("100 usd in rub", &rated()).as_deref(),
+            Some("9312.5 RUB")
+        );
+        assert_eq!(raw_for("firefox", &rated()), None);
+        assert_eq!(
+            last_raw_result("1\n1/3\n# note\noops +", &rated()).as_deref(),
+            Some("0.333333333333333")
+        );
+        assert_eq!(
+            last_result("1\n1/3", &rated()).as_deref(),
+            Some("0.3333333333")
         );
     }
 

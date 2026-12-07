@@ -17,7 +17,7 @@ use parser::{Expr, Stmt};
 
 pub use color::{Color, Form};
 pub use currency::{Rates, Table};
-pub use format::format;
+pub use format::{format, raw};
 pub use time::Moment;
 pub use units::{Dim, Unit};
 pub use zones::ZoneId;
