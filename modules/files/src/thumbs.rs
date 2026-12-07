@@ -121,9 +121,10 @@ fn is_cache_name(name: &str) -> bool {
 
 /// Deletes the oldest thumbnails (by modification time, when they were made) in the module's
 /// own cache `dir` until the rest take at most `cap` bytes. Other files are left alone.
-fn prune(dir: &Path, cap: u64) {
+/// Whether any was deleted.
+fn prune(dir: &Path, cap: u64) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return false;
     };
     let mut thumbs: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
         .flatten()
@@ -135,18 +136,23 @@ fn prune(dir: &Path, cap: u64) {
         .collect();
     let mut total: u64 = thumbs.iter().map(|(_, len, _)| len).sum();
     if total <= cap {
-        return;
+        return false;
     }
     thumbs.sort();
+    let mut deleted = false;
     for (_, len, path) in thumbs {
         if total <= cap {
             break;
         }
         match std::fs::remove_file(&path) {
-            Ok(()) => total -= len,
+            Ok(()) => {
+                total -= len;
+                deleted = true;
+            }
             Err(err) => tracing::debug!(%err, path = %path.display(), "files: cannot prune"),
         }
     }
+    deleted
 }
 
 /// A file the module makes thumbnails of. On macOS any regular file (the system knows the
@@ -337,7 +343,7 @@ impl Drop for Thumbs {
 /// The thread: makes the queued thumbnails one by one and runs the `done` of those finished
 /// at most once per `every`, all together; the last batch waits only for the rest of
 /// `every`. On macOS it first prunes the module's own cache, and again every
-/// [`PRUNE_EVERY`] thumbnails.
+/// [`PRUNE_EVERY`] thumbnails; what was made and is pruned then may be asked for again.
 fn run(shared: &Shared, root: &Path, every: Duration, decoder: &mut dyn Decode) {
     let own_cache = cfg!(target_os = "macos");
     if own_cache {
@@ -393,8 +399,14 @@ fn run(shared: &Shared, root: &Path, every: Duration, decoder: &mut dyn Decode) 
         if make(root, &job.path, job.mtime, decoder) {
             finished.push(job.done);
             made += 1;
-            if own_cache && made.is_multiple_of(PRUNE_EVERY) {
-                prune(root, CACHE_CAP);
+            if own_cache && made.is_multiple_of(PRUNE_EVERY) && prune(root, CACHE_CAP) {
+                // A thumbnail made earlier may be gone: `tried` keeps only what is waiting.
+                let mut queue = shared.lock();
+                queue.tried = queue
+                    .jobs
+                    .iter()
+                    .map(|j| (j.path.clone(), j.mtime))
+                    .collect();
             }
         }
     }
@@ -1190,14 +1202,14 @@ mod own_cache_tests {
         let other = aged(dir, "notes.txt", 1_000, 10);
 
         // Under the cap: nothing goes.
-        prune(dir, 500);
+        assert!(!prune(dir, 500));
         assert!(thumbs.iter().all(|t| t.exists()));
         // Over it: the oldest go until the rest fit.
-        prune(dir, 250);
+        assert!(prune(dir, 250));
         let left: Vec<bool> = thumbs.iter().map(|t| t.exists()).collect();
         assert_eq!(left, [false, false, false, true, true]);
         assert!(other.exists());
         // No folder yet: nothing to do.
-        prune(&dir.join("none"), 0);
+        assert!(!prune(&dir.join("none"), 0));
     }
 }

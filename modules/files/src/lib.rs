@@ -587,7 +587,7 @@ impl FilesModule {
 
     /// The screen's rows for `query`: up to [`screen::LIMIT`], the recent files for a blank
     /// one. Their paths are remembered for their actions. In the grid, a file shows its
-    /// cached thumbnail, and one is asked for when an image has none.
+    /// cached thumbnail, and one is asked for when it has none (Linux: an image).
     fn screen_rows(&mut self, query: &str) -> Vec<ListRow> {
         // The rows asked for before are gone (or asked for again below).
         if let Some(thumbs) = &self.thumbs {
@@ -652,8 +652,8 @@ impl FilesModule {
             .collect()
     }
 
-    /// The cached thumbnail of the file at `path`; without one, it is asked for (an image),
-    /// and the screen is refreshed once it is made.
+    /// The cached thumbnail of the file at `path`; without one, it is asked for (Linux: an
+    /// image), and the screen is refreshed once it is made.
     fn thumbnail(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
         let thumbs = self.thumbs.as_ref()?;
         let cached = thumbs.cached(path, mtime);
