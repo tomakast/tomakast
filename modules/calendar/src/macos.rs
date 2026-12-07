@@ -264,6 +264,7 @@ fn occurrence(f: EventFields, tz: Tz) -> Option<Occurrence> {
             f.uid,
             f.original_start.unwrap_or(f_start).timestamp()
         ),
+        uid: f.uid,
         calendar: f.calendar,
         title: f.title.unwrap_or_default(),
         start,

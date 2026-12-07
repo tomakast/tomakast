@@ -479,6 +479,7 @@ impl Context<'_> {
 
         Some(Occurrence {
             id: format!("{}:{uid}:{}", self.calendar.key, original.timestamp()),
+            uid: uid.to_string(),
             calendar: self.calendar.clone(),
             title: text(comp, &ICalendarProperty::Summary).unwrap_or_default(),
             start: start_utc,

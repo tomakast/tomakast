@@ -74,8 +74,15 @@ The module merges events from up to two sources into one list of occurrences:
    in the same window, queried from the local event store.
 
 Links are honoured on macOS too: one code path, and it is the only way to exercise the ICS path
-on the user's Mac. If the user adds a link for a calendar EventKit also sees, events show twice;
-the Calendars view (below) lets them hide either. No de-duplication (YAGNI).
+on the user's Mac. An event that comes from more than one calendar (two
+EventKit calendars, two links, or a link and EventKit) is shown once, but only when the copies
+share the iCalendar UID (a feed's `VEVENT` `UID`; EventKit's `calendarItemExternalIdentifier`)
+and the same start instant, which covers each instance of a recurring event. Never match on
+title or time alone. The kept copy is the first with a meeting link, else an EventKit one (it
+opens in Calendar.app), else the first in order; it keeps its own fields, declined state
+included, and nothing is merged across copies. The merge runs in `State::occurrences`, after
+the hidden-calendar filter, so a hidden calendar's copy never wins and hiding one copy shows
+the other. User's decision of 2026-12-07.
 
 An **occurrence** carries: source calendar (name, colour), title, start, end, all-day flag,
 location, notes, meeting link (below), status (confirmed/tentative/cancelled), whether the user

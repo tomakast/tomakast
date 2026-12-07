@@ -82,6 +82,7 @@ fn setup_with(config: &str, env: Env) -> Setup {
 fn standup(meeting: Option<&str>) -> Occurrence {
     Occurrence {
         id: format!("{}:standup:0", link_key(LINK)),
+        uid: "standup".into(),
         calendar: CalendarRef {
             key: link_key(LINK),
             name: "Work".into(),

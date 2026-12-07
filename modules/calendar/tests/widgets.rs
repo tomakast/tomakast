@@ -71,6 +71,7 @@ fn setup(events: Vec<Occurrence>) -> Setup {
 fn occ(id: &str, title: &str, start: DateTime<Utc>, meeting: Option<&str>) -> Occurrence {
     Occurrence {
         id: format!("{}:{id}:0", link_key(LINK)),
+        uid: id.into(),
         calendar: CalendarRef {
             key: link_key(LINK),
             name: "Work".into(),

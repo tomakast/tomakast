@@ -25,6 +25,9 @@ pub enum OpenWith {
 pub struct Occurrence {
     /// `<calendar key>:<UID>:<original start unix>`.
     pub id: String,
+    /// The iCalendar UID (EventKit: `calendarItemExternalIdentifier`, else `eventIdentifier`).
+    /// Two copies of an event in different calendars share it. Empty: unknown, never merged.
+    pub uid: String,
     pub calendar: CalendarRef,
     pub title: String,
     pub start: DateTime<Utc>,

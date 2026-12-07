@@ -133,6 +133,7 @@ mod tests {
     fn occ(title: &str, start: DateTime<Utc>, end: DateTime<Utc>) -> Occurrence {
         Occurrence {
             id: title.into(),
+            uid: title.into(),
             calendar: CalendarRef {
                 key: "k".into(),
                 name: "Cal".into(),

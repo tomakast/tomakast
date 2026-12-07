@@ -3,6 +3,8 @@
 //! A link is a secret: `State`, `LinkStatus` and `CalendarSettings` are never logged.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -106,6 +108,36 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Collapses the copies of one event, the same UID and start instant, into one: the user's
+/// decision of 2026-12-07. Never matched on title or time alone. The kept copy is the first
+/// with a meeting link, else the first from EventKit (it opens in Calendar.app), else the
+/// first; it keeps its own fields and place in the order. Items are `(occurrence, from
+/// EventKit)`.
+fn merge_copies<'a>(items: impl Iterator<Item = (&'a Occurrence, bool)>) -> Vec<Occurrence> {
+    let mut kept: Vec<(&Occurrence, bool)> = Vec::new();
+    let mut seen: HashMap<(&str, DateTime<Utc>), usize> = HashMap::new();
+    for (o, system) in items {
+        if o.uid.is_empty() {
+            kept.push((o, system));
+            continue;
+        }
+        match seen.entry((o.uid.as_str(), o.start)) {
+            Entry::Vacant(e) => {
+                e.insert(kept.len());
+                kept.push((o, system));
+            }
+            Entry::Occupied(e) => {
+                let slot = &mut kept[*e.get()];
+                let rank = |(o, system): (&Occurrence, bool)| (o.meeting.is_some(), system);
+                if rank((o, system)) > rank(*slot) {
+                    *slot = (o, system);
+                }
+            }
+        }
+    }
+    kept.into_iter().map(|(o, _)| o.clone()).collect()
+}
+
 impl State {
     pub fn new(env: Env) -> State {
         State {
@@ -134,7 +166,7 @@ impl State {
             .system
             .iter()
             .filter(|o| !hidden.contains(&o.calendar.key));
-        feeds.chain(system).cloned().collect()
+        merge_copies(feeds.map(|o| (o, false)).chain(system.map(|o| (o, true))))
     }
 
     /// Takes `settings`: links no longer listed lose their status and events, new ones get a
@@ -354,5 +386,119 @@ pub fn read_cached(cache: &Cache, link: &str, env: &Env) -> Option<LinkFeed> {
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use crate::model::{CalendarRef, OpenWith};
+
+    fn env() -> Env {
+        Env {
+            now: Utc::now,
+            tz: chrono_tz::UTC,
+            zone: || None,
+            open: |_| Ok(()),
+            fetch: |_| Ok(String::new()),
+        }
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    fn occ(cal: &str, uid: &str, title: &str, start: &str) -> Occurrence {
+        let start = at(start);
+        Occurrence {
+            id: format!("{cal}:{uid}:{}", start.timestamp()),
+            uid: uid.into(),
+            calendar: CalendarRef {
+                key: cal.into(),
+                name: cal.into(),
+                color: None,
+            },
+            title: title.into(),
+            start,
+            end: start + Duration::hours(1),
+            all_day: false,
+            location: None,
+            notes: None,
+            meeting: None,
+            cancelled: false,
+            declined: false,
+            open: OpenWith::Detail,
+        }
+    }
+
+    fn state(system: Vec<Occurrence>) -> State {
+        let mut s = State::new(env());
+        s.system = system;
+        s
+    }
+
+    const T: &str = "2026-12-08T10:00:00Z";
+
+    #[test]
+    fn the_same_uid_and_start_in_two_eventkit_calendars_is_one() {
+        let s = state(vec![occ("a", "u1", "Sync", T), occ("b", "u1", "Sync", T)]);
+        let all = s.occurrences();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].calendar.key, "a");
+    }
+
+    #[test]
+    fn the_same_uid_at_another_start_is_two() {
+        let s = state(vec![
+            occ("a", "u1", "Sync", T),
+            occ("b", "u1", "Sync", "2026-12-09T10:00:00Z"),
+        ]);
+        assert_eq!(s.occurrences().len(), 2);
+    }
+
+    #[test]
+    fn another_uid_with_the_same_title_and_start_is_two() {
+        let s = state(vec![occ("a", "u1", "Sync", T), occ("b", "u2", "Sync", T)]);
+        assert_eq!(s.occurrences().len(), 2);
+    }
+
+    #[test]
+    fn the_copy_with_a_meeting_link_is_kept_then_eventkit_then_the_first() {
+        let mut with_link = occ("b", "u1", "Sync", T);
+        with_link.meeting = Some("https://meet.example/x".into());
+        let s = state(vec![occ("a", "u1", "Sync", T), with_link]);
+        assert_eq!(s.occurrences()[0].calendar.key, "b");
+
+        // A feed's copy and EventKit's, none with a link: EventKit's.
+        let mut s = state(vec![occ("sys", "u1", "Sync", T)]);
+        s.feeds
+            .insert("feed".into(), vec![occ("feed", "u1", "Sync", T)]);
+        let all = s.occurrences();
+        assert_eq!((all.len(), all[0].calendar.key.as_str()), (1, "sys"));
+
+        // A feed's copy with a link beats EventKit's without.
+        let mut linked = occ("feed", "u1", "Sync", T);
+        linked.meeting = Some("https://meet.example/x".into());
+        s.feeds.insert("feed".into(), vec![linked]);
+        assert_eq!(s.occurrences()[0].calendar.key, "feed");
+
+        // Two feeds, no links: the first in order.
+        let mut s = state(Vec::new());
+        s.feeds
+            .insert("f1".into(), vec![occ("f1", "u1", "Sync", T)]);
+        s.feeds
+            .insert("f2".into(), vec![occ("f2", "u1", "Sync", T)]);
+        assert_eq!(s.occurrences()[0].calendar.key, "f1");
+    }
+
+    #[test]
+    fn hiding_the_kept_copys_calendar_shows_the_other() {
+        let mut s = state(vec![occ("a", "u1", "Sync", T)]);
+        s.feeds
+            .insert("feed".into(), vec![occ("feed", "u1", "Sync", T)]);
+        assert_eq!(s.occurrences()[0].calendar.key, "a");
+        s.settings.hidden = vec!["a".into()];
+        let all = s.occurrences();
+        assert_eq!((all.len(), all[0].calendar.key.as_str()), (1, "feed"));
     }
 }

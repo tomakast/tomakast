@@ -82,6 +82,7 @@ fn setup(config: &str) -> Setup {
 fn occ(id: &str, title: &str, start: DateTime<Utc>, minutes: i64) -> Occurrence {
     Occurrence {
         id: format!("{}:{id}:0", link_key(LINK)),
+        uid: id.into(),
         calendar: CalendarRef {
             key: link_key(LINK),
             name: "Work".into(),
@@ -646,6 +647,7 @@ fn system_calendar(id: &str, title: &str, account: &str) -> SystemCalendar {
 fn system_event(calendar: &str, title: &str, start: DateTime<Utc>) -> Occurrence {
     let mut o = occ(title, title, start, 30);
     o.id = format!("{calendar}:{title}:0");
+    o.uid = o.id.clone();
     o.calendar = CalendarRef {
         key: calendar.into(),
         name: "Home".into(),
