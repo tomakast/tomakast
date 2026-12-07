@@ -47,6 +47,8 @@ fn edit(
         return Ok(());
     }
     write_config(config_file, &text)?;
+    // Only the module's own writes make the file private: a link added by hand keeps the
+    // file's mode until the module next writes it.
     #[cfg(unix)]
     if !links.is_empty() {
         use std::os::unix::fs::PermissionsExt;

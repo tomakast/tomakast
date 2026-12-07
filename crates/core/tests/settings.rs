@@ -586,6 +586,18 @@ fn calendar_parses() {
 }
 
 #[test]
+fn calendar_debug_counts_the_links_and_never_shows_them() {
+    let s = Settings::parse(
+        "[calendar]\nlinks = [\"https://a/private-secret.ics\", \"https://b/x.ics\"]\n",
+    )
+    .unwrap();
+    for text in [format!("{:?}", s.calendar), format!("{s:?}")] {
+        assert!(!text.contains("private-secret"), "{text}");
+        assert!(text.contains("links: 2"), "{text}");
+    }
+}
+
+#[test]
 fn calendar_bad_values_keep_defaults() {
     let s =
         Settings::parse("[calendar]\nnext_event = \"7m\"\nlinks = 3\nhidden = [\"k\"]\n").unwrap();

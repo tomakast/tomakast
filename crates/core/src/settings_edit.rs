@@ -1,6 +1,7 @@
 //! Writing single keys and the `[hotkeys]` table back into `config.toml`, keeping the user's
 //! comments, order and layout.
 
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -279,7 +280,8 @@ fn is_empty_without_comments(item: &Item) -> bool {
 }
 
 /// Writes `text` to `path` atomically: a temp file in the target's directory, then a rename.
-/// A symlinked `path` is resolved first, so the link survives. A missing file is created.
+/// A symlinked `path` is resolved first, so the link survives. A missing file is created,
+/// readable by the owner only.
 pub fn write_config(path: &Path, text: &str) -> anyhow::Result<()> {
     let target = match std::fs::canonicalize(path) {
         Ok(target) => target,
@@ -292,7 +294,17 @@ pub fn write_config(path: &Path, text: &str) -> anyhow::Result<()> {
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let tmp = dir.join(format!(".config.toml.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    // Private from its creation (it may hold calendar links) until it takes the target's
+    // mode; a leftover one is removed first, as the mode applies only to a new file.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .with_context(|| format!("writing {}", tmp.display()))?;
     if let Ok(meta) = std::fs::metadata(&target) {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }

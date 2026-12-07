@@ -464,12 +464,24 @@ impl Default for FilesSettings {
 
 /// The `[calendar]` table: the next-event suggestion, the subscribed calendars and the ones
 /// left out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CalendarSettings {
     /// Minutes before start the next event shows; `None`: off.
     pub next_event: Option<u32>,
+    /// Secret: a link grants read access to a calendar.
     pub links: Vec<String>,
     pub hidden: Vec<String>,
+}
+
+/// Counts the links, never shows them.
+impl std::fmt::Debug for CalendarSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CalendarSettings")
+            .field("next_event", &self.next_event)
+            .field("links", &self.links.len())
+            .field("hidden", &self.hidden)
+            .finish()
+    }
 }
 
 impl Default for CalendarSettings {
