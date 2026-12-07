@@ -240,6 +240,7 @@ install:
     # Found next to `tomakast`.
     install -m755 target/release/tomakast-raster "$app/Contents/MacOS/tomakast-raster"
     version="$(target/release/tomakast --version | awk '{ print $2 }')"
+    calendar_use='tomakast shows your upcoming events and lets you join meetings.'
     printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
         '<plist version="1.0">' '<dict>' \
@@ -250,7 +251,19 @@ install:
         "<key>CFBundleShortVersionString</key><string>$version</string>" \
         "<key>CFBundleVersion</key><string>$version</string>" \
         '<key>NSHighResolutionCapable</key><true/>' \
+        "<key>NSCalendarsFullAccessUsageDescription</key><string>$calendar_use</string>" \
+        "<key>NSCalendarsUsageDescription</key><string>$calendar_use</string>" \
         '</dict>' '</plist>' > "$app/Contents/Info.plist"
+    # Signed, so that macOS keeps the calendar and location grants across installs: a grant is
+    # tied to the signing identity, which an ad-hoc signature changes with every build. No
+    # hardened runtime (`--options runtime`): it would need a calendars entitlement.
+    id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+    if [ -z "$id" ]; then
+        id=-
+        echo "note: no Developer ID found; macOS will ask for calendar and location access again after each install"
+    fi
+    codesign --force --sign "$id" "$app/Contents/MacOS/tomakast-raster"
+    codesign --force --sign "$id" --identifier "$label" "$app"
     # So that Spotlight finds it at once.
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
         -f "$app" 2>/dev/null || true
