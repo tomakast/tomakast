@@ -1,6 +1,9 @@
-//! The soft-word phrase detectors `Parser::name` tries: calendar counts and dates, city
-//! pairs and travel times, colour verbs. Each is `None` when its words are not there, so a
-//! variable of that name is read instead. `Parser::name` lists them in order.
+//! The phrases of words. First the soft-word phrase detectors `Parser::name` tries:
+//! calendar counts and dates, city pairs and travel times, colour verbs, `square root of`
+//! and `transfer … at`. Each is `None` when its words are not there, so a variable of that
+//! name is read instead; `Parser::name` lists them in order. Then the phrases read after a
+//! value: the percentage phrases (`20% off 80`, `is what %`), compound interest, `to
+//! nearest` and `ago` / `from` after a duration.
 
 use super::*;
 
@@ -321,4 +324,147 @@ impl Parser<'_> {
         }
         Ok(Some((Expr::ColorOp(op, args), up(depth)?)))
     }
+
+    /// `square root of 625`, `cube root of 27` (`name`, just read): the call; `None` without
+    /// `root of`.
+    pub(super) fn root_of(&mut self, name: &str) -> Result<Option<(Expr, usize)>, String> {
+        let root = match name {
+            "square" => Some(Func::Sqrt),
+            "cube" => Some(Func::Cbrt),
+            _ => None,
+        };
+        if let Some(func) = root
+            && self.words_at(0, &["root", "of"])
+        {
+            self.pos += 2;
+            let (arg, depth) = self.call_arg()?;
+            return Ok(Some((Expr::Call(func, Box::new(arg)), up(depth)?)));
+        }
+        Ok(None)
+    }
+
+    /// `transfer 1 TB at 100 Mbps` (`name`, just read): the time it takes, in parts; `None`
+    /// without a value and a later `at`.
+    pub(super) fn transfer(&mut self, name: &str) -> Result<Option<(Expr, usize)>, String> {
+        if name == "transfer" && self.value_at(0) && self.word_ahead(0, "at").is_some() {
+            let (data, a) = self.nested(|p| p.expr(2))?;
+            self.expect_word("at")?;
+            let (rate, b) = self.nested(|p| p.expr(2))?;
+            let second = units::lookup("s").expect("`s` is a unit");
+            let time = Expr::Bin(Op::Div, Box::new(data), Box::new(rate));
+            let seconds = Expr::Convert(Box::new(time), Target::Unit(second));
+            let e = Expr::Convert(Box::new(seconds), Target::Mixed(Parts::Auto));
+            return Ok(Some((e, up(up(up(a.max(b))?)?)?)));
+        }
+        Ok(None)
+    }
+
+    /// A phrase of a percentage and a value at the cursor (`off`, `tip on`, …) and how many
+    /// words it takes: only after what may be a percentage and before what may start a value,
+    /// so that a variable named `off` still multiplies (`2 off`).
+    pub(super) fn percent_phrase(&self, lhs: &Expr) -> Option<(Phrase, usize)> {
+        if !may_be_percent(lhs) {
+            return None;
+        }
+        PERCENT_PHRASES
+            .iter()
+            .find(|(words, _)| self.words_at(0, words) && self.value_at(words.len()))
+            .map(|&(words, phrase)| (phrase, words.len()))
+    }
+
+    /// After `is`: `what %`, `what % of <whole>` or `<percentage> of what`.
+    pub(super) fn is_phrase(&mut self, lhs: Expr, rbp: u8) -> Result<(Expr, usize), String> {
+        if self.words_at(0, &["what"]) && self.toks.get(self.pos + 1) == Some(&Tok::Percent) {
+            self.pos += 2;
+            if !self.words_at(0, &["of"]) {
+                return Ok((Expr::Phrase(Phrase::WhatPercent, vec![lhs]), 0));
+            }
+            self.pos += 1;
+            let (whole, d) = self.nested(|p| p.expr(rbp))?;
+            return Ok((Expr::Phrase(Phrase::WhatPercentOf, vec![lhs, whole]), d));
+        }
+        // Tighter than `of`, so that the share stops before `of what`.
+        let (share, d) = self.nested(|p| p.expr(5))?;
+        if !self.words_at(0, &["of", "what"]) {
+            return Err("expected 'of what'".into());
+        }
+        self.pos += 2;
+        Ok((Expr::Phrase(Phrase::OfWhat, vec![lhs, share]), d))
+    }
+
+    /// After `at`: `<rate> for <duration> compounded <period>`.
+    pub(super) fn compound(&mut self, principal: Expr) -> Result<(Expr, usize), String> {
+        let (rate, rate_depth) = self.nested(|p| p.expr(5))?;
+        self.expect_word("for")?;
+        let (years, years_depth) = self.nested(|p| p.expr(5))?;
+        self.expect_word("compounded")?;
+        let period = match self.bump() {
+            Some(Tok::Ident(word)) => Period::lookup(&word),
+            _ => None,
+        }
+        .ok_or("expected 'annually', 'quarterly', 'monthly', 'weekly' or 'daily'")?;
+        Ok((
+            Expr::Phrase(Phrase::Compound(period), vec![principal, rate, years]),
+            rate_depth.max(years_depth),
+        ))
+    }
+
+    /// After a duration (`3 days`) of tree depth `depth`: `ago`, or `from` and the date it
+    /// counts from (tighter than `+ -`, so that `3 days from now in Tokyo` converts the date).
+    pub(super) fn after_duration(
+        &mut self,
+        duration: Expr,
+        depth: usize,
+    ) -> Result<(Expr, usize), String> {
+        if self.words_at(0, &["ago"]) {
+            self.pos += 1;
+            let duration = Box::new(duration);
+            return Ok((
+                Expr::Relative {
+                    duration,
+                    ago: true,
+                },
+                up(depth)?,
+            ));
+        }
+        if self.words_at(0, &["from"]) && self.value_at(1) {
+            self.pos += 1;
+            let (base, d) = self.nested(|p| p.expr(3))?;
+            let e = Expr::Bin(Op::Add, Box::new(base), Box::new(duration));
+            return Ok((e, up(d.max(depth))?));
+        }
+        Ok((duration, depth))
+    }
+
+    /// After `to nearest`: a step word (`hundredth`, `quarter`) or a number.
+    pub(super) fn step(&mut self) -> Result<f64, String> {
+        let step = match self.bump() {
+            Some(Tok::Num(n, _)) => n,
+            Some(Tok::Ident(word)) => {
+                step_word(&word).ok_or_else(|| format!("unknown step '{word}'"))?
+            }
+            _ => return Err("expected a step after 'nearest'".into()),
+        };
+        if step > 0.0 && step.is_finite() {
+            Ok(step)
+        } else {
+            Err("the step must be positive".into())
+        }
+    }
+}
+
+/// The size a word stands for after `to nearest`.
+fn step_word(word: &str) -> Option<f64> {
+    Some(match word {
+        "whole" | "integer" | "one" => 1.0,
+        "ten" | "tens" => 10.0,
+        "hundred" | "hundreds" => 100.0,
+        "thousand" | "thousands" => 1000.0,
+        "tenth" | "tenths" => 0.1,
+        "hundredth" | "hundredths" => 0.01,
+        "thousandth" | "thousandths" => 0.001,
+        "half" | "halves" => 0.5,
+        "quarter" | "quarters" => 0.25,
+        _ => return None,
+    })
 }

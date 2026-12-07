@@ -506,85 +506,6 @@ pub enum Target {
     Mixed(Parts),
 }
 
-/// The targets named by a keyword, which come before units and zones.
-const TARGET_WORDS: [(&str, Target); 23] = [
-    ("hex", Target::Base(Some(Base::HEX))),
-    ("bin", Target::Base(Some(Base::BIN))),
-    ("oct", Target::Base(Some(Base::OCT))),
-    ("hexadecimal", Target::Base(Some(Base::HEX))),
-    ("binary", Target::Base(Some(Base::BIN))),
-    ("octal", Target::Base(Some(Base::OCT))),
-    ("decimal", Target::Base(None)),
-    ("date", Target::Date),
-    ("unix", Target::Unix),
-    ("rgb", Target::Color(Form::Rgb)),
-    ("hsl", Target::Color(Form::Hsl)),
-    ("hwb", Target::Color(Form::Hwb)),
-    ("lab", Target::Color(Form::Lab)),
-    ("lch", Target::Color(Form::Lch)),
-    ("oklab", Target::Color(Form::Oklab)),
-    ("oklch", Target::Color(Form::Oklch)),
-    ("cmyk", Target::Color(Form::Cmyk)),
-    ("fraction", Target::Fraction { improper: false }),
-    ("mixed", Target::Mixed(Parts::Auto)),
-    ("timespan", Target::Mixed(Parts::Auto)),
-    ("improper", Target::Fraction { improper: true }),
-    ("sci", Target::Sci),
-    ("scientific", Target::Sci),
-];
-
-/// The keyword of a colour form, for messages: `hex`, `rgb`, `hsl`, `oklch`, ….
-pub fn form_word(form: Form) -> &'static str {
-    match form {
-        Form::Hex => "hex",
-        Form::Rgb => "rgb",
-        Form::Hsl => "hsl",
-        Form::Hwb => "hwb",
-        Form::Lab => "lab",
-        Form::Lch => "lch",
-        Form::Oklab => "oklab",
-        Form::Oklch => "oklch",
-        Form::Cmyk => "cmyk",
-    }
-}
-
-/// The target a keyword names (`hex`, `decimal`, `date`).
-fn target_word(word: &str) -> Option<Target> {
-    TARGET_WORDS
-        .iter()
-        .find(|(w, _)| *w == word)
-        .map(|(_, target)| *target)
-}
-
-/// The name of a base target, for messages: `hex`, `bin`, `oct`, `decimal` or `base 36`.
-pub fn base_word(base: Option<Base>) -> String {
-    match (
-        base,
-        TARGET_WORDS.iter().find(|(_, t)| *t == Target::Base(base)),
-    ) {
-        (_, Some((word, _))) => (*word).into(),
-        (Some(Base(radix)), None) => format!("base {radix}"),
-        (None, None) => "decimal".into(),
-    }
-}
-
-/// `base 36` at the start of `toks`: the target and its two tokens, an error for a base
-/// outside 2–36 or a missing number, or `None` when the first word is not `base`.
-fn base_target(toks: &[Tok]) -> Option<Result<(Target, usize), String>> {
-    if !matches!(toks.first(), Some(Tok::Ident(w)) if w == "base") {
-        return None;
-    }
-    Some(match toks.get(1) {
-        Some(Tok::Num(n, text))
-            if !is_radix(text) && n.fract() == 0.0 && (2.0..=36.0).contains(n) =>
-        {
-            Ok((Target::Base(Some(Base(*n as u32))), 2))
-        }
-        Some(Tok::Num(..)) => Err("base must be 2 to 36".into()),
-        _ => Err("expected a number after 'base'".into()),
-    })
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Assign(String, Expr),
@@ -647,143 +568,13 @@ pub fn parse_with(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Result<Stmt,
     })
 }
 
-/// `3x4`: the lexer reads `x4` as one word; after a number it is `x` and the number (`3x4.5`
-/// too), so that `x` stands between two numbers and multiplies them. A variable of that name
-/// (`is_var`) wins where the line can read it: `x2 = 4` then `3x2` is 12. Before a fraction
-/// (`3x4.5`) no variable can stand, and it is the product.
-fn split_times(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(toks.len() + 1);
-    let mut i = 0;
-    while i < toks.len() {
-        if matches!(out.last(), Some(Tok::Num(..)))
-            && let Tok::Ident(word) = &toks[i]
-            && let Some(digits) = word.strip_prefix('x')
-            && all_digits(digits)
-        {
-            let fraction = match toks.get(i + 1) {
-                Some(Tok::Num(_, text)) if text.starts_with('.') => Some(text.as_str()),
-                _ => None,
-            };
-            if fraction.is_none() && is_var(word) {
-                out.push(toks[i].clone());
-                i += 1;
-                continue;
-            }
-            let text = format!("{digits}{}", fraction.unwrap_or(""));
-            if let Ok(number) = text.parse::<f64>()
-                && number.is_finite()
-            {
-                out.push(Tok::Ident("x".into()));
-                out.push(Tok::Num(number, text));
-                i += if fraction.is_some() { 2 } else { 1 };
-                continue;
-            }
-        }
-        out.push(toks[i].clone());
-        i += 1;
-    }
-    out
-}
-
-/// `km / h` and `m/s` are speed units: `Ident(a) Slash Ident(b)` becomes `Ident("a/b")` when
-/// that is a unit. `10 km / 500 m` stays a ratio, and so does `5 min / km`: a pace is one
-/// unit only when written together (`5 min/km`, which the lexer reads). `sq ft`, `square
-/// meters`, `cu ft` and `cubic inches` are the area or volume unit of the length, after a
-/// number, a multiplier or a conversion word only. Before `in <unit>` (`2 sq in cm`) it is
-/// the square or cubic inch and the conversion, unless a variable has the word's name, which
-/// stays one there (`square in cm`, `2 square in cm`).
-fn merge_compound_units(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Vec<Tok> {
-    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
-    let mut i = 0;
-    while i < toks.len() {
-        if let [Tok::Ident(a), Tok::Slash, Tok::Ident(b)] = &toks[i..toks.len().min(i + 3)] {
-            let joined = format!("{a}/{b}");
-            if units::lookup(&joined).is_some_and(|u| u.dim != Dim::Pace) {
-                out.push(Tok::Ident(joined));
-                i += 3;
-                continue;
-            }
-        }
-        if let [Tok::Ident(word), Tok::Ident(length)] = &toks[i..toks.len().min(i + 2)]
-            && let Some(name) = power_of_length(word, length)
-            && match out.last() {
-                Some(Tok::Num(..)) => true,
-                Some(Tok::Ident(w)) => {
-                    matches!(w.as_str(), "in" | "to" | "as") || multiplier_word(w).is_some()
-                }
-                _ => false,
-            }
-        {
-            let converts = length == "in" && conversion_word_before(toks.get(i + 2));
-            if converts && is_var(word) {
-                out.push(toks[i].clone());
-                i += 1;
-                continue;
-            }
-            out.push(Tok::Ident(name));
-            if converts {
-                out.push(Tok::Ident("in".into()));
-            }
-            i += 2;
-            continue;
-        }
-        out.push(toks[i].clone());
-        i += 1;
-    }
-    out
-}
-
-/// Whether `tok`, after an `in`, is a unit that makes the `in` a conversion word
-/// (`2 square in cm` with a variable `square`), as in [`split_inch_conversion`].
-fn conversion_word_before(tok: Option<&Tok>) -> bool {
-    matches!(tok, Some(Tok::Ident(u)) if u != "in" && units::lookup(u).is_some())
-}
-
-/// The name of the area (`sq`, `square`) or volume (`cu`, `cubic`) unit of a length:
-/// `sq ft`, `cu in` for the imperial ones that have such a name, `m2`, `cm3` otherwise.
-fn power_of_length(word: &str, length: &str) -> Option<String> {
-    let (short, power) = match word {
-        "sq" | "square" => ("sq", 2),
-        "cu" | "cubic" => ("cu", 3),
-        _ => return None,
-    };
-    let length = units::lookup(length).filter(|u| u.dim == Dim::Length)?;
-    [
-        format!("{short} {}", length.name),
-        format!("{}{power}", length.name),
-    ]
-    .into_iter()
-    .find(|name| units::lookup(name).is_some())
-}
-
-/// `12 in cm` means inches converted to centimetres, since a plain number cannot be converted.
-/// Rewrite it to `12 in in cm` (inch, then the `in` operator) so the parser needs no special
-/// case and `2 * 12 in cm` groups like `2 * 12 km in m`. Not after a soft function's name:
-/// `asin 1 in deg` converts the result (see `Parser::name`); after an old one the number
-/// stays inches, as it was (`abs 12 in cm` is 30.48 cm).
-fn split_inch_conversion(toks: Vec<Tok>) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(toks.len() + 1);
-    for tok in toks {
-        let after_inch = match out.as_slice() {
-            [.., Tok::Ident(f), Tok::Num(..), Tok::Ident(_)]
-                if Func::lookup(f).is_some()
-                    && !Func::reserved(f)
-                    && units::lookup(f).is_none() =>
-            {
-                false
-            }
-            [.., Tok::Num(..), Tok::Ident(w)] => w == "in",
-            _ => false,
-        };
-        if after_inch && matches!(&tok, Tok::Ident(u) if u != "in" && units::lookup(u).is_some()) {
-            out.push(Tok::Ident("in".into()));
-        }
-        out.push(tok);
-    }
-    out
-}
-
 mod phrases;
+mod targets;
+mod tokens;
+
+use targets::target_at;
+pub use targets::{base_word, form_word};
+use tokens::{merge_compound_units, split_inch_conversion, split_times};
 
 struct Parser<'a> {
     toks: &'a [Tok],
@@ -979,19 +770,6 @@ impl Parser<'_> {
         Ok((lhs, depth))
     }
 
-    /// A phrase of a percentage and a value at the cursor (`off`, `tip on`, …) and how many
-    /// words it takes: only after what may be a percentage and before what may start a value,
-    /// so that a variable named `off` still multiplies (`2 off`).
-    fn percent_phrase(&self, lhs: &Expr) -> Option<(Phrase, usize)> {
-        if !may_be_percent(lhs) {
-            return None;
-        }
-        PERCENT_PHRASES
-            .iter()
-            .find(|(words, _)| self.words_at(0, words) && self.value_at(words.len()))
-            .map(|&(words, phrase)| (phrase, words.len()))
-    }
-
     /// Whether the token `offset` after the cursor may start a value: a number, `(`, a
     /// colour or a clock, or a word that is no operator.
     fn value_at(&self, offset: usize) -> bool {
@@ -1022,43 +800,6 @@ impl Parser<'_> {
             }
         }
         None
-    }
-
-    /// After `is`: `what %`, `what % of <whole>` or `<percentage> of what`.
-    fn is_phrase(&mut self, lhs: Expr, rbp: u8) -> Result<(Expr, usize), String> {
-        if self.words_at(0, &["what"]) && self.toks.get(self.pos + 1) == Some(&Tok::Percent) {
-            self.pos += 2;
-            if !self.words_at(0, &["of"]) {
-                return Ok((Expr::Phrase(Phrase::WhatPercent, vec![lhs]), 0));
-            }
-            self.pos += 1;
-            let (whole, d) = self.nested(|p| p.expr(rbp))?;
-            return Ok((Expr::Phrase(Phrase::WhatPercentOf, vec![lhs, whole]), d));
-        }
-        // Tighter than `of`, so that the share stops before `of what`.
-        let (share, d) = self.nested(|p| p.expr(5))?;
-        if !self.words_at(0, &["of", "what"]) {
-            return Err("expected 'of what'".into());
-        }
-        self.pos += 2;
-        Ok((Expr::Phrase(Phrase::OfWhat, vec![lhs, share]), d))
-    }
-
-    /// After `at`: `<rate> for <duration> compounded <period>`.
-    fn compound(&mut self, principal: Expr) -> Result<(Expr, usize), String> {
-        let (rate, rate_depth) = self.nested(|p| p.expr(5))?;
-        self.expect_word("for")?;
-        let (years, years_depth) = self.nested(|p| p.expr(5))?;
-        self.expect_word("compounded")?;
-        let period = match self.bump() {
-            Some(Tok::Ident(word)) => Period::lookup(&word),
-            _ => None,
-        }
-        .ok_or("expected 'annually', 'quarterly', 'monthly', 'weekly' or 'daily'")?;
-        Ok((
-            Expr::Phrase(Phrase::Compound(period), vec![principal, rate, years]),
-            rate_depth.max(years_depth),
-        ))
     }
 
     /// Whether a duration (`3 days`, `4 hours`) is written `offset` tokens after the cursor.
@@ -1122,93 +863,6 @@ impl Parser<'_> {
                 .zip(words)
                 .all(|(tok, word)| matches!(tok, Tok::Ident(w) if w == word))
         })
-    }
-
-    /// The target that must follow `in` / `to`: a keyword (`hex`, `decimal`, `date`,
-    /// `unix`), then a unit, then a currency, then a zone (which may take several words).
-    fn target_after(&mut self, word: &str) -> Result<Target, String> {
-        let Some(Tok::Ident(name)) = self.peek() else {
-            return Err(format!("expected a unit after '{word}'"));
-        };
-        if let Some(found) = base_target(&self.toks[self.pos..]) {
-            let (target, len) = found?;
-            self.pos += len;
-            return Ok(target);
-        }
-        let (target, len) = match target_at(&self.toks[self.pos..]) {
-            Some(found) => found,
-            // `K` was kelvin before it was a thousand.
-            None if name == "K" => {
-                return Err("unknown unit 'K' (K is a thousand; write kelvin)".into());
-            }
-            None => return Err(format!("unknown unit '{name}'")),
-        };
-        self.pos += len;
-        match target {
-            Target::Unit(first) if self.words_at(0, &["and"]) => self.parts(first),
-            _ => Ok(target),
-        }
-    }
-
-    /// After a unit target: `at 96 ppi` (or `dpi`), the pixels to an inch.
-    fn resolution(&mut self, target: Target) -> Result<Target, String> {
-        let (Target::Unit(unit), Some(Tok::Num(ppi, _)), true) = (
-            target,
-            self.toks.get(self.pos + 1),
-            self.words_at(0, &["at"]),
-        ) else {
-            return Ok(target);
-        };
-        let ppi = *ppi;
-        if !matches!(self.toks.get(self.pos + 2), Some(Tok::Ident(w)) if w == "ppi" || w == "dpi") {
-            return Ok(target);
-        }
-        if ppi <= 0.0 {
-            return Err("the resolution must be positive".into());
-        }
-        self.pos += 3;
-        Ok(Target::UnitAt(unit, ppi))
-    }
-
-    /// After `in h`: `and min`, and maybe `and s`; the units of one dimension, largest
-    /// first, that a value is shown in.
-    fn parts(&mut self, first: Unit) -> Result<Target, String> {
-        let mut parts = [Some(units::entry(first)), None, None];
-        let mut prev = first;
-        for part in &mut parts[1..] {
-            if !self.words_at(0, &["and"]) {
-                break;
-            }
-            let unit = match self.toks.get(self.pos + 1) {
-                Some(Tok::Ident(name)) => units::lookup_ref(name),
-                _ => None,
-            }
-            .ok_or("expected a unit after 'and'")?;
-            self.pos += 2;
-            if unit.dim != first.dim || first.inverse || first.offset != 0.0 {
-                return Err(format!("cannot mix {} and {}", first.name, unit.name));
-            }
-            if unit.factor >= prev.factor {
-                return Err("put the larger unit first".into());
-            }
-            *part = Some(unit);
-            prev = *unit;
-        }
-        Ok(Target::Mixed(Parts::Units(parts)))
-    }
-
-    /// Whether the next token is `in` and the words after it name a target that is not a
-    /// physical unit, so that `255 in hex`, `12 in Tokyo`, `12 in usd` and `0.35 in %` are
-    /// conversions and not inches.
-    fn conversion_follows(&self) -> bool {
-        matches!(self.peek(), Some(Tok::Ident(w)) if w == "in")
-            && (base_target(&self.toks[self.pos + 1..]).is_some()
-                || self.toks.get(self.pos + 1) == Some(&Tok::Percent)
-                || match target_at(&self.toks[self.pos + 1..]) {
-                    Some((Target::Unit(unit), _)) => unit.dim == Dim::Currency,
-                    Some(_) => true,
-                    None => false,
-                })
     }
 
     /// After a number or a clock: `am` or `pm`.
@@ -1386,29 +1040,6 @@ impl Parser<'_> {
         Some(Expr::Lit(Value::with_unit(number, Some(unit))))
     }
 
-    /// After a duration (`3 days`) of tree depth `depth`: `ago`, or `from` and the date it
-    /// counts from (tighter than `+ -`, so that `3 days from now in Tokyo` converts the date).
-    fn after_duration(&mut self, duration: Expr, depth: usize) -> Result<(Expr, usize), String> {
-        if self.words_at(0, &["ago"]) {
-            self.pos += 1;
-            let duration = Box::new(duration);
-            return Ok((
-                Expr::Relative {
-                    duration,
-                    ago: true,
-                },
-                up(depth)?,
-            ));
-        }
-        if self.words_at(0, &["from"]) && self.value_at(1) {
-            self.pos += 1;
-            let (base, d) = self.nested(|p| p.expr(3))?;
-            let e = Expr::Bin(Op::Add, Box::new(base), Box::new(duration));
-            return Ok((e, up(d.max(depth))?));
-        }
-        Ok((duration, depth))
-    }
-
     /// After `(`: an expression and the closing `)`.
     fn parenthesised(&mut self) -> Result<(Expr, usize), String> {
         let inner = self.nested(|p| p.expr(0))?;
@@ -1506,17 +1137,8 @@ impl Parser<'_> {
             return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
         }
         // `square root of 625`, `cube root of 27`.
-        let root = match name.as_str() {
-            "square" => Some(Func::Sqrt),
-            "cube" => Some(Func::Cbrt),
-            _ => None,
-        };
-        if let Some(func) = root
-            && self.words_at(0, &["root", "of"])
-        {
-            self.pos += 2;
-            let (arg, depth) = self.call_arg()?;
-            return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
+        if let Some(found) = self.root_of(&name)? {
+            return Ok(found);
         }
         // `days until 31 dec`, `days since march`, `days left in this month`, `workdays in
         // 2026`; `workhours …` counts workdays in hours.
@@ -1549,15 +1171,8 @@ impl Parser<'_> {
             return Ok(found);
         }
         // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
-        if name == "transfer" && self.value_at(0) && self.word_ahead(0, "at").is_some() {
-            let (data, a) = self.nested(|p| p.expr(2))?;
-            self.expect_word("at")?;
-            let (rate, b) = self.nested(|p| p.expr(2))?;
-            let second = units::lookup("s").expect("`s` is a unit");
-            let time = Expr::Bin(Op::Div, Box::new(data), Box::new(rate));
-            let seconds = Expr::Convert(Box::new(time), Target::Unit(second));
-            let e = Expr::Convert(Box::new(seconds), Target::Mixed(Parts::Auto));
-            return Ok((e, up(up(up(a.max(b))?)?)?));
+        if let Some(found) = self.transfer(&name)? {
+            return Ok(found);
         }
         // `dec 31`: a month name is a date only before a day; alone it is a name.
         if let Some(month) = time::month(&name)
@@ -1614,22 +1229,6 @@ impl Parser<'_> {
             return Ok((Expr::Call(Func::Round, Box::new(arg)), up(depth)?));
         }
         Ok((Expr::CallN(func, args), up(depth)?))
-    }
-
-    /// After `to nearest`: a step word (`hundredth`, `quarter`) or a number.
-    fn step(&mut self) -> Result<f64, String> {
-        let step = match self.bump() {
-            Some(Tok::Num(n, _)) => n,
-            Some(Tok::Ident(word)) => {
-                step_word(&word).ok_or_else(|| format!("unknown step '{word}'"))?
-            }
-            _ => return Err("expected a step after 'nearest'".into()),
-        };
-        if step > 0.0 && step.is_finite() {
-            Ok(step)
-        } else {
-            Err("the step must be positive".into())
-        }
     }
 
     /// After `rgb(`: three values (four for `cmyk`) and an optional alpha, then `)`. With a
@@ -1694,44 +1293,8 @@ impl Parser<'_> {
     }
 }
 
-/// The size a word stands for after `to nearest`.
-fn step_word(word: &str) -> Option<f64> {
-    Some(match word {
-        "whole" | "integer" | "one" => 1.0,
-        "ten" | "tens" => 10.0,
-        "hundred" | "hundreds" => 100.0,
-        "thousand" | "thousands" => 1000.0,
-        "tenth" | "tenths" => 0.1,
-        "hundredth" | "hundredths" => 0.01,
-        "thousandth" | "thousandths" => 0.001,
-        "half" | "halves" => 0.5,
-        "quarter" | "quarters" => 0.25,
-        _ => return None,
-    })
-}
-
 const NOT_A_TIME: &str = "not a time";
 const NOT_A_DATE: &str = "not a date";
-
-/// The target at the start of `toks` (a keyword, then a unit, then a currency, then a zone),
-/// and how many tokens it takes.
-fn target_at(toks: &[Tok]) -> Option<(Target, usize)> {
-    let Some(Tok::Ident(name)) = toks.first() else {
-        return None;
-    };
-    if let Some(target) = target_word(name) {
-        return Some((target, 1));
-    }
-    // A zone of several words wins over a one-word unit: `in St Louis` is no stone.
-    let zone = zones::at(toks);
-    if let Some((zone, len)) = zone.filter(|&(_, len)| len > 1) {
-        return Some((Target::Zone(zone), len));
-    }
-    if let Some(unit) = units::lookup(name).or_else(|| currency::lookup(name)) {
-        return Some((Target::Unit(unit), 1));
-    }
-    zone.map(|(zone, len)| (Target::Zone(zone), len))
-}
 
 /// Whether a value may be a percentage, so that a phrase word after it (`off`) starts a
 /// phrase: `15%`, a name (a variable may hold one), or a value shown as a percentage.
