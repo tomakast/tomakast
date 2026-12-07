@@ -4,6 +4,9 @@
 //! As in `stack.rs`, module calls run on real worker threads and the test thread hands
 //! each reply to the controller, as the daemon does. A recording presenter stands in for
 //! Quick Look and the Linux overlay; the overlay's own tests, at the end, draw it.
+//!
+//! Only on macOS and Linux: elsewhere there is no preview, and Ctrl+Y is the fields' Redo.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -495,7 +498,7 @@ fn preview_key_does_not_redo(
 }
 
 /// The kit binds Ctrl+Y to Redo in its text fields here; the preview key wins.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn ctrl_y_does_not_redo_in_the_field(cx: &mut TestAppContext) {
     preview_key_does_not_redo(cx, "ctrl-z", |_| {});

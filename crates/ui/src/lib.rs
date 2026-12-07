@@ -123,9 +123,9 @@ const SELECT_KEY_CONTEXT: &str = "Select";
 const FIELD_KEY_CONTEXT: &str = "Launcher > Input";
 
 /// The keys [`init`] binds, in its order: up, down, left, right, enter,
-/// escape, the action panel, form submit, settings, the preview. Action shortcuts may not
+/// escape, the action panel, form submit, settings. Action shortcuts may not
 /// take them.
-const LAUNCHER_KEYS: [&str; 10] = [
+const LAUNCHER_KEYS: [&str; 9] = [
     "up",
     "down",
     "left",
@@ -135,8 +135,16 @@ const LAUNCHER_KEYS: [&str; 10] = [
     TOGGLE_ACTIONS_KEY,
     SUBMIT_FORM_KEY,
     OPEN_SETTINGS_KEY,
-    preview::PREVIEW_KEY,
 ];
+
+/// The preview key where there is a preview (macOS and Linux): [`init`] keeps it from the
+/// launcher's text fields, and action shortcuts may not take it. Elsewhere none: Ctrl+Y
+/// stays the fields' Redo.
+const PREVIEW_KEYS: &[&str] = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    &[preview::PREVIEW_KEY]
+} else {
+    &[]
+};
 
 /// The keys that move between form fields; the form view handles them
 /// itself, and action shortcuts may not take them either. On the root list
@@ -164,7 +172,6 @@ pub fn init(cx: &mut App) {
         toggle,
         submit,
         settings,
-        preview_key,
     ] = LAUNCHER_KEYS;
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -177,15 +184,19 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(toggle, ToggleActions, context),
         KeyBinding::new(submit, SubmitForm, context),
         KeyBinding::new(settings, OpenSettings, context),
-        // The preview key is the launcher's key listener's, which tells a key repeat from a
-        // press (a binding cannot): in its text fields no binding takes it, not even the
-        // kit's Redo off macOS (Ctrl+Shift+Z still redoes).
-        KeyBinding::new(preview_key, NoAction, Some(FIELD_KEY_CONTEXT)),
         // The kit's select takes the submit key to open itself; on a form
         // dropdown it submits the form, as on every other field. Its open
         // list's own binding is deeper and still chooses the option.
         KeyBinding::new(submit, SubmitForm, Some(SELECT_KEY_CONTEXT)),
     ]);
+    // The preview key is the launcher's key listener's, which tells a key repeat from a
+    // press (a binding cannot): in its text fields no binding takes it, not even the kit's
+    // Redo on Linux (Ctrl+Shift+Z still redoes).
+    cx.bind_keys(
+        PREVIEW_KEYS
+            .iter()
+            .map(|&key| KeyBinding::new(key, NoAction, Some(FIELD_KEY_CONTEXT))),
+    );
     theme::paint_kit_popups(cx);
     // The preview in the system Quick Look panel.
     #[cfg(target_os = "macos")]

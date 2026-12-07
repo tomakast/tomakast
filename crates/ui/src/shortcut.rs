@@ -94,11 +94,12 @@ const TEXT_EDITING_KEYS: &[&str] = &[
 ];
 
 /// The keys a shortcut may not take: the launcher's bindings (see
-/// [`crate::init`]), the form's Tab and Shift+Tab, and the kit's
+/// [`crate::init`]), the preview key, the form's Tab and Shift+Tab, and the kit's
 /// text-editing keys.
 pub(crate) fn launcher_keys() -> impl Iterator<Item = &'static str> {
     crate::LAUNCHER_KEYS
         .into_iter()
+        .chain(crate::PREVIEW_KEYS.iter().copied())
         .chain(crate::FORM_FOCUS_KEYS)
         .chain(TEXT_EDITING_KEYS.iter().copied())
 }
@@ -335,6 +336,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_preview_key_is_not_usable() {
         let preview = if cfg!(target_os = "macos") {
@@ -342,7 +344,10 @@ mod tests {
         } else {
             "ctrl+y"
         };
-        assert!(collides(&hotkey(preview), crate::LAUNCHER_KEYS));
+        assert!(collides(
+            &hotkey(preview),
+            crate::PREVIEW_KEYS.iter().copied()
+        ));
         assert_eq!(usable(&with_shortcut(preview)), None);
     }
 
