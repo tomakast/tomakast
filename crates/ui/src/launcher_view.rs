@@ -850,17 +850,25 @@ impl LauncherView {
         }
     }
 
+    /// Shows the launcher's own toast.
     pub(crate) fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        self.toasts.update(cx, |toasts, cx| toasts.show(toast, cx));
+        self.show_toast_from(None, toast, cx);
+    }
+
+    /// Shows a toast of `source`, a module or plugin (`None`: the launcher's own): a toast
+    /// that is not a progress toast ends the progress toast of its own source.
+    pub(crate) fn show_toast_from(
+        &mut self,
+        source: Option<&str>,
+        toast: Toast,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts
+            .update(cx, |toasts, cx| toasts.show(toast, source, cx));
     }
 
     pub(crate) fn show_error_toast(&mut self, message: String, cx: &mut Context<Self>) {
-        let toast = Toast {
-            kind: ToastKind::Error,
-            title: message,
-            message: None,
-        };
-        self.show_toast(toast, cx);
+        self.show_toast(error_toast(message), cx);
     }
 
     /// The filter text of pushed list `instance` changed. As in the root
@@ -2243,4 +2251,13 @@ fn has_plugin_settings(provider: &str, cx: &App) -> bool {
                     && (!plugin.preferences.is_empty() || !plugin.commands.is_empty())
             })
         })
+}
+
+/// The error toast for `message`, as a failure shows it.
+pub(crate) fn error_toast(message: String) -> Toast {
+    Toast {
+        kind: ToastKind::Error,
+        title: message,
+        message: None,
+    }
 }

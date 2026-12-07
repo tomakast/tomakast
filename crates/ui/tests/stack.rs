@@ -964,7 +964,62 @@ fn a_progress_toast_that_nothing_ends_goes_after_a_minute(cx: &mut TestAppContex
     assert_eq!(toast(cx), None);
 }
 
-/// A progress toast replaced within its minute: the new toast keeps its own time.
+/// `provider`'s own toast, sent with no request.
+fn module_toast(cx: &mut TestAppContext, provider: &str, module_instance: u64, toast: Effect) {
+    hand(
+        cx,
+        CoreUpdate::ModuleEffects {
+            provider: provider.into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast],
+        },
+    );
+}
+
+fn after(cx: &mut TestAppContext, secs: u64) {
+    cx.executor().advance_clock(Duration::from_secs(secs));
+    cx.run_until_parked();
+}
+
+/// Another source's toast shows over a progress toast, which shows again once it expires.
+#[gpui_kit::test]
+fn another_sources_toast_shows_over_the_progress(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    module_toast(
+        cx,
+        "other",
+        module_instance,
+        toast_of(ToastKind::Success, "Saved"),
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Saved"));
+    after(cx, 4);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+}
+
+/// A progress toast renewed while another toast shows stays under it.
+#[gpui_kit::test]
+fn a_progress_renewal_stays_under_the_toast_over_it(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    module_toast(
+        cx,
+        "other",
+        module_instance,
+        toast_of(ToastKind::Success, "Saved"),
+    );
+    module_toast(
+        cx,
+        "fake",
+        module_instance,
+        toast_of(ToastKind::Progress, "Refreshing calendars (1 of 3)"),
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Saved"));
+    after(cx, 4);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars (1 of 3)"));
+}
+
+/// A progress toast replaced within its minute by a toast of its own source: that toast
+/// ends it, and keeps its own time.
 #[gpui_kit::test]
 fn a_progress_toast_replaced_in_time_gives_way(cx: &mut TestAppContext) {
     let (_core, module_instance) = progress_shown(cx);

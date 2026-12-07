@@ -1,5 +1,5 @@
 //! Toasts: one short message, shown in the footer's left slot in place of
-//! the context. A new toast replaces the current one.
+//! the context. A new toast replaces the current one of its layer (see [`ToastBar`]).
 
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
@@ -24,30 +24,45 @@ enum Current {
     Keys(ToastKind, Vec<ToastPart>),
 }
 
+/// A toast on the bar, with the source that sent it and the timer that clears it.
+struct Layer {
+    current: Current,
+    /// The module or plugin that sent it; `None`: the launcher's own.
+    source: Option<String>,
+    /// Clears the layer; dropped with it.
+    _expiry: Task<()>,
+}
+
+/// Two layers: a progress toast under any other. The other toast shows while it lasts, then
+/// the progress toast again, until a toast of its own source (its end) or its 60 s clear it.
 #[derive(Default)]
 pub(crate) struct ToastBar {
-    current: Option<Current>,
-    /// Clears `current`; replacing the toast cancels it.
-    expiry: Option<Task<()>>,
+    /// The last progress toast, of any source.
+    progress: Option<Layer>,
+    /// The last toast of any other kind.
+    overlay: Option<Layer>,
 }
 
 impl ToastBar {
     /// Whether a toast is showing.
     pub(crate) fn is_showing(&self) -> bool {
-        self.current.is_some()
+        self.overlay.is_some() || self.progress.is_some()
     }
 
-    pub(crate) fn show(&mut self, toast: Toast, cx: &mut Context<Self>) {
+    /// Shows `toast` from `source` (`None`: the launcher's own). A progress toast replaces
+    /// the progress layer and leaves the toast over it; any other toast goes over it and ends
+    /// a progress toast of its own source.
+    pub(crate) fn show(&mut self, toast: Toast, source: Option<&str>, cx: &mut Context<Self>) {
         let ttl = match toast.kind {
             ToastKind::Success => theme::SUCCESS_TTL,
             ToastKind::Error => theme::ERROR_TTL,
             ToastKind::Progress => theme::PROGRESS_TTL,
         };
-        self.replace(Current::Plain(toast), ttl, cx);
+        self.put(Current::Plain(toast), source, ttl, cx);
     }
 
-    /// Shows `parts` in a line, the keys as key chips. It asks for a key, so
-    /// a success stays as long as an error, to be read and acted on.
+    /// Shows `parts` in a line, the keys as key chips: the launcher's own toast. It asks for
+    /// a key, so a success stays as long as an error, to be read and acted on.
     pub(crate) fn show_keys(
         &mut self,
         kind: ToastKind,
@@ -59,29 +74,61 @@ impl ToastBar {
             ToastKind::Error => theme::ERROR_TTL,
             ToastKind::Progress => theme::PROGRESS_TTL,
         };
-        self.replace(Current::Keys(kind, parts), ttl, cx);
+        self.put(Current::Keys(kind, parts), None, ttl, cx);
     }
 
     /// Clears the toast if it is a line with key chips: the keys it asks for
     /// no longer do what it says. Any other toast stays.
     pub(crate) fn clear_keys(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.current, Some(Current::Keys(..))) {
-            self.current = None;
-            self.expiry = None;
-            cx.notify();
+        for layer in [&mut self.overlay, &mut self.progress] {
+            if layer
+                .as_ref()
+                .is_some_and(|l| matches!(l.current, Current::Keys(..)))
+            {
+                *layer = None;
+                cx.notify();
+            }
         }
     }
 
-    fn replace(&mut self, current: Current, ttl: std::time::Duration, cx: &mut Context<Self>) {
-        self.current = Some(current);
-        self.expiry = Some(cx.spawn(async move |this, cx| {
+    fn put(
+        &mut self,
+        current: Current,
+        source: Option<&str>,
+        ttl: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = match &current {
+            Current::Plain(toast) => toast.kind == ToastKind::Progress,
+            Current::Keys(kind, _) => *kind == ToastKind::Progress,
+        };
+        if !progress
+            && self
+                .progress
+                .as_ref()
+                .is_some_and(|l| l.source.as_deref() == source)
+        {
+            self.progress = None;
+        }
+        let expiry = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ttl).await;
-            let _ = this.update(cx, |this, cx| {
-                this.current = None;
-                this.expiry = None;
+            let _ = this.update(cx, |this: &mut ToastBar, cx| {
+                match progress {
+                    true => this.progress = None,
+                    false => this.overlay = None,
+                }
                 cx.notify();
             });
-        }));
+        });
+        let layer = Some(Layer {
+            current,
+            source: source.map(str::to_owned),
+            _expiry: expiry,
+        });
+        match progress {
+            true => self.progress = layer,
+            false => self.overlay = layer,
+        }
         cx.notify();
     }
 }
@@ -95,7 +142,12 @@ impl Render for ToastBar {
             .gap_2()
             .text_size(theme::text(theme::SMALL_TEXT_SIZE))
             .truncate();
-        let (kind, label, content): (_, _, Vec<AnyElement>) = match &self.current {
+        let (kind, label, content): (_, _, Vec<AnyElement>) = match self
+            .overlay
+            .as_ref()
+            .or(self.progress.as_ref())
+            .map(|l| &l.current)
+        {
             None => return bar.into_any_element(),
             Some(Current::Plain(toast)) => {
                 let label = match &toast.message {

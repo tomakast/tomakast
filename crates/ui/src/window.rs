@@ -21,12 +21,10 @@ use gpui_kit::{
     WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use tomakast_core::hotkeys::HotkeyTable;
-use tomakast_core::{
-    Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast, ToastKind,
-};
+use tomakast_core::{Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast};
 
 use crate::hotkeys::{HotkeyRequests, SharedHotkeys};
-use crate::launcher_view::LauncherView;
+use crate::launcher_view::{LauncherView, error_toast};
 use crate::markdown::{AllowLinks, LinkPolicy};
 use crate::stack::{self, Launcher, OpenTarget, SharedLedger};
 use crate::theme;
@@ -566,8 +564,10 @@ impl LauncherController {
                 );
                 // On the kept screen now: each replaces the toast there (a progress toast it
                 // ends) and runs its time out while hidden.
-                for toast in toasts {
-                    kept.view.update(cx, |view, cx| view.show_toast(toast, cx));
+                for (source, toast) in toasts {
+                    kept.view.update(cx, |view, cx| {
+                        view.show_toast_from(source.as_deref(), toast, cx)
+                    });
                 }
                 match sorted {
                     Hidden::Keep(update) => {
@@ -640,15 +640,15 @@ enum Hidden {
 
 /// Sorts an update that arrives while `kept`, the screen numbered `number`, is kept: the
 /// replies to its requests and the views modules update on their own wait for it, with what
-/// is only about now taken out (a copy is made now, a toast goes to `toasts` for the kept
-/// screen as the open window would show it, a close has nothing to close); the rest is
-/// applied now. The root list and the tiles are searched again at the show.
+/// is only about now taken out (a copy is made now, a toast goes to `toasts` with its source
+/// for the kept screen as the open window would show it, a close has nothing to close); the
+/// rest is applied now. The root list and the tiles are searched again at the show.
 fn hidden_update(
     update: CoreUpdate,
     kept: &Entity<LauncherView>,
     number: u64,
     ledger: &SharedLedger,
-    toasts: &mut Vec<Toast>,
+    toasts: &mut Vec<Sourced>,
     cx: &mut App,
 ) -> Hidden {
     let ours = |request| ledger.borrow().window_of(request) == Some(number);
@@ -658,11 +658,7 @@ fn hidden_update(
         let view = ledger.borrow().view_of(request);
         view.is_some_and(|instance| kept.read(cx).has_view(instance))
     };
-    let error = |message: String| Toast {
-        kind: ToastKind::Error,
-        title: message,
-        message: None,
-    };
+    let error = |source: Option<String>, message: &str| (source, error_toast(message.into()));
     match update {
         CoreUpdate::ActionDone {
             request,
@@ -670,13 +666,16 @@ fn hidden_update(
             module_instance,
             effects,
             items_changed,
-        } if ours(request) => Hidden::Keep(CoreUpdate::ActionDone {
-            request,
-            provider,
-            module_instance,
-            effects: held(effects, Some(toasts), cx),
-            items_changed,
-        }),
+        } if ours(request) => {
+            let effects = held(effects, Some(toasts), &provider, cx);
+            Hidden::Keep(CoreUpdate::ActionDone {
+                request,
+                provider,
+                module_instance,
+                effects,
+                items_changed,
+            })
+        }
         CoreUpdate::ViewEffects {
             request,
             provider,
@@ -686,12 +685,13 @@ fn hidden_update(
             items_changed,
         } if ours(request) => {
             let toasts = on_stack(request, cx).then_some(toasts);
+            let effects = held(effects, toasts, &provider, cx);
             Hidden::Keep(CoreUpdate::ViewEffects {
                 request,
                 provider,
                 module_instance,
                 view,
-                effects: held(effects, toasts, cx),
+                effects,
                 items_changed,
             })
         }
@@ -701,17 +701,20 @@ fn hidden_update(
             module_instance,
             effects,
             items_changed,
-        } if ours(request) => Hidden::Keep(CoreUpdate::WidgetEffects {
-            request: Some(request),
-            provider,
-            module_instance,
-            effects: held(effects, Some(toasts), cx),
-            items_changed,
-        }),
+        } if ours(request) => {
+            let effects = held(effects, Some(toasts), &provider, cx);
+            Hidden::Keep(CoreUpdate::WidgetEffects {
+                request: Some(request),
+                provider,
+                module_instance,
+                effects,
+                items_changed,
+            })
+        }
         // Failures are an error toast in the open window (the view's, while it is on the
         // stack); applied now they claim the request and log.
         CoreUpdate::ActionFailed { request, message } if ours(request) => {
-            toasts.push(error(message.clone()));
+            toasts.push(error(ledger.borrow().provider_of(request), &message));
             Hidden::Now(CoreUpdate::ActionFailed { request, message })
         }
         CoreUpdate::ViewFailed {
@@ -721,7 +724,7 @@ fn hidden_update(
             message,
         } if ours(request) => {
             if on_stack(request, cx) {
-                toasts.push(error(message.clone()));
+                toasts.push(error(Some(provider.clone()), &message));
             }
             Hidden::Now(CoreUpdate::ViewFailed {
                 request,
@@ -742,7 +745,7 @@ fn hidden_update(
                 .into_iter()
                 .filter_map(|effect| match effect {
                     Effect::Toast(toast) => {
-                        toasts.push(toast);
+                        toasts.push((Some(provider.clone()), toast));
                         None
                     }
                     other => Some(other),
@@ -763,7 +766,7 @@ fn hidden_update(
             effects,
             items_changed,
         } => {
-            let effects: Vec<Effect> = held(effects, Some(toasts), cx)
+            let effects: Vec<Effect> = held(effects, Some(toasts), &provider, cx)
                 .into_iter()
                 .filter(|e| matches!(e, Effect::UpdateView(_) | Effect::PushView(_)))
                 .collect();
@@ -787,9 +790,17 @@ fn hidden_update(
     }
 }
 
+/// A toast with its source (`None`: the launcher's own).
+type Sourced = (Option<String>, Toast);
+
 /// The effects that wait for the kept screen: a copy is made now, a toast goes to `toasts`
-/// (dropped when `None`), a close has nothing to close.
-fn held(effects: Vec<Effect>, mut toasts: Option<&mut Vec<Toast>>, cx: &mut App) -> Vec<Effect> {
+/// as `source`'s (dropped when `None`), a close has nothing to close.
+fn held(
+    effects: Vec<Effect>,
+    mut toasts: Option<&mut Vec<Sourced>>,
+    source: &str,
+    cx: &mut App,
+) -> Vec<Effect> {
     effects
         .into_iter()
         .filter_map(|effect| match effect {
@@ -799,7 +810,7 @@ fn held(effects: Vec<Effect>, mut toasts: Option<&mut Vec<Toast>>, cx: &mut App)
             }
             Effect::Toast(toast) => {
                 if let Some(toasts) = toasts.as_deref_mut() {
-                    toasts.push(toast);
+                    toasts.push((Some(source.to_owned()), toast));
                 }
                 None
             }
