@@ -182,7 +182,7 @@ pub fn schedule_view(state: &State) -> ListView {
     let now = (env.now)();
     let all = state.occurrences();
     let mut rows = Vec::new();
-    for (i, day) in schedule(&all, now, env.tz).iter().enumerate() {
+    for day in &schedule(&all, now, env.tz) {
         for o in &day.events {
             let mut accessories = vec![Accessory::Text(time_range(o, env.tz))];
             if !o.all_day && o.start <= now && now < o.end {
@@ -191,7 +191,7 @@ pub fn schedule_view(state: &State) -> ListView {
             let mut actions = event_actions(o);
             actions.push(refresh_action());
             rows.push(ListRow {
-                id: format!("{i}/{}", o.id),
+                id: format!("{}/{}", day.date, o.id),
                 section: Some(day.title.clone()),
                 title: o.title.clone(),
                 subtitle: o

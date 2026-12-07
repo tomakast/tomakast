@@ -49,6 +49,7 @@ pub fn widget_next(all: &[Occurrence], now: DateTime<Utc>) -> Option<&Occurrence
 
 /// One day of the schedule.
 pub struct Day<'a> {
+    pub date: NaiveDate,
     pub title: String,
     pub events: Vec<&'a Occurrence>,
 }
@@ -90,7 +91,11 @@ pub fn schedule(all: &[Occurrence], now: DateTime<Utc>, tz: Tz) -> Vec<Day<'_>> 
             1 => "Tomorrow".to_string(),
             _ => date.format("%A").to_string(),
         };
-        days.push(Day { title, events });
+        days.push(Day {
+            date,
+            title,
+            events,
+        });
     }
     days
 }

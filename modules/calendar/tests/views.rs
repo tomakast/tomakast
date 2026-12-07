@@ -489,3 +489,108 @@ fn cached_feed_reports_when_it_was_stored() {
     cal.load();
     with_state(&cal, |st| assert!(st.links[0].updated.is_some()));
 }
+
+fn list_updates(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::UpdateView(View::List(v)) => Some(v.id.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn other_views_are_updated_on_their_own() {
+    let mut s = setup("");
+    s.cal.run_action(&item("schedule"), "open").unwrap();
+    s.cal.run_action(&item("calendars"), "open").unwrap();
+    // The form sent the event: the lists under it get unsolicited updates, not reply ones.
+    let effects = submit(&mut s.cal, NEW_LINK);
+    assert!(effects.contains(&Effect::PopView));
+    assert!(list_updates(&effects).is_empty(), "{effects:?}");
+    let sent = s.cal.take_unsent();
+    assert_eq!(
+        list_updates(&sent),
+        ["calendar/schedule", "calendar/calendars"]
+    );
+    // Calendars sent the event: its own update is the reply, the schedule's goes out alone.
+    let effects = chosen(
+        &mut s.cal,
+        "calendar/calendars",
+        &link_key(NEW_LINK),
+        "hide",
+    );
+    assert_eq!(list_updates(&effects), ["calendar/calendars"]);
+    assert_eq!(list_updates(&s.cal.take_unsent()), ["calendar/schedule"]);
+}
+
+#[test]
+fn schedule_row_ids_do_not_depend_on_skipped_days() {
+    let s = setup("");
+    inject(&s.cal);
+    let view = schedule(&s.cal);
+    assert!(
+        view.rows[0].id.starts_with("2026-12-07/"),
+        "{}",
+        view.rows[0].id
+    );
+    assert!(
+        view.rows[2].id.starts_with("2026-12-08/"),
+        "{}",
+        view.rows[2].id
+    );
+}
+
+#[test]
+fn removing_a_hidden_link_clears_its_hidden_entry() {
+    let key = link_key(NEW_LINK);
+    let mut s = setup(&format!(
+        "[calendar]\nlinks = [\"{NEW_LINK}\"]\nhidden = [\"{key}\", \"other\"]\n"
+    ));
+    chosen(&mut s.cal, "calendar/calendars", &key, "remove");
+    let calendar = Settings::load(&s.config_file).unwrap().calendar;
+    assert!(calendar.links.is_empty());
+    assert_eq!(calendar.hidden, ["other"]);
+    let text = std::fs::read_to_string(&s.config_file).unwrap();
+    assert!(!text.contains("links"), "{text}");
+}
+
+#[test]
+fn removing_the_last_link_leaves_a_loadable_file() {
+    let mut s = setup(&format!("# mine\n[calendar]\nlinks = [\"{NEW_LINK}\"]\n"));
+    chosen(
+        &mut s.cal,
+        "calendar/calendars",
+        &link_key(NEW_LINK),
+        "remove",
+    );
+    assert!(links_in(&s.config_file).is_empty());
+    let text = std::fs::read_to_string(&s.config_file).unwrap();
+    assert!(
+        !text.contains("links") && !text.contains(NEW_LINK),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_links_is_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("theme = \"dark\"\n");
+    std::fs::set_permissions(&s.config_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    tomakast_module_calendar::links_config::add_link(&s.config_file, NEW_LINK).unwrap();
+    let mode = std::fs::metadata(&s.config_file)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn escape_covers_line_starts_underscores_and_backslashes() {
+    use tomakast_module_calendar::views::escape;
+    assert_eq!(escape("- a\n+ b\n= c"), "\\- a\\\n\\+ b\\\n\\= c");
+    assert_eq!(escape("snake_case \\ done"), "snake\\_case \\\\ done");
+    assert_eq!(escape("2026-12-07 a+b"), "2026-12-07 a+b");
+}

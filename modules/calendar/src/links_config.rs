@@ -8,7 +8,7 @@ use tomakast_core::Settings;
 use tomakast_core::settings_edit::{set_key, write_config};
 use toml_edit::{Array, Value};
 
-use crate::fetch::normalize_link;
+use crate::fetch::{link_key, normalize_link};
 
 /// The file's text; a missing file is an empty one.
 fn read(config_file: &Path) -> anyhow::Result<String> {
@@ -19,48 +19,64 @@ fn read(config_file: &Path) -> anyhow::Result<String> {
     }
 }
 
-/// Rewrites `[calendar] <key>` as `edit` changes the list it holds; an empty list removes
-/// the key. Nothing is written when the list does not change.
-fn edit_list(
+/// Rewrites `[calendar] links` and `hidden` as `edit` changes them; an empty list removes its
+/// key. One write for both, and none when nothing changes. A file that holds links is made
+/// private (0600 on Unix): the links are secrets.
+fn edit(
     config_file: &Path,
-    key: &str,
-    edit: impl FnOnce(&mut Vec<String>),
+    edit: impl FnOnce(&mut Vec<String>, &mut Vec<String>),
 ) -> anyhow::Result<()> {
-    let text = read(config_file)?;
+    let mut text = read(config_file)?;
     let calendar = Settings::parse(&text)?.calendar;
-    let old = if key == "links" {
-        calendar.links
-    } else {
-        calendar.hidden
+    let (mut links, mut hidden) = (calendar.links.clone(), calendar.hidden.clone());
+    edit(&mut links, &mut hidden);
+    let to_value = |list: &Vec<String>| {
+        (!list.is_empty()).then(|| Value::from(list.iter().map(String::as_str).collect::<Array>()))
     };
-    let mut list = old.clone();
-    edit(&mut list);
-    if list == old {
+    let mut changed = false;
+    for (key, old, new) in [
+        ("links", &calendar.links, &links),
+        ("hidden", &calendar.hidden, &hidden),
+    ] {
+        if old != new {
+            text = set_key(&text, &["calendar", key], to_value(new))?;
+            changed = true;
+        }
+    }
+    if !changed {
         return Ok(());
     }
-    let value = (!list.is_empty()).then(|| Value::from(list.into_iter().collect::<Array>()));
-    write_config(config_file, &set_key(&text, &["calendar", key], value)?)
+    write_config(config_file, &text)?;
+    #[cfg(unix)]
+    if !links.is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(config_file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 /// Adds `link` (already normalized) to `[calendar] links`; one already listed stays alone.
 pub fn add_link(config_file: &Path, link: &str) -> anyhow::Result<()> {
-    edit_list(config_file, "links", |links| {
+    edit(config_file, |links, _| {
         if !links.iter().any(|l| same_link(l, link)) {
             links.push(link.to_owned());
         }
     })
 }
 
-/// Removes `link` from `[calendar] links`, with every duplicate of it a hand edit left.
+/// Removes `link` from `[calendar] links` (with every duplicate of it a hand edit left) and
+/// its entry from `hidden`, in one write.
 pub fn remove_link(config_file: &Path, link: &str) -> anyhow::Result<()> {
-    edit_list(config_file, "links", |links| {
+    let key = link_key(link);
+    edit(config_file, |links, hidden| {
         links.retain(|l| !same_link(l, link));
+        hidden.retain(|k| *k != key);
     })
 }
 
 /// Adds `key` to `[calendar] hidden` or takes it out.
 pub fn set_hidden(config_file: &Path, key: &str, hidden: bool) -> anyhow::Result<()> {
-    edit_list(config_file, "hidden", |keys| {
+    edit(config_file, |_, keys| {
         keys.retain(|k| k != key);
         if hidden {
             keys.push(key.to_owned());

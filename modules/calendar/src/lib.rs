@@ -105,6 +105,7 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         ctx: None,
         schedule_open: false,
         calendars_open: false,
+        unsent: Vec::new(),
     };
     (calendar, NextEventModule { shared })
 }
@@ -124,6 +125,7 @@ pub struct CalendarModule {
     /// My Schedule / Calendars are on screen: the tick updates them in place.
     schedule_open: bool,
     calendars_open: bool,
+    unsent: Vec<Effect>,
 }
 
 impl CalendarModule {
@@ -203,19 +205,38 @@ impl CalendarModule {
         ))))
     }
 
+    /// The update for view `id`, if it is on screen.
+    fn open_view(&self, id: &str) -> Option<Effect> {
+        let state = state::lock(&self.shared);
+        let view = match id {
+            views::SCHEDULE_VIEW if self.schedule_open => views::schedule_view(&state),
+            views::CALENDARS_VIEW if self.calendars_open => views::calendars_view(&state),
+            _ => return None,
+        };
+        Some(Effect::UpdateView(View::List(view)))
+    }
+
     /// The open views, rebuilt.
     fn open_views(&self) -> Vec<Effect> {
-        let state = state::lock(&self.shared);
-        let mut effects = Vec::new();
-        if self.schedule_open {
-            effects.push(Effect::UpdateView(View::List(views::schedule_view(&state))));
+        [views::SCHEDULE_VIEW, views::CALENDARS_VIEW]
+            .into_iter()
+            .filter_map(|id| self.open_view(id))
+            .collect()
+    }
+
+    /// Sends `effects` on their own, not as a reply: an unsolicited `UpdateView` finds its
+    /// view by id, while a reply's reaches only the view that sent the event. Without a
+    /// context (tests) they are kept in `unsent`.
+    fn send(&mut self, effects: Vec<Effect>) {
+        match &self.ctx {
+            Some(ctx) => ctx.emit(effects),
+            None => self.unsent.extend(effects),
         }
-        if self.calendars_open {
-            effects.push(Effect::UpdateView(View::List(views::calendars_view(
-                &state,
-            ))));
-        }
-        effects
+    }
+
+    /// What [`send`](Self::send) kept for want of a context.
+    pub fn take_unsent(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.unsent)
     }
 
     fn refresh(&self) -> Vec<Effect> {
@@ -240,7 +261,10 @@ impl CalendarModule {
             })
         };
         let Some((occurrence, env)) = found else {
-            let mut effects = self.open_views();
+            let mut effects = self
+                .open_view(views::SCHEDULE_VIEW)
+                .into_iter()
+                .collect::<Vec<_>>();
             effects.push(toast(ToastKind::Error, "This event is gone"));
             return effects;
         };
@@ -265,7 +289,10 @@ impl CalendarModule {
             .find(|s| link_key(&s.link) == row_id)
             .cloned();
         let Some(status) = status else {
-            let mut effects = self.open_views();
+            let mut effects = self
+                .open_view(views::CALENDARS_VIEW)
+                .into_iter()
+                .collect::<Vec<_>>();
             effects.push(toast(ToastKind::Error, "This calendar is gone"));
             return effects;
         };
@@ -273,16 +300,14 @@ impl CalendarModule {
         let done = match action_id {
             "hide" => links_config::set_hidden(file, row_id, true).map(|()| None),
             "show" => links_config::set_hidden(file, row_id, false).map(|()| None),
-            "remove" => links_config::remove_link(file, &status.link)
-                .and_then(|()| links_config::set_hidden(file, row_id, false))
-                .map(|()| {
-                    self.cache.remove(&status.link);
-                    let name = status
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| state::link_host(&status.link));
-                    Some(toast(ToastKind::Success, &format!("Removed {name}")))
-                }),
+            "remove" => links_config::remove_link(file, &status.link).map(|()| {
+                self.cache.remove(&status.link);
+                let name = status
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| state::link_host(&status.link));
+                Some(toast(ToastKind::Success, &format!("Removed {name}")))
+            }),
             other => {
                 tracing::warn!(action = other, "calendar: unknown Calendars action");
                 return Vec::new();
@@ -292,7 +317,12 @@ impl CalendarModule {
             Ok(toast) => {
                 self.reload();
                 next::publish(&mut state::lock(&self.shared));
-                let mut effects = self.open_views();
+                // A reply's UpdateView reaches only the view that sent the event.
+                let mut effects: Vec<Effect> =
+                    self.open_view(views::CALENDARS_VIEW).into_iter().collect();
+                let others: Vec<Effect> =
+                    self.open_view(views::SCHEDULE_VIEW).into_iter().collect();
+                self.send(others);
                 effects.extend(toast);
                 effects.extend(redraw());
                 effects
@@ -360,8 +390,13 @@ impl CalendarModule {
             }
             next::publish(&mut state);
         }
+        if let Some(refresher) = &self.refresher {
+            refresher.poke();
+        }
+        // The lists under the form are not the sender: their updates go out on their own.
+        let updates = self.open_views();
+        self.send(updates);
         let mut effects = vec![Effect::PopView];
-        effects.extend(self.open_views());
         effects.push(toast(ToastKind::Success, &format!("Added {name}")));
         effects.extend(redraw());
         effects
