@@ -11,6 +11,10 @@ pub enum Tok {
     /// `17:42`: one or two digits, a colon and two digits, as written (`25:00` too; the
     /// parser decides whether it is a time), with the source text.
     Clock(u8, u8, String),
+    /// `2024-03-15T14:30:00Z`, an ISO 8601 timestamp: unix seconds and the offset written in
+    /// seconds, or, with no offset (`None`, the user's local time), the wall time read as
+    /// UTC; with the source text.
+    Stamp(i64, Option<i32>, String),
     Ident(String),
     Plus,
     Minus,
@@ -32,7 +36,7 @@ impl Tok {
     /// How the token is quoted in an error message.
     pub fn describe(&self) -> String {
         match self {
-            Tok::Num(_, text) | Tok::Clock(_, _, text) => text.clone(),
+            Tok::Num(_, text) | Tok::Clock(_, _, text) | Tok::Stamp(_, _, text) => text.clone(),
             Tok::Ident(s) => s.clone(),
             Tok::Plus => "+".into(),
             Tok::Minus => "-".into(),
@@ -87,6 +91,13 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             '%' => push(&mut toks, Tok::Percent, &mut i),
             '!' => push(&mut toks, Tok::Bang, &mut i),
             '=' => push(&mut toks, Tok::Assign, &mut i),
+            c if c.is_ascii_digit() && stamp_end(&chars, i).is_some() => {
+                let end = stamp_end(&chars, i).expect("checked by the guard");
+                let text: String = chars[i..end].iter().collect();
+                let (unix, offset) = stamp(&text).ok_or("not a date")?;
+                toks.push(Tok::Stamp(unix, offset, text));
+                i = end;
+            }
             c if c.is_ascii_digit() && clock(&chars, i).is_some() => {
                 let (hour, minute, end) = clock(&chars, i).expect("checked by the guard");
                 toks.push(Tok::Clock(hour, minute, chars[i..end].iter().collect()));
@@ -166,6 +177,75 @@ fn clock(chars: &[char], start: usize) -> Option<(u8, u8, usize)> {
     }
     let minute = digit(colon + 1)? * 10 + digit(colon + 2)?;
     Some((hour, minute, colon + 3))
+}
+
+/// The end of an ISO 8601 timestamp `YYYY-MM-DDTHH:MM`, with optional `:SS` and an optional
+/// `Z` or `±HH:MM`, written at `start` with no spaces and followed by no letter, digit or `_`.
+/// A date alone (`2026-11-19`) is no timestamp: it stays arithmetic.
+fn stamp_end(chars: &[char], start: usize) -> Option<usize> {
+    // `d` is a digit; any other character stands for itself.
+    let shape = |i: usize, pattern: &str| {
+        pattern.chars().enumerate().all(|(k, p)| {
+            chars.get(i + k).is_some_and(|&c| match p {
+                'd' => c.is_ascii_digit(),
+                _ => c == p,
+            })
+        })
+    };
+    if !shape(start, "dddd-dd-ddTdd:dd") {
+        return None;
+    }
+    let mut end = start + 16;
+    if shape(end, ":dd") {
+        end += 3;
+    }
+    if shape(end, "Z") {
+        end += 1;
+    } else if shape(end, "+dd:dd") || shape(end, "-dd:dd") {
+        end += 6;
+    }
+    let glued = chars
+        .get(end)
+        .is_some_and(|&c| c.is_alphanumeric() || c == '_');
+    (!glued).then_some(end)
+}
+
+/// The instant of a timestamp [`stamp_end`] found: unix seconds and the offset written, or
+/// the wall time read as UTC and `None` when no offset is written. `None` for a date or a
+/// time that does not exist (`2024-02-30`, `25:00`).
+fn stamp(text: &str) -> Option<(i64, Option<i32>)> {
+    let field = |from: usize, len: usize| text.get(from..from + len)?.parse::<i16>().ok();
+    let date = jiff::civil::Date::new(field(0, 4)?, field(5, 2)? as i8, field(8, 2)? as i8).ok()?;
+    let rest = &text[16..];
+    let (second, zone) = match rest.strip_prefix(':') {
+        Some(after) => (field(17, 2)?, &after[2..]),
+        None => (0, rest),
+    };
+    let time =
+        jiff::civil::Time::new(field(11, 2)? as i8, field(14, 2)? as i8, second as i8, 0).ok()?;
+    let wall = date
+        .to_datetime(time)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second();
+    let offset = match zone.as_bytes() {
+        [] => return Some((wall, None)),
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), ..] => {
+            let (hours, minutes) = (
+                zone[1..3].parse::<i32>().ok()?,
+                zone[4..6].parse::<i32>().ok()?,
+            );
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = hours * 3600 + minutes * 60;
+            if *sign == b'-' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    Some((wall - i64::from(offset), Some(offset)))
 }
 
 fn next_is_digit(chars: &[char], i: usize) -> bool {

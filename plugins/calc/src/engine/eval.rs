@@ -156,15 +156,102 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Date { day, month, year } => {
             Ok(Value::Moment(time::on_date(ctx, *day, *month, *year)?))
         }
-        Expr::Until(unit, target) => {
+        Expr::Until(unit, target) | Expr::Since(unit, target) => {
             ctx.mark_zone();
-            let Value::Moment(moment) = eval(env, ctx, target)? else {
-                return Err("'until' needs a date".into());
+            let since = matches!(e, Expr::Since(..));
+            // A month alone is its 1st, and like a date with no year it rolls over to the
+            // coming (or, for `since`, the past) one.
+            let (moment, roll) = match month_alone(env, target) {
+                Some(month) => (time::on_date(ctx, 1, month, None)?, true),
+                None => match eval(env, ctx, target)? {
+                    Value::Moment(m) => (m, matches!(**target, Expr::Date { year: None, .. })),
+                    _ => {
+                        let word = if since { "since" } else { "until" };
+                        return Err(format!("'{word}' needs a date"));
+                    }
+                },
             };
-            let roll = matches!(**target, Expr::Date { year: None, .. });
-            time::until(ctx, *unit, moment, roll)
+            if since {
+                time::since(ctx, *unit, moment, roll)
+            } else {
+                time::until(ctx, *unit, moment, roll)
+            }
         }
+        Expr::Left(unit, current) => time::left(ctx, *unit, *current),
+        Expr::WorkdaysIn { month, year } => time::workdays_in(ctx, *month, *year),
+        Expr::Week { week, year } => time::iso_week(ctx, *week, *year),
+        Expr::Weekday(day, which) => Ok(Value::Moment(time::weekday(ctx, *day, *which)?)),
+        Expr::Relative { duration, ago } => relative(env, ctx, duration, *ago),
+        Expr::Interval(from, to) => between(env, ctx, from, to),
+        Expr::ZoneDiff(zone) => time::offset_diff(ctx, *zone),
+        Expr::Stamp {
+            seconds,
+            local: true,
+        } => Ok(Value::Moment(time::local(ctx, *seconds)?)),
+        Expr::Stamp { seconds, .. } => Ok(Value::Moment(Moment {
+            unix: *seconds,
+            zone: home(ctx),
+            date_only: false,
+        })),
     }
+}
+
+/// The month a name alone stands for (`march`), unless a variable has that name.
+fn month_alone(env: &Env, e: &Expr) -> Option<u8> {
+    match e {
+        Expr::Name(name) if !env.vars.contains_key(name) => time::month(name),
+        _ => None,
+    }
+}
+
+/// `in 3 days`, `35 days ago`: a day or longer counts from today and gives a date, a shorter
+/// duration from now and gives a date and time (as `today + 3 days` and `now + 2 h` do).
+fn relative(env: &Env, ctx: &Context, duration: &Expr, ago: bool) -> Result<Value, String> {
+    let (n, unit) = match eval(env, ctx, duration)?.quantity() {
+        Some((n, Some(unit))) if unit.dim == Dim::Time => (n, unit),
+        _ => return Err("expected a duration".into()),
+    };
+    let from = if unit.factor >= DAY {
+        time::day(ctx, 0)?
+    } else {
+        time::now(ctx)
+    };
+    let n = if ago { -n } else { n };
+    Ok(Value::Moment(time::add(from, n, unit)?))
+}
+
+/// Seconds in a day.
+const DAY: f64 = 86_400.0;
+
+/// `10pm to 2am` (a day later when the second clock time is earlier), `from 1 dec to 25 dec`,
+/// or `from 1700000000 to 1700003600` (unix seconds), as a duration.
+fn between(env: &Env, ctx: &Context, from: &Expr, to: &Expr) -> Result<Value, String> {
+    let clocks = matches!(from, Expr::Clock { .. }) && matches!(to, Expr::Clock { .. });
+    match (eval(env, ctx, from)?, eval(env, ctx, to)?) {
+        (Value::Moment(a), Value::Moment(b)) => {
+            let day = units::lookup("day").expect("`day` is a unit");
+            let b = if clocks && b.unix < a.unix {
+                time::add(b, 1.0, day)?
+            } else {
+                b
+            };
+            Ok(time::between(b, a))
+        }
+        (a, b) => match (a.quantity(), b.quantity()) {
+            (Some((a, None)), Some((b, None))) => whole_duration(fin(b - a)?),
+            _ => Err("'from … to' needs two dates or two numbers".into()),
+        },
+    }
+}
+
+/// `seconds` in the largest of days, hours, minutes and seconds that counts it whole.
+fn whole_duration(seconds: f64) -> Result<Value, String> {
+    let unit = ["day", "h", "min", "s"]
+        .into_iter()
+        .map(|name| units::lookup(name).expect("a time unit"))
+        .find(|unit| (seconds / unit.factor).fract() == 0.0)
+        .unwrap_or_else(|| units::lookup("s").expect("`s` is a unit"));
+    with_unit(seconds / unit.factor, Some(unit))
 }
 
 const PERCENT_PLAIN: &str = "a percentage needs a plain number";
@@ -348,6 +435,9 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
         _ => format!("cannot convert a plain number to {to}"),
     };
     let of_color = |to: &str| Err(format!("cannot convert a color to {to}"));
+    if let Value::Span(..) = value {
+        return Err("cannot convert a week".into());
+    }
     match (target, value) {
         (Target::Color(form), Value::Color(c)) => Ok(Value::Color(Color { form, ..c })),
         (Target::Color(form), _) => Err(format!("{} needs a color", parser::form_word(form))),
@@ -450,6 +540,9 @@ fn moment_binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
     };
     let what = |v: &Value| unit_name(v.quantity().and_then(|(_, unit)| unit));
     match (op, a, b) {
+        (_, Value::Span(..), _) | (_, _, Value::Span(..)) => {
+            Err("cannot calculate with a week".into())
+        }
         (Op::Add, Value::Moment(_), Value::Moment(_)) => Err("cannot add two dates".into()),
         (Op::Sub, Value::Moment(x), Value::Moment(y)) => Ok(time::between(x, y)),
         (Op::Add | Op::Sub, Value::Moment(m), other) => match time_unit(&other) {
@@ -523,6 +616,10 @@ fn name_value(env: &Env, ctx: &Context, name: &str) -> Result<Value, String> {
             None => match time_word(name) {
                 Some(None) => Ok(Value::Moment(time::now(ctx))),
                 Some(Some(offset)) => Ok(Value::Moment(time::day(ctx, offset)?)),
+                None if time::weekday_word(name).is_some() => {
+                    let day = time::weekday_word(name).expect("checked by the guard");
+                    Ok(Value::Moment(time::weekday(ctx, day, time::Which::Coming)?))
+                }
                 None if units::lookup(name).is_some() => {
                     Err(format!("'{name}' is a unit; put a number before it"))
                 }

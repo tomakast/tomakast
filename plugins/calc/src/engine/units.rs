@@ -342,6 +342,8 @@ const UNITS: &[Entry] = &[
     (inverse("L/100km", Dim::Fuel, 100.0), &["l/100km"]),
     // A mile per US gallon, in kilometres per litre.
     (unit("mpg", Dim::Fuel, 1.609_344 / 3.785_411_784), &[]),
+    // A working day of 8 hours; last of the time units, so that no other result picks it.
+    (unit("workday", Dim::Time, 28_800.0), &["workdays"]),
 ];
 
 /// Looks a unit up by its canonical name or an alias, both case-sensitive.
@@ -509,6 +511,7 @@ pub fn display(unit: Unit, number: f64) -> &'static str {
         "week" => "weeks",
         "month" => "months",
         "year" => "years",
+        "workday" => "workdays",
         name => name,
     }
 }
