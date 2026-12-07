@@ -58,9 +58,14 @@ like every other dependency); `ignore` walker; `toml_edit` writer.
    - Expect: one File row per package, nothing inside it.
    - Tested in Task 3.
 5. **The same iCloud file appears twice** because a user root (e.g. `~/Library/Mobile
-   Documents/com~apple~CloudDocs/Work` added by hand) overlaps an iCloud root.
-   - Expect: indexed once.
-   - Tested in Task 3.
+   Documents/com~apple~CloudDocs/Work` added by hand) overlaps an iCloud root, **or the iCloud
+   roots vanish** because they lie inside `~`.
+   - Expect: every iCloud file indexed exactly once, and nothing else from `~/Library`.
+   - Tested end to end in Task 3 (`default_roots_index_icloud_once_and_no_other_library`).
+6. **Fast arrowing with the preview open floods the module worker** (on Linux each request may
+   render an image), delaying searches.
+   - Expect: at most one preview request in flight, and the latest selection wins.
+   - Tested in Task 8 (`rapid_arrows_keep_one_request_in_flight`).
 
 ---
 
@@ -74,6 +79,9 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
   `crates/platform/examples/spike_thumb.rs`, a temporary key in the launcher for the panel.
 - Create (real branch): `docs/experiments/2026-12-icloud-quicklook-spike.md`
 
+- [ ] **Step 0: Ask the user once** before the first `just install` from this branch. It
+  replaces their everyday launcher; Tasks 9, 12 and 13 do the same. After the spike, reinstall
+  a good build (`main`'s or this branch's latest passing one).
 - [ ] **Step 1: Quick Look panel in the running launcher.** A temporary binding shows
   `QLPreviewPanel` for the selected root file (the data source returns that file's URL).
   Record pass or fail for each criterion:
@@ -106,11 +114,14 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
 - [ ] **Step 4: Privacy prompts and signing.** Ask the user to create the `tomakast local`
   identity (steps in Task 12), then:
   - `just install` with signing;
-  - open the launcher, trigger the iCloud walk and a Desktop listing;
+  - open the launcher **started by the launchd agent**, not from a terminal (a terminal run
+    may be credited to the terminal), and trigger the iCloud walk and a Desktop listing;
   - note any prompt and the program named in it;
   - `just install` again and note whether it asks again.
 
-  Repeat once without the identity (ad-hoc) for comparison.
+  Repeat once without the identity (ad-hoc) for comparison. Also check whether `security
+  find-identity -v -p codesigning` lists the self-signed identity (it may not, because it is
+  untrusted). Task 12 does not rely on that listing.
 - [ ] **Step 5: Write the note** with one section per step and a "Consequences" list. Tell
   the user the results. **If Step 1 fails, stop and ask the user** before using the
   `qlmanage -p` fallback (spec). If Step 2 fails, Task 6 gives dataless files their type icon,
@@ -211,8 +222,15 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
 - Consumes: `CloudRoot`, `cloud_roots_on_this_mac` (Task 2); `is_dataless`,
   `forbid_downloads_on_this_thread`, `fetch_listing` (Task 1).
 - Produces:
-  - `Coverage` gains `pub cloud: Vec<PathBuf>` (already-expanded iCloud roots; empty when
-    `icloud = false` or off macOS). `Rules::new` appends them to `roots`.
+  - `Coverage` gains `pub cloud: Vec<CloudRoot>` (empty when `icloud = false` or off macOS).
+    `Rules::new` appends their paths to `roots`.
+  - `Rules::root_title(&self, root: &Path) -> Option<&str>`: a cloud root's `shown` text's last
+    part (`"iCloud Drive"`, `"Obsidian"`).
+    - `FileIndex` stores a root entry under that title instead of its last path component.
+      Its match keys are computed from it, and `EntryView.name` / `shown()` return it.
+    - Its full path is kept apart for `path()`. Builder's call how: a small
+      `HashMap<EntryId, PathBuf>` for roots, since there are only a handful.
+    - So `obsidian` finds the Obsidian folder titled "Obsidian", not "Documents".
   - `Rules::excludes` no longer excludes a path under a `cloud` root because of the built-in
     `~/Library` prefix. User `exclude` entries still apply there.
   - `Rules::excludes` excludes any path whose parent is a package (macOS only):
@@ -221,9 +239,14 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
     pages, numbers, key, photoslibrary, musiclibrary, tvlibrary, logicx, band, xcodeproj,
     xcworkspace, playground, scptd, imovielibrary, fcpbundle` (builder may add more). The
     package itself stays indexed.
-  - A package is indexed as a file: `is_dir = false` in `kind_of`.
-  - Overlapping roots: a root that lies inside another root (after `fs::canonicalize`) is
-    dropped from `roots` in `Rules::new`. `walk`'s existing dedup keeps the rest safe.
+  - A package stays `is_dir = true` in the index, so `file_icons::icon_source` still asks for
+    its own icon by path. It is shown as a file: `ItemKind::File` and the "File" label in
+    rows and items, through `is_package(path)` where `path_item` and `screen_rows` choose the
+    kind.
+  - Overlapping roots: **no root is dropped.** The cloud roots lie inside `~`, but the walk
+    from `~` never enters `~/Library`, so nothing meets twice there. Roots are resolved with
+    `fs::canonicalize` in `Rules::new` (kept as written when that fails), and `walk`'s
+    existing sort and dedup by path bytes keeps any path reached from two roots once.
   - The walking thread calls `forbid_downloads_on_this_thread()` before iterating. The
     `filter_entry` closure calls `fetch_listing(path)` for a folder whose metadata
     `is_dataless`, unless Task 0 Step 3 ruled that out.
@@ -243,10 +266,19 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
     - `package_children_are_excluded_package_is_not`: `Foo.app` not excluded,
       `Foo.app/Contents` excluded, `Foo.APP/x` excluded; on Linux nothing is excluded.
   - In `index.rs`:
-    - `package_is_indexed_as_one_file` (macOS): walk a temp tree with `a/Foo.app/Contents/x`;
-      expect `a/Foo.app` with `is_dir == false` and no `Contents`.
+    - `package_is_indexed_without_contents` (macOS): walk a temp tree with
+      `a/Foo.app/Contents/x`; expect `a/Foo.app` and no `Contents`.
+    - `package_created_after_walk_has_no_children` (macOS): through `upsert`, the live path.
     - `root_inside_another_root_is_indexed_once`: roots `~` and `~/docs`; each path in
       `docs` appears once.
+    - `default_roots_index_icloud_once_and_no_other_library` (macOS, end to end): a temp home
+      with `Library/Mobile Documents/com~apple~CloudDocs/a.txt` and `Library/Caches/b`,
+      default roots plus that cloud root. Expect `a.txt` once and no `b`.
+    - `cloud_root_is_titled_and_matched_by_its_shown_name`: the root entry's name is
+      `"iCloud Drive"`, and a search for `icloud` finds it.
+  - In `lib.rs`:
+    - `package_is_shown_as_a_file` (macOS): its item kind is `File`, and its icon is asked by
+      path.
 - [ ] **Step 2: Run** `cargo test -p tomakast-module-files rules index`. Expect the new tests
   to FAIL.
 - [ ] **Step 3: Implement.**
@@ -484,6 +516,9 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
   - **Placeholder:** an answer to a *follow* request with `dataless == true` is shown with
     `placeholder = true`. An answer to an *explicit* request is never a placeholder.
   - **Stale replies:** an answer for a target that is no longer selected is dropped.
+  - **One request in flight:** while a preview request is pending, further selection moves
+    only update `next_target`. When the reply arrives, the latest target is requested, so a
+    fast arrow run does not queue work on the module's worker, which also answers searches.
   - **Key hints:** the action panel shows the launcher's preview key on the `preview`
     action's line. The footer shows "Quick Look ⌘Y" / "Preview Ctrl+Y" after the primary
     action whenever the selection has it.
@@ -493,8 +528,11 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
   - `mod_y_opens_preview_of_selected_file`.
   - `space_on_empty_field_opens_and_types_nothing`.
   - `space_with_text_types_a_space_and_opens_nothing`.
-  - `ctrl_y_does_not_redo_in_the_field` (Linux keymap): type `ab`, undo, press `ctrl-y`.
-    Expect the field `"a"` and the preview requested.
+  - `ctrl_y_does_not_redo_in_the_field` (Linux keymap) and `cmd_y_does_not_redo_in_the_field`
+    (macOS keymap; the kit lists `cmd-y` among its editing keys too): type `ab`, undo, press
+    the preview key. Expect the field `"a"` and the preview requested.
+  - `rapid_arrows_keep_one_request_in_flight`: five moves before the first reply send one
+    request, then one for the last target.
   - `arrow_while_open_follows_selection`.
   - `follow_onto_dataless_shows_placeholder_and_enter_fetches`.
   - `explicit_open_of_dataless_is_not_placeholder`.
@@ -631,10 +669,11 @@ Answers the spec's "Step 0". Nothing from this branch is merged. The note is com
 **Interfaces:**
 - Produces:
   - **Identity:** `identity="${TOMAKAST_SIGN_IDENTITY:-tomakast local}"`.
-  - **Signing:** after the bundle and `Info.plist` are written, if
-    `security find-identity -v -p codesigning | grep -F "\"$identity\""` finds it, run
-    `codesign --force --deep --sign "$identity" "$app"`.
-  - **No identity:** `codesign --force --deep --sign - "$app"`, then print:
+  - **Signing:** after the bundle and `Info.plist` are written, try
+    `codesign --force --deep --sign "$identity" "$app"`. Do not test for the identity first:
+    `security find-identity -v` may not list an untrusted self-signed one.
+  - **No identity (that `codesign` failed):** `codesign --force --deep --sign - "$app"`, then
+    print:
     ```
     tomakast.app is signed ad hoc: macOS may ask for permissions again after each install.
     For a stable signature, create a code-signing certificate once: Keychain Access →

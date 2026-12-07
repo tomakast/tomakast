@@ -242,7 +242,8 @@ list, gets a "Quick Look" action (named "Preview" on Linux):
 - **`mod+y` on Linux is Ctrl+Y**, which the text field binds to Redo today; the preview takes it
   (spec author's call), redo stays on Ctrl+Shift+Z. The core refuses `mod+y` as an *action
   shortcut* (`RESERVED_CTRL_KEYS`): the preview key is wired by the launcher itself, outside
-  that path. Cmd+Y on macOS is unbound.
+  that path. On macOS the kit lists `cmd-y` among its editing keys too, so the same applies
+  there: the launcher's binding must win over the field's.
 
 ### Privacy prompts: a stable signature
 
