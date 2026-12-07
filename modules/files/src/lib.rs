@@ -330,13 +330,11 @@ impl FilesModule {
         opener: Box<dyn Opener>,
         mime: Option<MimeDb>,
     ) -> FilesModule {
-        // The index's paths have their links resolved (see `rules`), so these are too: `~` in
-        // subtitles, and the thumbnail cache left out of the thumbnails.
+        // The index's paths have their links resolved on macOS (see `rules`), so these are
+        // too: `~` in subtitles, and the thumbnail cache left out of the thumbnails.
         for dir in [&mut config.home, &mut config.thumbnail_root] {
-            if dir.is_absolute()
-                && let Ok(resolved) = std::fs::canonicalize(&*dir)
-            {
-                *dir = resolved;
+            if dir.is_absolute() {
+                *dir = rules::resolve(std::mem::take(dir));
             }
         }
         let recent = Recent::new(config.recent_file.clone());
@@ -963,7 +961,7 @@ fn shown_as_file(path: &Path, is_dir: bool, dataless: bool) -> bool {
         }
 }
 
-/// A temporary folder at its resolved path: the rules resolve symbolic links in their roots
+/// A temporary folder at its resolved path: on macOS the rules resolve symbolic links in roots
 /// (macOS's `/var` is one, to `/private/var`), so the tests' paths must be resolved too.
 #[cfg(test)]
 pub(crate) fn tempdir() -> tempfile::TempDir {
@@ -1416,7 +1414,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_home_reached_through_a_link_is_still_shown_as_tilde() {
         let env = Env::new();

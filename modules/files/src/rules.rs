@@ -43,8 +43,8 @@ impl Default for Coverage {
     }
 }
 
-/// Expanded roots, absolute excluded prefixes, the name globs and the hidden switch. Every
-/// path is resolved (symbolic links followed), as the walker and the watcher report them.
+/// Expanded roots, absolute excluded prefixes, the name globs and the hidden switch. On macOS
+/// every path is resolved (symbolic links followed), as FSEvents reports them.
 #[derive(Clone, Debug)]
 pub struct Rules {
     roots: Vec<PathBuf>,
@@ -210,8 +210,13 @@ fn is_path_entry(entry: &str) -> bool {
     cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
-/// The path with its symbolic links followed; as given when that fails (it does not exist).
-fn resolve(path: PathBuf) -> PathBuf {
+/// On macOS, the path with its symbolic links followed, as given when that fails (it does not
+/// exist). Elsewhere as given: on Linux a home reached through a link (`/home` →
+/// `/var/home`) must keep the paths other programs use (recent files, shared thumbnails).
+pub(crate) fn resolve(path: PathBuf) -> PathBuf {
+    if !cfg!(target_os = "macos") {
+        return path;
+    }
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
@@ -339,7 +344,12 @@ mod tests {
             ..Coverage::default()
         };
         let r = Rules::new(&c, tmp.path());
-        let resolved = if cfg!(unix) { real } else { link };
+        // Resolved on macOS only; elsewhere kept as written.
+        let resolved = if cfg!(target_os = "macos") {
+            real
+        } else {
+            link
+        };
         assert_eq!(r.roots(), [resolved, PathBuf::from("/no/such/root")]);
     }
 
