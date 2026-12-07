@@ -54,7 +54,7 @@ pub struct Day<'a> {
 }
 
 /// Local midnight starting `date`; skips forward when the zone has no midnight that day.
-fn day_start(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
+pub(crate) fn day_start(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     (0..24)
         .find_map(|h| {
             tz.from_local_datetime(&date.and_hms_opt(h, 0, 0)?)

@@ -18,6 +18,7 @@ use tomakast_core::{
     Settings,
 };
 use tomakast_module_apps::AppsModule;
+use tomakast_module_calendar::CalendarConfig;
 use tomakast_module_demo::DemoModule;
 use tomakast_module_files::{FilesConfig, FilesModule};
 use tomakast_module_history::HistoryModule;
@@ -117,6 +118,15 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     core.exempt_from_history(tomakast_module_history::PROVIDER);
     register_native(&mut core, Box::new(HomeModule::new()));
     register_native(&mut core, Box::new(SettingsModule::new()));
+    let (calendar, next_event) = tomakast_module_calendar::modules(CalendarConfig {
+        config_file: paths.config_file.clone(),
+        data_dir: paths.data_dir.clone(),
+    });
+    register_native(&mut core, Box::new(calendar));
+    register_native(&mut core, Box::new(next_event));
+    // The next events lead Suggestions, and opening one is no habit to rank by.
+    core.pin_provider(tomakast_module_calendar::NEXT_PROVIDER);
+    core.exempt_from_usage(tomakast_module_calendar::NEXT_PROVIDER);
     if std::env::var_os("TOMAKAST_DEMO").is_some_and(|v| v == "1") {
         info!("TOMAKAST_DEMO=1: the demo module is registered");
         register_native(&mut core, Box::new(DemoModule::new()));

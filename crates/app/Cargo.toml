@@ -16,6 +16,7 @@ tomakast-ui.workspace = true
 tomakast-platform.workspace = true
 tomakast-plugin-host.workspace = true
 tomakast-module-apps.workspace = true
+tomakast-module-calendar.workspace = true
 tomakast-module-demo.workspace = true
 tomakast-module-files.workspace = true
 tomakast-module-history.workspace = true

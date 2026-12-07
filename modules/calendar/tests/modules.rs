@@ -1,0 +1,264 @@
+//! The two modules over a temp data dir and config file, with the clock fixed and feeds
+//! injected into the shared state (no thread, no network).
+
+use std::path::Path;
+use std::time::{Duration as StdDuration, SystemTime};
+
+use chrono::{DateTime, TimeZone, Utc};
+use chrono_tz::Europe::Berlin;
+use tomakast_core::{Effect, ItemKind, Module};
+use tomakast_module_calendar::refresh::refresh_once;
+use tomakast_module_calendar::{
+    Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, NextEventModule,
+    Occurrence, OpenWith, State, TICK, link_key, modules_with, next_items,
+};
+
+const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
+
+/// 2026-12-09T08:40Z, 09:40 in Berlin: twenty minutes before the standup.
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 9, 8, 40, 0).unwrap()
+}
+
+fn no_open(_: &str) -> anyhow::Result<()> {
+    Ok(())
+}
+
+fn unreachable_fetch(_: &str) -> Result<String, FetchError> {
+    Err(FetchError::Unreachable)
+}
+
+fn env() -> Env {
+    Env {
+        now,
+        tz: Berlin,
+        open: no_open,
+        fetch: unreachable_fetch,
+    }
+}
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    config_file: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    cal: CalendarModule,
+    next: NextEventModule,
+}
+
+fn setup(config: &str) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, config).unwrap();
+    let data_dir = dir.path().join("data");
+    let (cal, next) = modules_with(
+        CalendarConfig {
+            config_file: config_file.clone(),
+            data_dir: data_dir.clone(),
+        },
+        env(),
+    );
+    Setup {
+        _dir: dir,
+        config_file,
+        data_dir,
+        cal,
+        next,
+    }
+}
+
+fn standup(meeting: Option<&str>) -> Occurrence {
+    Occurrence {
+        id: format!("{}:standup:0", link_key(LINK)),
+        calendar: CalendarRef {
+            key: link_key(LINK),
+            name: "Work".into(),
+            color: Some("#3366ff".into()),
+        },
+        title: "Standup".into(),
+        start: Utc.with_ymd_and_hms(2026, 12, 9, 9, 0, 0).unwrap(),
+        end: Utc.with_ymd_and_hms(2026, 12, 9, 9, 30, 0).unwrap(),
+        all_day: false,
+        location: None,
+        notes: None,
+        meeting: meeting.map(str::to_owned),
+        cancelled: false,
+        declined: false,
+        open: OpenWith::Detail,
+    }
+}
+
+fn with_state<T>(cal: &CalendarModule, f: impl FnOnce(&mut State) -> T) -> T {
+    let shared = cal.shared();
+    let mut state = shared.lock().unwrap();
+    f(&mut state)
+}
+
+fn inject(cal: &CalendarModule, occurrences: Vec<Occurrence>) {
+    with_state(cal, |s| {
+        s.settings.links = vec![LINK.to_string()];
+        s.feeds.insert(link_key(LINK), occurrences);
+    });
+}
+
+fn action_ids(item: &tomakast_core::Item) -> Vec<&str> {
+    item.actions.iter().map(|a| a.id.as_str()).collect()
+}
+
+#[test]
+fn next_item_for_event_in_lead_time() {
+    let s = setup("");
+    inject(
+        &s.cal,
+        vec![standup(Some("https://meet.google.com/abc-defg-hij"))],
+    );
+    let items = with_state(&s.cal, |s| next_items(s));
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item.id.as_str(), "calendar-next/1");
+    assert_eq!(item.title, "Standup");
+    assert_eq!(
+        item.subtitle.as_deref(),
+        Some("in 20 min \u{b7} 10:00\u{2013}10:30")
+    );
+    assert_eq!(item.kind, ItemKind::Command);
+    assert_eq!(item.source.as_deref(), Some("Work"));
+    assert_eq!(item.actions[0].title, "Join Meeting");
+    assert_eq!(
+        action_ids(item),
+        ["join", "open", "copy-link", "copy-details"]
+    );
+    let titles: Vec<&str> = item.actions.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Join Meeting",
+            "Open Event",
+            "Copy Meeting Link",
+            "Copy Event Details"
+        ]
+    );
+
+    // Without a meeting link: Open Event leads, no link to copy.
+    inject(&s.cal, vec![standup(None)]);
+    let items = with_state(&s.cal, |s| next_items(s));
+    assert_eq!(items[0].actions[0].title, "Open Event");
+    assert_eq!(action_ids(&items[0]), ["open", "copy-details"]);
+}
+
+#[test]
+fn no_next_item_when_off() {
+    let s = setup("");
+    inject(&s.cal, vec![standup(None)]);
+    with_state(&s.cal, |s| s.settings.next_event = None);
+    assert!(with_state(&s.cal, |s| next_items(s)).is_empty());
+}
+
+#[test]
+fn hidden_link_events_are_left_out() {
+    let s = setup("");
+    inject(&s.cal, vec![standup(None)]);
+    with_state(&s.cal, |s| s.settings.hidden = vec![link_key(LINK)]);
+    assert!(with_state(&s.cal, |s| next_items(s)).is_empty());
+    assert!(with_state(&s.cal, |s| s.occurrences()).is_empty());
+}
+
+const FEED: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//test//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup@test\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261209T090000Z\r\n\
+DTEND:20261209T093000Z\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+fn config_with(next_event: &str) -> String {
+    format!("[calendar]\nnext_event = \"{next_event}\"\nlinks = [\"{LINK}\"]\n")
+}
+
+#[test]
+fn failed_fetch_keeps_cached_feed() {
+    let mut s = setup(&config_with("30m"));
+    Cache::new(&s.data_dir).store(LINK, FEED).unwrap();
+    s.cal.load();
+    let cached = with_state(&s.cal, |s| s.occurrences());
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].title, "Standup");
+    // No X-WR-CALNAME: the calendar is named by the link's host, never by the link.
+    assert_eq!(cached[0].calendar.name, "calendar.example.com");
+
+    refresh_once(&s.cal.shared(), &Cache::new(&s.data_dir));
+
+    assert_eq!(with_state(&s.cal, |s| s.occurrences()), cached);
+    let status = with_state(&s.cal, |s| s.links.clone());
+    assert_eq!(status.len(), 1);
+    assert_eq!(
+        status[0].error.as_deref(),
+        Some("Could not reach the calendar")
+    );
+    assert_eq!(status[0].name.as_deref(), Some("calendar.example.com"));
+}
+
+fn touch_later(path: &Path) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() + StdDuration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+fn config_change_applies_on_tick() {
+    let mut s = setup(&config_with("30m"));
+    s.cal.load();
+    inject(&s.cal, vec![standup(None)]);
+    s.cal.on_wake(TICK).unwrap();
+    assert_eq!(with_state(&s.cal, |s| next_items(s)).len(), 1);
+
+    std::fs::write(&s.config_file, config_with("off")).unwrap();
+    touch_later(&s.config_file);
+    let effects = s.cal.on_wake(TICK).unwrap();
+
+    assert!(with_state(&s.cal, |s| next_items(s)).is_empty());
+    // The feed of a link still configured is kept.
+    assert_eq!(with_state(&s.cal, |s| s.occurrences()).len(), 1);
+    assert!(effects.contains(&Effect::RedrawWidget("next".into())));
+    assert!(effects.contains(&Effect::RedrawWidget("today".into())));
+}
+
+#[test]
+fn next_actions_copy_and_open_detail() {
+    let s = setup("");
+    let mut next = s.next;
+    inject(
+        &s.cal,
+        vec![standup(Some("https://meet.google.com/abc-defg-hij"))],
+    );
+    // What the core would have shown: the published item of slot 1.
+    let item = with_state(&s.cal, |s| {
+        tomakast_module_calendar::next::publish(s);
+        next_items(s).remove(0)
+    });
+
+    let effects = next.run_action(&item, "copy-link").unwrap();
+    assert_eq!(
+        effects[0],
+        Effect::CopyText("https://meet.google.com/abc-defg-hij".into())
+    );
+    assert!(matches!(&effects[1], Effect::Toast(t) if t.title == "Meeting link copied"));
+
+    let effects = next.run_action(&item, "copy-details").unwrap();
+    let Effect::CopyText(text) = &effects[0] else {
+        panic!("{effects:?}")
+    };
+    assert!(text.contains("Standup"));
+    assert!(text.contains("10:00\u{2013}10:30"));
+
+    let effects = next.run_action(&item, "join").unwrap();
+    assert_eq!(effects, [Effect::CloseWindow]);
+
+    let effects = next.run_action(&item, "open").unwrap();
+    assert!(
+        matches!(&effects[0], Effect::PushView(tomakast_core::View::Detail(d)) if d.title == "Standup")
+    );
+}

@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tomakast-core.workspace = true
+tomakast-platform.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 md-5.workspace = true
@@ -20,3 +22,5 @@ calcard = { version = "=0.3.14", default-features = false }
 chrono-tz = "=0.10.4"
 # URLs in free text (meeting links in LOCATION and DESCRIPTION).
 linkify = "=0.12.0"
+# The local zone (all-day and floating times, the schedule); the version the UI uses.
+iana-time-zone = "=0.1.65"
