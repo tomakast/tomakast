@@ -158,6 +158,9 @@ pub fn add(m: Moment, amount: f64, unit: Unit) -> Result<Moment, String> {
         "week" => Some((7.0, false)),
         "month" => Some((1.0, true)),
         "year" => Some((12.0, true)),
+        "fortnight" => Some((14.0, false)),
+        "decade" => Some((120.0, true)),
+        "century" => Some((1200.0, true)),
         _ => None,
     };
     if let Some((per, months)) = civil.filter(|_| amount.fract() == 0.0) {

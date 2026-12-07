@@ -91,6 +91,13 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             '%' => push(&mut toks, Tok::Percent, &mut i),
             '!' => push(&mut toks, Tok::Bang, &mut i),
             '=' => push(&mut toks, Tok::Assign, &mut i),
+            // `6'2"`, `5′11″`: feet and inches right after a number's digits.
+            '\'' | '′' if after_number(&toks, &chars, i) => {
+                push(&mut toks, Tok::Ident("ft".into()), &mut i);
+            }
+            '"' | '″' if after_number(&toks, &chars, i) => {
+                push(&mut toks, Tok::Ident("in".into()), &mut i);
+            }
             c if c.is_ascii_digit() && stamp_end(&chars, i).is_some() => {
                 let end = stamp_end(&chars, i).expect("checked by the guard");
                 let text: String = chars[i..end].iter().collect();
@@ -246,6 +253,11 @@ fn stamp(text: &str) -> Option<(i64, Option<i32>)> {
         _ => return None,
     };
     Some((wall - i64::from(offset), Some(offset)))
+}
+
+/// Whether `i` comes right after a number's last digit, with no space (`6'`, not `x2'`).
+fn after_number(toks: &[Tok], chars: &[char], i: usize) -> bool {
+    matches!(toks.last(), Some(Tok::Num(..))) && i > 0 && chars[i - 1].is_ascii_digit()
 }
 
 fn next_is_digit(chars: &[char], i: usize) -> bool {

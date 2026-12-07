@@ -1,8 +1,8 @@
 //! Result formatting.
 
 use super::currency;
-use super::units::{self, Dim};
-use super::{Base, Value};
+use super::units::{self, Dim, Unit};
+use super::{Base, Parts, Value};
 
 /// Significant digits kept in a result.
 const SIGNIFICANT: usize = 10;
@@ -19,9 +19,17 @@ pub fn format(value: &Value) -> String {
             Some(unit) if unit.dim == Dim::Currency => {
                 format!("{} {}", money(n, currency::is_crypto(unit.name)), unit.name)
             }
+            Some(unit) if unit.dim == Dim::Pace && unit.name.starts_with("min/") => {
+                format!("{} {}", pace(n), unit.name)
+            }
             Some(unit) => format!("{} {}", number(n), units::display(unit, n)),
             None => number(n),
         },
+        Value::Mixed {
+            number,
+            unit,
+            parts,
+        } => mixed(number, unit, parts),
         Value::Based { number, base } => based(number, base),
         Value::Moment(m) => super::time::format(&m),
         Value::Span(from, to) => super::time::format_span(&from, &to),
@@ -33,6 +41,64 @@ pub fn format(value: &Value) -> String {
         } => fraction(n, improper).unwrap_or_else(|()| number(n)),
         Value::Sci(n) => sci(n),
     }
+}
+
+/// Minutes as `m:ss`, rounded to the second (`5:00`, `9:39`); from a billion minutes on,
+/// as a number.
+fn pace(minutes: f64) -> String {
+    if minutes.abs() >= 1e9 {
+        return number(minutes);
+    }
+    let seconds = (minutes.abs() * 60.0).round() as u64;
+    let sign = if minutes < 0.0 && seconds > 0 {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// `number` of `unit` in parts (`2 h 25 min`, `8 years 4 months`), largest first: each part
+/// but the last whole, the last rounded as any number is, the parts that are zero left out
+/// (but one, when all are). A part within rounding of the next whole number is that number,
+/// so that `72 in` is `6 ft`, not `5 ft 12 in`.
+fn mixed(n: f64, unit: Unit, parts: Parts) -> String {
+    let list: Vec<Unit> = match parts {
+        Parts::Auto => ["day", "h", "min", "s"]
+            .into_iter()
+            .map(|name| units::lookup(name).expect("a time unit"))
+            .collect(),
+        Parts::Units(units) => units.into_iter().flatten().collect(),
+    };
+    let (last, wholes) = list.split_last().expect("at least one unit");
+    let total = n.abs() * unit.factor;
+    let mut rest = total;
+    let mut out = Vec::new();
+    for part in wholes {
+        let q = rest / part.factor;
+        let whole = if (q - q.round()).abs() <= 1e-9 * q.abs().max(1.0) {
+            q.round()
+        } else {
+            q.floor()
+        };
+        rest -= whole * part.factor;
+        if rest <= total * 1e-10 {
+            rest = 0.0;
+        }
+        if whole > 0.0 {
+            out.push(format!(
+                "{} {}",
+                number(whole),
+                units::display(*part, whole)
+            ));
+        }
+    }
+    let q = rest / last.factor;
+    if out.is_empty() || q > 0.0 {
+        out.push(format!("{} {}", number(q), units::display(*last, q)));
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    format!("{sign}{}", out.join(" "))
 }
 
 /// The largest denominator of a fraction.
