@@ -1,6 +1,6 @@
 # calc: Raycast parity
 
-Date: 2026-12-07. Status: draft, awaiting the user's approval; builder check done. Source: the "compare our calculator
+Date: 2026-12-07. Status: approved by the user (2026-12-07), builder check done. Source: the "compare our calculator
 with Raycast's" session. Worktree and branch: `calc-raycast`.
 
 ## Why
