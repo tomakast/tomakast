@@ -2830,7 +2830,7 @@ fn a_sheet_distance_from_here_waits_for_the_location() {
         swatch: None,
     };
     let pad = updated_pad(&calc.type_text("sheet:0", 1, "distance to Tampa"));
-    assert_eq!(pad.annotations, [unknown.clone()]);
+    assert_eq!(pad.annotations, std::slice::from_ref(&unknown));
     let pad = updated_pad(&calc.type_text("sheet:0", 2, "distance to Tampa\n2+2"));
     assert_eq!(pad.annotations, [unknown, note(1, "4")]);
     settle_until(&mut calc, "the location request", |_| {

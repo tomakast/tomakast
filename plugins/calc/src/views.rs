@@ -78,7 +78,7 @@ thread_local! {
 }
 
 /// What the answer tile shows: the input as calc read it and the result, each with a
-/// caption, as Raycast's answer card does.
+/// caption.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// The query as one line.
