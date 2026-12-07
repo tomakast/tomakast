@@ -6,13 +6,16 @@
 //! words `power` and `to the power of` (8, right-associative). A postfix `%` or `!`, a unit
 //! and a multiplier directly after a number literal bind tighter than any operator, and so do
 //! the words of a date (`31 dec 2026`) or a clock time (`5pm London`). `days until <expr>`
-//! takes the sum after it (`+ -` and tighter). The phrase words are soft: they are a phrase
-//! only where the words around them make one, and a variable of the same name everywhere else.
+//! and `days since <expr>` take the sum after it (`+ -` and tighter), and so do `in` before a
+//! duration (`monday in 3 weeks` adds it) and `to` between two clock times (`10pm to 2am`);
+//! `from` after a duration takes what binds tighter than `+ -` (`3 days from now`). The
+//! phrase and date words are soft: they are a phrase only where the words around them make
+//! one, and a variable of the same name everywhere else.
 
 use super::color::{self, Form};
 use super::currency;
 use super::lexer::Tok;
-use super::time;
+use super::time::{self, Current, Which};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
 use super::{Base, Value};
@@ -195,6 +198,39 @@ pub enum Expr {
     },
     /// `days until 31 dec`.
     Until(Unit, Box<Expr>),
+    /// `days since 1 march`.
+    Since(Unit, Box<Expr>),
+    /// `days left in this month`.
+    Left(Unit, Current),
+    /// `workdays in 2026`, `workdays in december`: a year, or a month (of this year when
+    /// none is written).
+    WorkdaysIn {
+        month: Option<u8>,
+        year: Option<i32>,
+    },
+    /// `week 44 2026`: an ISO week, of this year when none is written.
+    Week {
+        week: u8,
+        year: Option<i32>,
+    },
+    /// `next friday`, `last monday` (`0` is Monday); a weekday alone is a name.
+    Weekday(u8, Which),
+    /// `in 3 days`, `35 days ago`: a duration after or before today (a day or longer) or
+    /// now (shorter).
+    Relative {
+        duration: Box<Expr>,
+        ago: bool,
+    },
+    /// `10pm to 2am`, `from 1700000000 to 1700003600`: the time from one to the other.
+    Interval(Box<Expr>, Box<Expr>),
+    /// `time diff Paris`: the zone's UTC offset less the user's.
+    ZoneDiff(ZoneId),
+    /// `2024-03-15T14:30:00Z`: unix seconds, or with no offset written (`local`) the wall
+    /// time read as UTC, which is the user's local time.
+    Stamp {
+        seconds: i64,
+        local: bool,
+    },
     /// `rgb(255, 136, 0)`, `hsl(32 100% 50% / 0.5)`: three values and an optional alpha.
     ColorCall {
         func: ColorFn,
@@ -711,6 +747,20 @@ impl Parser<'_> {
                     depth = up(depth)?;
                     Expr::Convert(Box::new(lhs), Target::Percent)
                 }
+                // `monday in 3 weeks`, `time in 4 hours`: a date plus a duration.
+                Infix::Convert if word == "in" && self.duration_at(0) => {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Bin(Op::Add, Box::new(lhs), Box::new(rhs))
+                }
+                // `10pm to 2am`: from one clock time to the next.
+                Infix::Convert
+                    if word == "to" && matches!(lhs, Expr::Clock { .. }) && self.clock_at(0) =>
+                {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Interval(Box::new(lhs), Box::new(rhs))
+                }
                 Infix::Convert if self.peek() == Some(&Tok::Ident("nearest".into())) => {
                     self.pos += 1;
                     depth = up(depth)?;
@@ -832,6 +882,150 @@ impl Parser<'_> {
         ))
     }
 
+    /// Whether a duration (`3 days`, `4 hours`) is written `offset` tokens after the cursor.
+    fn duration_at(&self, offset: usize) -> bool {
+        let at = self.pos + offset;
+        matches!(self.toks.get(at), Some(Tok::Num(_, text)) if !is_radix(text))
+            && matches!(self.toks.get(at + 1), Some(Tok::Ident(u))
+                if units::lookup(u).is_some_and(|u| u.dim == Dim::Time))
+    }
+
+    /// Whether a clock time (`2am`, `5:30pm`, `17:00`) is written `offset` tokens after the
+    /// cursor.
+    fn clock_at(&self, offset: usize) -> bool {
+        let at = self.pos + offset;
+        match self.toks.get(at) {
+            Some(Tok::Clock(..)) => true,
+            Some(Tok::Num(_, text)) => {
+                text.len() <= 2
+                    && all_digits(text)
+                    && matches!(self.toks.get(at + 1), Some(Tok::Ident(w)) if w == "am" || w == "pm")
+            }
+            _ => false,
+        }
+    }
+
+    /// A year written as four digits at the cursor, consumed.
+    fn year(&mut self) -> Option<i32> {
+        let year = match self.peek() {
+            Some(Tok::Num(_, text)) if text.len() == 4 && all_digits(text) => text.parse().ok(),
+            _ => None,
+        };
+        if year.is_some() {
+            self.pos += 1;
+        }
+        year
+    }
+
+    /// After a time unit's name: `until <date>`, `since <date>`, `left in this month` (or
+    /// `today`, `this year`) and, for workdays, `in <year>` or `in <month> [year]`. `None`
+    /// when no such words follow.
+    fn calendar_count(&mut self, unit: Unit) -> Result<Option<(Expr, usize)>, String> {
+        let Some(Tok::Ident(word)) = self.peek() else {
+            return Ok(None);
+        };
+        Ok(Some(match word.as_str() {
+            "until" | "since" => {
+                let until = word == "until";
+                self.pos += 1;
+                let (target, depth) = self.nested(|p| p.expr(2))?;
+                let target = Box::new(target);
+                let e = if until {
+                    Expr::Until(unit, target)
+                } else {
+                    Expr::Since(unit, target)
+                };
+                (e, up(depth)?)
+            }
+            "left" if self.words_at(1, &["in"]) => {
+                self.pos += 2;
+                let current = [
+                    (&["today"][..], Current::Today),
+                    (&["this", "month"], Current::Month),
+                    (&["this", "year"], Current::Year),
+                ]
+                .into_iter()
+                .find(|(words, _)| self.words_at(0, words))
+                .map(|(words, current)| {
+                    self.pos += words.len();
+                    current
+                })
+                .ok_or("expected 'today', 'this month' or 'this year'")?;
+                (Expr::Left(unit, current), 1)
+            }
+            // Only before a month or a year, so that a variable `workdays` still converts.
+            "in" if unit.name == "workday" => {
+                let month = match self.toks.get(self.pos + 1) {
+                    Some(Tok::Ident(name)) => time::month(name),
+                    _ => None,
+                };
+                let year_next = matches!(self.toks.get(self.pos + 1),
+                    Some(Tok::Num(_, text)) if text.len() == 4 && all_digits(text));
+                if month.is_none() && !year_next {
+                    return Ok(None);
+                }
+                self.pos += 1 + usize::from(month.is_some());
+                let year = self.year();
+                (Expr::WorkdaysIn { month, year }, 1)
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The date phrases that start with a word (`name`, just read): `in 3 days`, `week 44
+    /// [2026]`, `[time] diff <zone>`, `next friday`, `last monday` and `from <a> to <b>`.
+    /// `None` when the words after it make none, so that a variable of that name is read.
+    fn date_words(&mut self, name: &str) -> Result<Option<(Expr, usize)>, String> {
+        if name == "in" && self.duration_at(0) {
+            let (duration, depth) = self.nested(|p| p.prefix())?;
+            let duration = Box::new(duration);
+            return Ok(Some((
+                Expr::Relative {
+                    duration,
+                    ago: false,
+                },
+                up(depth)?,
+            )));
+        }
+        if name == "week"
+            && let Some(Tok::Num(_, text)) = self.peek()
+            && text.len() <= 2
+            && all_digits(text)
+        {
+            let week = text.parse().expect("one or two digits");
+            self.pos += 1;
+            let year = self.year();
+            return Ok(Some((Expr::Week { week, year }, 1)));
+        }
+        let skip = usize::from(name.eq_ignore_ascii_case("time") && self.words_at(0, &["diff"]));
+        if (name == "diff" || skip == 1)
+            && let Some((zone, len)) = zones::at(&self.toks[self.pos + skip..])
+        {
+            self.pos += skip + len;
+            return Ok(Some((Expr::ZoneDiff(zone), 1)));
+        }
+        let which = match name.to_ascii_lowercase().as_str() {
+            "next" => Some(Which::Next),
+            "last" => Some(Which::Last),
+            _ => None,
+        };
+        if let Some(which) = which
+            && let Some(Tok::Ident(day)) = self.peek()
+            && let Some(weekday) = time::weekday_word(day)
+        {
+            self.pos += 1;
+            return Ok(Some((Expr::Weekday(weekday, which), 1)));
+        }
+        if name == "from" && self.value_at(0) && self.word_later("to", "") {
+            let (from, a) = self.nested(|p| p.expr(2))?;
+            self.expect_word("to")?;
+            let (to, b) = self.nested(|p| p.expr(2))?;
+            let e = Expr::Interval(Box::new(from), Box::new(to));
+            return Ok(Some((e, up(a.max(b))?)));
+        }
+        Ok(None)
+    }
+
     /// Consumes `word`, or fails naming it.
     fn expect_word(&mut self, word: &str) -> Result<(), String> {
         if !self.words_at(0, &[word]) {
@@ -929,14 +1123,7 @@ impl Parser<'_> {
             Ok(day @ 1..=31) if day_text.len() <= 2 && all_digits(day_text) => day,
             _ => return Err(NOT_A_DATE.into()),
         };
-        let year = match self.peek() {
-            Some(Tok::Num(_, text)) if text.len() == 4 && all_digits(text) => {
-                let year = text.parse().ok();
-                self.pos += 1;
-                year
-            }
-            _ => None,
-        };
+        let year = self.year();
         Ok((Expr::Date { day, month, year }, 1))
     }
 
@@ -951,6 +1138,13 @@ impl Parser<'_> {
             }
             Some(Tok::Num(number, text)) => self.after_number(number, &text)?,
             Some(Tok::Clock(hour, minute, _)) => self.clock(hour, minute)?,
+            Some(Tok::Stamp(seconds, offset, _)) => (
+                Expr::Stamp {
+                    seconds,
+                    local: offset.is_none(),
+                },
+                1,
+            ),
             Some(Tok::Minus) => {
                 let (inner, d) = self.nested(|p| p.expr(6))?;
                 (Expr::Neg(Box::new(inner)), up(d)?)
@@ -1004,7 +1198,11 @@ impl Parser<'_> {
         }
         if let Some(unit) = units::lookup(word).or_else(|| currency::lookup(word)) {
             self.pos += 1;
-            return Ok((Expr::Lit(Value::with_unit(number, Some(unit))), 1));
+            let value = Expr::Lit(Value::with_unit(number, Some(unit)));
+            if unit.dim == Dim::Time {
+                return self.after_duration(value);
+            }
+            return Ok((value, 1));
         }
         if matches!(word.as_str(), "am" | "pm") {
             let hour = match text.parse::<u8>() {
@@ -1018,6 +1216,29 @@ impl Parser<'_> {
             return self.date(text, month);
         }
         Ok((Expr::Lit(Value::plain(number)), 1))
+    }
+
+    /// After a duration (`3 days`): `ago`, or `from` and the date it counts from (tighter
+    /// than `+ -`, so that `3 days from now in Tokyo` converts the date).
+    fn after_duration(&mut self, duration: Expr) -> Result<(Expr, usize), String> {
+        if self.words_at(0, &["ago"]) {
+            self.pos += 1;
+            let duration = Box::new(duration);
+            return Ok((
+                Expr::Relative {
+                    duration,
+                    ago: true,
+                },
+                2,
+            ));
+        }
+        if self.words_at(0, &["from"]) && self.value_at(1) {
+            self.pos += 1;
+            let (base, depth) = self.nested(|p| p.expr(3))?;
+            let e = Expr::Bin(Op::Add, Box::new(base), Box::new(duration));
+            return Ok((e, up(depth.max(1))?));
+        }
+        Ok((duration, 1))
     }
 
     /// After `(`: an expression and the closing `)`.
@@ -1073,13 +1294,22 @@ impl Parser<'_> {
             let (arg, depth) = self.call_arg()?;
             return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
         }
-        // `days until 31 dec`.
+        // `days until 31 dec`, `days since march`, `days left in this month`, `workdays in
+        // 2026`; `workhours …` counts workdays in hours.
         if let Some(unit) = units::lookup(&name).filter(|u| u.dim == Dim::Time)
-            && matches!(self.peek(), Some(Tok::Ident(w)) if w == "until")
+            && let Some(found) = self.calendar_count(unit)?
         {
-            self.pos += 1;
-            let (target, depth) = self.nested(|p| p.expr(2))?;
-            return Ok((Expr::Until(unit, Box::new(target)), up(depth)?));
+            return Ok(found);
+        }
+        if name == "workhours"
+            && let Some((count, depth)) =
+                self.calendar_count(units::lookup("workday").expect("`workday` is a unit"))?
+        {
+            let target = Target::Unit(units::lookup("h").expect("`h` is a unit"));
+            return Ok((Expr::Convert(Box::new(count), target), up(depth)?));
+        }
+        if let Some(found) = self.date_words(&name)? {
+            return Ok(found);
         }
         // `dec 31`: a month name is a date only before a day; alone it is a name.
         if let Some(month) = time::month(&name)

@@ -136,11 +136,13 @@ fn computed(input: &str) -> &'static str {
 /// The zone and the rates' age an answer should name, joined with " · ": a date names its
 /// own zone (`today in Tokyo`: Asia/Tokyo), a time shown in another zone than the user's
 /// names the user's when it read it (`5pm in Tokyo`: UTC, as 5pm there), and any other
-/// value that used the user's zone (a duration counted from today) names that one.
+/// value that used the user's zone (a duration counted from today) names that one. A week
+/// is dates, and names their zone.
 fn note(value: &Value, ctx: &Context) -> Option<String> {
     let home = ctx.used().zone.then_some(ctx.zone);
     let zone = match value {
         Value::Moment(m) if m.date_only => Some(m.zone),
+        Value::Span(m, _) => Some(m.zone),
         Value::Moment(m) if m.zone != ctx.zone => home,
         Value::Moment(_) => None,
         _ => home,
@@ -163,6 +165,7 @@ fn result_caption(value: &Value) -> &'static str {
             unit: Some(unit), ..
         } => dim_words(unit.dim),
         Value::Moment(_) => "Date and time",
+        Value::Span(..) => "Week",
         Value::Color(_) => "Color",
         Value::Percent(_) => "Percentage",
         Value::Fraction { .. } => "Fraction",
@@ -689,6 +692,12 @@ mod tests {
         assert_eq!(parts("20% off 80", &ctx()).2, "Expression");
         assert_eq!(parts("now", &ctx()).3, "Date and time");
         assert_eq!(parts("1 h to min", &ctx()).3, "Duration");
+        // A week names its dates' zone.
+        let week = parts("week 47", &ctx());
+        assert_eq!(
+            (week.2.as_str(), week.3.as_str()),
+            ("Europe/Moscow", "Week")
+        );
         // The input is the query as one trimmed line.
         assert_eq!(parts("  2\t+ 2 ", &ctx()).0, "2 + 2");
     }

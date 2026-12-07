@@ -31,6 +31,8 @@ pub enum Value {
     Based { number: f64, base: Base },
     /// A date, or a date and time, in a zone.
     Moment(Moment),
+    /// A week, its first and last dates (`week 44`); shown, not calculated with.
+    Span(Moment, Moment),
     /// A colour, with the form it is shown in.
     Color(Color),
     /// A share shown as a percentage (`0.35 as %` is 0.35, printed `35%`); a plain number in
@@ -131,7 +133,7 @@ impl Value {
             | Value::Percent(number)
             | Value::Fraction { number, .. }
             | Value::Sci(number) => Some((number, None)),
-            Value::Moment(_) | Value::Color(_) => None,
+            Value::Moment(_) | Value::Span(..) | Value::Color(_) => None,
         }
     }
 }
@@ -228,8 +230,9 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
 
 /// Evaluates a search query, or returns `None` unless it is clearly math: it parses
 /// completely, evaluates without error, and contains an operator, a function, a percentage
-/// or a percentage phrase, a conversion (`in`/`to`/`as`), `until`, the constant `pi` or a
-/// time word (`now`, `today`). A number
+/// or a percentage phrase, a conversion (`in`/`to`/`as`), `until`, the constant `pi`, a
+/// time word (`now`, `today`) or a weekday (`monday`), a date phrase (`in 3 days`, `week 44`,
+/// `days since march`) or an ISO timestamp (`2024-03-15T14:30Z`). A number
 /// alone (`42`), a date (`2026-11-19`, `31 dec`), a clock time (`5pm`), a bare unit value
 /// (`10 km`), anything with a `#` and anything that errors give `None`; search never shows
 /// an error row. Variables and `prev` do not exist here, so `now` is always the moment.
@@ -268,7 +271,19 @@ fn is_mathy(e: &Expr) -> bool {
         Expr::Lit(Value::Color(_)) => true,
         Expr::Lit(_) | Expr::Clock { .. } | Expr::Date { .. } => false,
         Expr::Radix(_) | Expr::Until(..) | Expr::ColorCall { .. } => true,
-        Expr::Name(name) => name == "pi" || eval::time_word(name).is_some(),
+        // The date words and phrases, and a timestamp (shown in the user's zone).
+        Expr::Since(..)
+        | Expr::Left(..)
+        | Expr::WorkdaysIn { .. }
+        | Expr::Week { .. }
+        | Expr::Weekday(..)
+        | Expr::Relative { .. }
+        | Expr::Interval(..)
+        | Expr::ZoneDiff(_)
+        | Expr::Stamp { .. } => true,
+        Expr::Name(name) => {
+            name == "pi" || eval::time_word(name).is_some() || time::weekday_word(name).is_some()
+        }
         Expr::Neg(inner) => is_mathy(inner),
         Expr::Bin(..)
         | Expr::Percent(_)
@@ -1261,6 +1276,150 @@ mod tests {
             ("13pm", "error: not a time"),
             ("now + 1e300 years", "error: date out of range"),
             ("today in km", "error: cannot convert a date to km"),
+        ]);
+    }
+
+    #[test]
+    fn weekdays_and_relative_dates() {
+        table(&[
+            ("monday", "Mon, 23 Nov 2026"),
+            ("Monday", "Mon, 23 Nov 2026"),
+            ("thursday", "Thu, 19 Nov 2026"),
+            ("next friday", "Fri, 27 Nov 2026"),
+            ("last friday", "Fri, 13 Nov 2026"),
+            ("next monday", "Mon, 23 Nov 2026"),
+            ("last monday", "Mon, 9 Nov 2026"),
+            ("monday in 3 weeks", "Mon, 14 Dec 2026"),
+            ("friday in 2 weeks", "Fri, 4 Dec 2026"),
+            ("35 days ago", "Thu, 15 Oct 2026"),
+            ("2 hours ago", "Thu, 19 Nov 2026, 15:42 MSK"),
+            ("in 3 days", "Sun, 22 Nov 2026"),
+            ("3 days from now", "Sun, 22 Nov 2026, 17:42 MSK"),
+            ("1 week from today", "Thu, 26 Nov 2026"),
+            ("2 weeks from monday", "Mon, 7 Dec 2026"),
+            ("10pm to 2am", "4 h"),
+            ("9am to 5:30pm", "8.5 h"),
+            ("from 1700000000 to 1700003600", "1 h"),
+            ("time diff Paris", "-2 h"),
+            ("diff Tokyo", "6 h"),
+            ("2024-03-15T14:30:00Z", "Fri, 15 Mar 2024, 17:30 MSK"),
+            ("2024-03-15T14:30+02:00", "Fri, 15 Mar 2024, 15:30 MSK"),
+            ("2024-03-15T14:30", "Fri, 15 Mar 2024, 14:30 MSK"),
+            ("2026-11-19", "1996"),
+            (
+                "time in 4 hours in San Francisco",
+                "Thu, 19 Nov 2026, 10:42 PST",
+            ),
+            ("time in Brisbane + 4 hours", "Fri, 20 Nov 2026, 04:42 AEST"),
+            ("time to Berlin", "Thu, 19 Nov 2026, 15:42 CET"),
+        ]);
+        assert_eq!(run("monday = 3\nmonday + 1"), ["monday = 3", "4"]);
+        // DST: Europe switches on 28 Mar 2027.
+        assert_eq!(
+            run_at(1_805_000_000, "Europe/Berlin", "monday in 3 weeks"),
+            ["Mon, 5 Apr 2027"]
+        );
+    }
+
+    #[test]
+    fn day_counts_and_weeks() {
+        table(&[
+            ("days since 1 march", "263 days"),
+            ("days since march", "263 days"),
+            ("days left in this month", "11 days"),
+            ("hours left in today", "6.3 h"),
+            ("days left in this year", "42 days"),
+            ("workdays left in this month", "7 workdays"),
+            ("week 44 2026", "Mon, 26 Oct – Sun, 1 Nov 2026"),
+            ("week 47", "Mon, 16 Nov – Sun, 22 Nov 2026"),
+            ("week 53 2026", "Mon, 28 Dec 2026 – Sun, 3 Jan 2027"),
+            ("week 54 2026", "error: no week 54 in 2026"),
+            ("workdays in 2026", "261 workdays"),
+            ("workdays in december", "23 workdays"),
+            ("workdays until 31 dec", "30 workdays"),
+            ("55 h in workdays", "6.875 workdays"),
+            ("workhours in 2026", "2088 h"),
+        ]);
+        // On the last day of a month nothing is left.
+        assert_eq!(
+            run_at(1_796_036_400, "Europe/Moscow", "days left in this month"),
+            ["0 days"]
+        );
+    }
+
+    #[test]
+    fn date_words_are_soft_and_answer_in_search() {
+        for (text, want) in [
+            ("from = 3\nfrom * 2", ["from = 3", "6"]),
+            ("since = 3\nsince * 2", ["since = 3", "6"]),
+            ("ago = 3\nago * 2", ["ago = 3", "6"]),
+            ("left = 3\nleft * 2", ["left = 3", "6"]),
+            ("diff = 3\ndiff * 2", ["diff = 3", "6"]),
+            ("next = 3\nnext * 2", ["next = 3", "6"]),
+            ("last = 3\nlast * 2", ["last = 3", "6"]),
+            ("workhours = 3\nworkhours * 2", ["workhours = 3", "6"]),
+            ("workdays = 3\nworkdays * 2", ["workdays = 3", "6"]),
+            (
+                "workhours = 1 h\nworkhours in min",
+                ["workhours = 1 h", "60 min"],
+            ),
+            (
+                "workdays = 1 h\nworkdays in min",
+                ["workdays = 1 h", "60 min"],
+            ),
+            (
+                "friday = 3\nfriday in 2 weeks",
+                ["friday = 3", "error: cannot add a number and week"],
+            ),
+        ] {
+            assert_eq!(run(text), want, "sheet: {text:?}");
+        }
+        let answer = |q: &str| eval_query(q, &ctx()).map(|v| format(&v));
+        for (q, want) in [
+            ("monday", "Mon, 23 Nov 2026"),
+            ("next friday", "Fri, 27 Nov 2026"),
+            ("in 3 days", "Sun, 22 Nov 2026"),
+            ("35 days ago", "Thu, 15 Oct 2026"),
+            ("week 47", "Mon, 16 Nov – Sun, 22 Nov 2026"),
+            ("time diff Paris", "-2 h"),
+            ("10pm to 2am", "4 h"),
+            ("2024-03-15T14:30:00Z", "Fri, 15 Mar 2024, 17:30 MSK"),
+            ("days since march", "263 days"),
+            ("workdays in 2026", "261 workdays"),
+            ("time to Berlin", "Thu, 19 Nov 2026, 15:42 CET"),
+        ] {
+            assert_eq!(answer(q).as_deref(), Some(want), "query: {q:?}");
+        }
+        for q in ["2026-11-19", "sun", "sat", "mon"] {
+            assert_eq!(answer(q), None, "query: {q:?}");
+        }
+        table(&[
+            // Until and since count the other way from a past or coming date.
+            ("days until march", "102 days"),
+            ("days since 25 dec", "329 days"),
+            ("hours since today", "17.7 h"),
+            ("workdays since 16 nov", "3 workdays"),
+            ("workhours until 31 dec", "240 h"),
+            // Only this month's and this year's day counts leave today out.
+            ("days left in today", "1 day"),
+            ("from 1 dec to 25 dec", "24 days"),
+            ("from 9am to 5pm", "8 h"),
+            ("from 1700000000 to 1700005400", "90 min"),
+            ("in 3 days in Tokyo", "Sun, 22 Nov 2026"),
+            ("in 90 min", "Thu, 19 Nov 2026, 19:12 MSK"),
+            ("2024-03-15T14:30-05:30", "Fri, 15 Mar 2024, 23:00 MSK"),
+            ("2024-02-30T10:00", "error: not a date"),
+            ("week 0", "error: no week 0 in 2026"),
+            (
+                "week 44 2026 + 1 day",
+                "error: cannot calculate with a week",
+            ),
+            ("week 44 2026 in Tokyo", "error: cannot convert a week"),
+            (
+                "from 1 dec to 5",
+                "error: 'from … to' needs two dates or two numbers",
+            ),
+            ("in 3 km", "error: 'in' is a unit; put a number before it"),
         ]);
     }
 

@@ -24,6 +24,7 @@ pub fn format(value: &Value) -> String {
         },
         Value::Based { number, base } => based(number, base),
         Value::Moment(m) => super::time::format(&m),
+        Value::Span(from, to) => super::time::format_span(&from, &to),
         Value::Color(c) => super::color::format(&c, c.form),
         Value::Percent(share) => format!("{}%", number(share * 100.0)),
         Value::Fraction {
