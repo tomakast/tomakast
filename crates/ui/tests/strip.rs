@@ -1063,8 +1063,51 @@ fn named(widget: &str, _: &WidgetContext) -> anyhow::Result<Frame> {
             }
             frame
         }
+        "answer-short" => answer_frame("2+2", "1 500 km"),
+        "answer-long" => answer_frame(&"distance from berlin to barcelona ".repeat(4), "1 500 km"),
+        "answer-wide" => answer_frame("2+2", &"9".repeat(200)),
         _ => frame(false),
     })
+}
+
+/// The frame of calc's answer tile (`plugins/calc/src/views.rs`, `draw_answer`): the input
+/// and its caption in a half that grows from no width, the result and its caption in a
+/// half as wide as its texts.
+fn answer_frame(input: &str, result: &str) -> Frame {
+    let half = |align| {
+        NodeKind::Column(Layout {
+            align,
+            justify: Justify::SpaceBetween,
+            ..layout(0.)
+        })
+    };
+    let end = |kind: NodeKind| match kind {
+        NodeKind::Text(text) => NodeKind::Text(TextNode {
+            align: TextAlign::End,
+            ..text
+        }),
+        kind => kind,
+    };
+    frame_of(vec![
+        node(
+            "",
+            None,
+            NodeKind::Row(Layout {
+                gap: 16.,
+                ..layout(16.)
+            }),
+        ),
+        Node {
+            grow: 1.,
+            width: Some(0.),
+            ..node("", Some(0), half(Align::Start))
+        },
+        node("", Some(0), half(Align::End)),
+        node("", Some(1), text(input, TextStyle::Value, 1)),
+        node("", Some(1), text("Distance", TextStyle::Caption, 1)),
+        node("", Some(2), end(text(result, TextStyle::Value, 1))),
+        node("", Some(2), end(text("Length", TextStyle::Caption, 1))),
+    ])
 }
 
 /// A red PNG of `width` × `height` pixels.
@@ -1389,6 +1432,41 @@ fn tile_text_never_leaves_the_tile(cx: &mut TestAppContext) {
         assert!(lines <= one_line * 2. + px(1.), "{widget} {ix}: {lines:?}");
     }
     assert_eq!(height(cx, "lines", 3), one_line);
+}
+
+/// Calc's answer tile: a long input truncates and leaves the result all its width; only a
+/// result wider than the whole tile is cut, the input then getting no room.
+#[gpui_kit::test]
+fn an_answer_cuts_its_input_before_its_result(cx: &mut TestAppContext) {
+    let widgets = ["answer-short", "answer-long", "answer-wide"];
+    named_tiles(cx, &widgets);
+
+    let node = |cx: &mut TestAppContext, widget, ix| bounds(cx, &node_id(widget, ix)).unwrap();
+    let short = node(cx, "answer-short", 5);
+    let long = node(cx, "answer-long", 5);
+    assert!(short.size.width > px(0.), "{short:?}");
+    assert_eq!(long.size, short.size);
+    // The result half ends at the tile's padding; the input half takes the rest.
+    for widget in ["answer-short", "answer-long"] {
+        let tile = bounds(cx, &tile_id(widget)).unwrap();
+        let (input, result) = (node(cx, widget, 1), node(cx, widget, 2));
+        assert_eq!(result.right(), tile.right() - px(16.), "{widget}");
+        assert_eq!(input.left(), tile.left() + px(16.), "{widget}");
+        assert_eq!(input.right() + px(16.), result.left(), "{widget}");
+        let text = node(cx, widget, 3);
+        assert!(
+            text.right() <= input.right(),
+            "{widget}: {text:?} {input:?}"
+        );
+    }
+    let tile = bounds(cx, &tile_id("answer-wide")).unwrap();
+    let (input, result) = (node(cx, "answer-wide", 1), node(cx, "answer-wide", 2));
+    assert_eq!(input.size.width, px(0.));
+    assert!(result.right() <= tile.right() - px(16.), "{result:?}");
+    assert!(
+        node(cx, "answer-wide", 5).right() <= tile.right(),
+        "the result is cut"
+    );
 }
 
 #[gpui_kit::test]

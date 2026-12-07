@@ -34,6 +34,8 @@ struct City {
     latitude: f64,
     longitude: f64,
     country: &'static str,
+    /// The main name and the others, as the list writes them: `|` between.
+    names: &'static str,
 }
 
 /// The cities by name key.
@@ -69,6 +71,7 @@ impl Cities {
                 continue;
             };
             let ix = cities.len() as u32;
+            let listed = all;
             let mut all = all.split('|');
             let Some(name) = all.next() else {
                 continue;
@@ -79,6 +82,7 @@ impl Cities {
                 latitude,
                 longitude,
                 country,
+                names: listed,
             });
             names.push((ix, name));
             alternates.extend(all.map(|name| (ix, name)));
@@ -93,12 +97,47 @@ impl Cities {
 
     /// The city `text` names, as the list spells that name, with its country.
     pub fn find(&self, text: &str) -> Option<Place> {
+        self.find_with_population(text).map(|(place, _)| place)
+    }
+
+    /// As [`find`](Self::find), with the city's population: what tells apart the cities
+    /// that several spellings of one name find.
+    pub fn find_with_population(&self, text: &str) -> Option<(Place, u32)> {
         let (ix, name) = *self.by_key.get(&key(text))?;
         let city = self.cities[ix as usize];
-        Some(Place {
+        let place = Place {
             name: format!("{name}, {}", city.country),
             latitude: city.latitude,
             longitude: city.longitude,
+        };
+        Some((place, city.population))
+    }
+
+    /// As [`find_with_population`](Self::find_with_population), among the cities of one
+    /// country (`country` its ISO code, any case): `St. Petersburg` in `US` is the one in
+    /// Florida, not Saint Petersburg, Russia. A main name wins over another name, then the
+    /// most populous city.
+    pub fn find_in(&self, text: &str, country: &str) -> Option<(Place, u32)> {
+        let wanted = key(text);
+        let ours = || {
+            self.cities
+                .iter()
+                .filter(|c| c.country.eq_ignore_ascii_case(country))
+        };
+        let main = ours().find(|c| key(c.name) == wanted).map(|c| (c, c.name));
+        let city = main.or_else(|| {
+            ours().find_map(|c| {
+                let name = c.names.split('|').skip(1).find(|n| key(n) == wanted)?;
+                Some((c, name))
+            })
+        });
+        city.map(|(city, name)| {
+            let place = Place {
+                name: format!("{name}, {}", city.country),
+                latitude: city.latitude,
+                longitude: city.longitude,
+            };
+            (place, city.population)
         })
     }
 
@@ -137,7 +176,7 @@ impl Cities {
 }
 
 /// The great-circle distance between two places, in km.
-fn km(lat_a: f64, lon_a: f64, lat_b: f64, lon_b: f64) -> f64 {
+pub fn km(lat_a: f64, lon_a: f64, lat_b: f64, lon_b: f64) -> f64 {
     let (a, b) = (lat_a.to_radians(), lat_b.to_radians());
     let dlat = b - a;
     let dlon = (lon_b - lon_a).to_radians();
@@ -183,6 +222,26 @@ mod tests {
     }
 
     #[test]
+    fn a_country_picks_among_cities_of_one_name() {
+        let cities = Cities::builtin();
+        let (florida, _) = cities.find_in("St. Petersburg", "us").unwrap();
+        assert_eq!(florida.name, "St. Petersburg, US");
+        assert!((florida.latitude - 27.77).abs() < 0.01);
+        let (russia, _) = cities.find_in("saint petersburg", "RU").unwrap();
+        assert!((russia.latitude - 59.94).abs() < 0.01);
+        let (alabama, _) = cities.find_in("Birmingham", "US").unwrap();
+        assert!(
+            (alabama.latitude - 33.5).abs() < 0.2,
+            "{}",
+            alabama.latitude
+        );
+        assert!(cities.find_in("Berlin", "FR").is_none());
+        // Another name, in the country's cities only.
+        let (leningrad, _) = cities.find_in("Ленинград", "RU").unwrap();
+        assert_eq!(leningrad.latitude, 59.93863);
+    }
+
+    #[test]
     fn the_nearest_city_is_named_within_the_distance() {
         let cities = Cities::builtin();
         assert_eq!(cities.nearest(52.5, 13.4, 50.).unwrap(), "Berlin, DE");
@@ -204,6 +263,9 @@ mod tests {
         assert_eq!(cities.len(), 3);
         assert_eq!(cities.find("smallville").unwrap().name, "Smallville, BB");
         assert_eq!(cities.find("bigtown").unwrap().name, "Bigtown, AA");
+        let (place, population) = cities.find_with_population("Smallville").unwrap();
+        assert_eq!((place.name.as_str(), population), ("Smallville, BB", 500));
+        assert_eq!(cities.find_with_population("nowhere"), None);
         assert_eq!(
             cities.names().collect::<Vec<_>>(),
             ["Bigtown", "Smallville", "Bigtown"]

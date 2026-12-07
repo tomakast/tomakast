@@ -1,6 +1,7 @@
 //! Hand-written lexer.
 
 use super::currency;
+use super::units::{self, Dim};
 
 /// A lexical token. Words (`sqrt`, `km`, `of`, `x`) are all `Ident`; the parser decides.
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +11,10 @@ pub enum Tok {
     /// `17:42`: one or two digits, a colon and two digits, as written (`25:00` too; the
     /// parser decides whether it is a time), with the source text.
     Clock(u8, u8, String),
+    /// `2024-03-15T14:30:00Z`, an ISO 8601 timestamp: unix seconds and the offset written in
+    /// seconds, or, with no offset (`None`, the user's local time), the wall time read as
+    /// UTC; with the source text.
+    Stamp(i64, Option<i32>, String),
     Ident(String),
     Plus,
     Minus,
@@ -19,6 +24,8 @@ pub enum Tok {
     LParen,
     RParen,
     Percent,
+    /// `5!`, a factorial.
+    Bang,
     Assign,
     Comma,
     /// `#ff8800`: the hex digits of a colour, without the `#` (only from [`lex_colors`]).
@@ -29,7 +36,7 @@ impl Tok {
     /// How the token is quoted in an error message.
     pub fn describe(&self) -> String {
         match self {
-            Tok::Num(_, text) | Tok::Clock(_, _, text) => text.clone(),
+            Tok::Num(_, text) | Tok::Clock(_, _, text) | Tok::Stamp(_, _, text) => text.clone(),
             Tok::Ident(s) => s.clone(),
             Tok::Plus => "+".into(),
             Tok::Minus => "-".into(),
@@ -39,6 +46,7 @@ impl Tok {
             Tok::LParen => "(".into(),
             Tok::RParen => ")".into(),
             Tok::Percent => "%".into(),
+            Tok::Bang => "!".into(),
             Tok::Assign => "=".into(),
             Tok::Comma => ",".into(),
             Tok::Hex(digits) => format!("#{digits}"),
@@ -60,6 +68,8 @@ pub fn lex_colors(line: &str) -> Result<Vec<Tok>, String> {
 fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
     let chars: Vec<char> = line.chars().collect();
     let mut toks = Vec::new();
+    // The indexes of the commas written between two digits (`1,000`).
+    let mut glued = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -71,17 +81,37 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
                 }
                 None => break,
             },
-            ',' => push(&mut toks, Tok::Comma, &mut i),
+            ',' => {
+                if i > 0 && chars[i - 1].is_ascii_digit() && next_is_digit(&chars, i) {
+                    glued.push(toks.len());
+                }
+                push(&mut toks, Tok::Comma, &mut i);
+            }
             c if c.is_whitespace() => i += 1,
             '+' => push(&mut toks, Tok::Plus, &mut i),
             '-' => push(&mut toks, Tok::Minus, &mut i),
-            '*' => push(&mut toks, Tok::Star, &mut i),
-            '/' => push(&mut toks, Tok::Slash, &mut i),
+            '*' | '×' => push(&mut toks, Tok::Star, &mut i),
+            '/' | '÷' => push(&mut toks, Tok::Slash, &mut i),
             '^' => push(&mut toks, Tok::Caret, &mut i),
             '(' => push(&mut toks, Tok::LParen, &mut i),
             ')' => push(&mut toks, Tok::RParen, &mut i),
             '%' => push(&mut toks, Tok::Percent, &mut i),
+            '!' => push(&mut toks, Tok::Bang, &mut i),
             '=' => push(&mut toks, Tok::Assign, &mut i),
+            // `6'2"`, `5′11″`: feet and inches right after a number's digits.
+            '\'' | '′' if after_number(&toks, &chars, i) => {
+                push(&mut toks, Tok::Ident("ft".into()), &mut i);
+            }
+            '"' | '″' if after_number(&toks, &chars, i) => {
+                push(&mut toks, Tok::Ident("in".into()), &mut i);
+            }
+            c if c.is_ascii_digit() && stamp_end(&chars, i).is_some() => {
+                let end = stamp_end(&chars, i).expect("checked by the guard");
+                let text: String = chars[i..end].iter().collect();
+                let (unix, offset) = stamp(&text).ok_or("not a date")?;
+                toks.push(Tok::Stamp(unix, offset, text));
+                i = end;
+            }
             c if c.is_ascii_digit() && clock(&chars, i).is_some() => {
                 let (hour, minute, end) = clock(&chars, i).expect("checked by the guard");
                 toks.push(Tok::Clock(hour, minute, chars[i..end].iter().collect()));
@@ -90,17 +120,14 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             c if c.is_ascii_digit() || (c == '.' && next_is_digit(&chars, i)) => {
                 let (n, end) = match radix_literal(&chars, i)? {
                     Some(found) => found,
-                    None => number(&chars, i)?,
+                    None => suffixed(&chars, number(&chars, i)?)?,
                 };
                 toks.push(Tok::Num(n, chars[i..end].iter().collect()));
                 i = end;
             }
             c if c.is_alphabetic() || c == '_' || c == '°' => {
                 let start = i;
-                i += 1;
-                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                    i += 1;
-                }
+                i = word_end(&chars, i + 1);
                 // `L/100km` written with no spaces is one unit, fuel economy (with spaces it
                 // stays volume over length).
                 if matches!(chars[start..i], ['l' | 'L']) && word_at(&chars, i, "/100km") {
@@ -108,7 +135,20 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
                     toks.push(Tok::Ident("L/100km".into()));
                     continue;
                 }
-                toks.push(Tok::Ident(chars[start..i].iter().collect()));
+                let word: String = chars[start..i].iter().collect();
+                // `min/km` written with no spaces is one unit, a pace (with spaces it stays
+                // a duration over a length, as it was).
+                if chars.get(i) == Some(&'/') && chars.get(i + 1).is_some_and(|c| c.is_alphabetic())
+                {
+                    let end = word_end(&chars, i + 1);
+                    let pace = format!("{word}/{}", chars[i + 1..end].iter().collect::<String>());
+                    if units::lookup(&pace).is_some_and(|u| u.dim == Dim::Pace) {
+                        toks.push(Tok::Ident(pace));
+                        i = end;
+                        continue;
+                    }
+                }
+                toks.push(Tok::Ident(word));
             }
             c if currency::is_symbol(c.encode_utf8(&mut [0; 4])) => {
                 push(&mut toks, Tok::Ident(c.into()), &mut i);
@@ -116,7 +156,80 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
             c => return Err(format!("unexpected character '{c}'")),
         }
     }
-    Ok(toks)
+    Ok(merge_thousands(toks, &glued))
+}
+
+/// The end of the word whose next character is at `i`: letters, digits and `_`, and inside a
+/// name an apostrophe between two letters (`Xi'an`, `O'Hare`) or a dot after a letter that
+/// another letter follows, directly or after spaces (`St. Louis`). Neither was any token
+/// before, so no line that worked reads differently. A dot at the end or before anything
+/// else is no part of the word (`pi.`, `1 USD in EUR.`), and the error is the one it was.
+fn word_end(chars: &[char], mut i: usize) -> usize {
+    let letter = |at: usize| chars.get(at).is_some_and(|c| c.is_alphabetic());
+    while let Some(&c) = chars.get(i) {
+        let inside = match c {
+            '\'' | '’' => letter(i - 1) && letter(i + 1),
+            '.' => {
+                letter(i - 1)
+                    && chars[i + 1..]
+                        .iter()
+                        .find(|c| !c.is_whitespace())
+                        .is_some_and(|c| c.is_alphabetic())
+            }
+            c => c.is_alphanumeric() || c == '_',
+        };
+        if !inside {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// `1,234,567.5`: a comma written between a whole number and a group of exactly three digits
+/// (the last may have a fraction) is a thousands separator, outside any parentheses; inside
+/// them a comma separates arguments (`rgb(1,000,0)`), and `(1,000)` stays an error. A comma
+/// with a space on either side separates nothing (`1, 000` is an error). `glued` holds the
+/// indexes of the commas written between two digits.
+fn merge_thousands(toks: Vec<Tok>, glued: &[usize]) -> Vec<Tok> {
+    if glued.is_empty() {
+        return toks;
+    }
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i] {
+            Tok::LParen => open += 1,
+            Tok::RParen => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if open == 0
+            && glued.contains(&i)
+            && let [Tok::Comma, Tok::Num(_, group)] = &toks[i..toks.len().min(i + 2)]
+            && is_group(group)
+            && let Some(Tok::Num(_, whole)) = out.last()
+            && whole.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            && let text = format!("{whole},{group}")
+            && let Ok(number) = text.replace(',', "").parse::<f64>()
+            && number.is_finite()
+        {
+            *out.last_mut().expect("matched above") = Tok::Num(number, text);
+            i += 2;
+            continue;
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Three digits, then maybe a fraction: a group after a thousands comma.
+fn is_group(text: &str) -> bool {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    whole.len() == 3
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether `word` is written at `start` and no letter, digit or `_` follows it.
@@ -161,6 +274,80 @@ fn clock(chars: &[char], start: usize) -> Option<(u8, u8, usize)> {
     }
     let minute = digit(colon + 1)? * 10 + digit(colon + 2)?;
     Some((hour, minute, colon + 3))
+}
+
+/// The end of an ISO 8601 timestamp `YYYY-MM-DDTHH:MM`, with optional `:SS` and an optional
+/// `Z` or `±HH:MM`, written at `start` with no spaces and followed by no letter, digit or `_`.
+/// A date alone (`2026-11-19`) is no timestamp: it stays arithmetic.
+fn stamp_end(chars: &[char], start: usize) -> Option<usize> {
+    // `d` is a digit; any other character stands for itself.
+    let shape = |i: usize, pattern: &str| {
+        pattern.chars().enumerate().all(|(k, p)| {
+            chars.get(i + k).is_some_and(|&c| match p {
+                'd' => c.is_ascii_digit(),
+                _ => c == p,
+            })
+        })
+    };
+    if !shape(start, "dddd-dd-ddTdd:dd") {
+        return None;
+    }
+    let mut end = start + 16;
+    if shape(end, ":dd") {
+        end += 3;
+    }
+    if shape(end, "Z") {
+        end += 1;
+    } else if shape(end, "+dd:dd") || shape(end, "-dd:dd") {
+        end += 6;
+    }
+    let glued = chars
+        .get(end)
+        .is_some_and(|&c| c.is_alphanumeric() || c == '_');
+    (!glued).then_some(end)
+}
+
+/// The instant of a timestamp [`stamp_end`] found: unix seconds and the offset written, or
+/// the wall time read as UTC and `None` when no offset is written. `None` for a date or a
+/// time that does not exist (`2024-02-30`, `25:00`).
+fn stamp(text: &str) -> Option<(i64, Option<i32>)> {
+    let field = |from: usize, len: usize| text.get(from..from + len)?.parse::<i16>().ok();
+    let date = jiff::civil::Date::new(field(0, 4)?, field(5, 2)? as i8, field(8, 2)? as i8).ok()?;
+    let rest = &text[16..];
+    let (second, zone) = match rest.strip_prefix(':') {
+        Some(after) => (field(17, 2)?, &after[2..]),
+        None => (0, rest),
+    };
+    let time =
+        jiff::civil::Time::new(field(11, 2)? as i8, field(14, 2)? as i8, second as i8, 0).ok()?;
+    let wall = date
+        .to_datetime(time)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second();
+    let offset = match zone.as_bytes() {
+        [] => return Some((wall, None)),
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), ..] => {
+            let (hours, minutes) = (
+                zone[1..3].parse::<i32>().ok()?,
+                zone[4..6].parse::<i32>().ok()?,
+            );
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = hours * 3600 + minutes * 60;
+            if *sign == b'-' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    Some((wall - i64::from(offset), Some(offset)))
+}
+
+/// Whether `i` comes right after a number's last digit, with no space (`6'`, not `x2'`).
+fn after_number(toks: &[Tok], chars: &[char], i: usize) -> bool {
+    matches!(toks.last(), Some(Tok::Num(..))) && i > 0 && chars[i - 1].is_ascii_digit()
 }
 
 fn next_is_digit(chars: &[char], i: usize) -> bool {
@@ -228,6 +415,19 @@ fn number(chars: &[char], start: usize) -> Result<(f64, usize), String> {
     }
 }
 
+/// A multiplier suffix written right after a number's digits (`10k`, `2bn`) and followed by
+/// no letter, digit or `_`, folded into the number; with a space between, it is a word.
+fn suffixed(chars: &[char], (n, end): (f64, usize)) -> Result<(f64, usize), String> {
+    match units::SUFFIXES
+        .iter()
+        .find(|(suffix, _)| word_at(chars, end, suffix))
+    {
+        Some((suffix, factor)) if (n * factor).is_finite() => Ok((n * factor, end + suffix.len())),
+        Some(_) => Err("too large".into()),
+        None => Ok((n, end)),
+    }
+}
+
 /// Appends a run of digits, allowing a single `_` between two digits.
 fn digits(chars: &[char], i: &mut usize, text: &mut String) {
     while let Some(&c) = chars.get(*i) {
@@ -264,6 +464,17 @@ mod tests {
             Ok(vec![Tok::Num(2.0, "2".into()), Tok::Ident("e".into())])
         );
         assert_eq!(lex("1e999"), Err("too large".into()));
+        assert_eq!(lex("10k"), Ok(vec![Tok::Num(10_000.0, "10k".into())]));
+        assert_eq!(lex("2bn"), Ok(vec![Tok::Num(2e9, "2bn".into())]));
+        // Only a whole word is a suffix, and only with no space before it.
+        assert_eq!(
+            lex("10kg"),
+            Ok(vec![Tok::Num(10.0, "10".into()), Tok::Ident("kg".into())])
+        );
+        assert_eq!(
+            lex("5 M"),
+            Ok(vec![Tok::Num(5.0, "5".into()), Tok::Ident("M".into())])
+        );
         assert_eq!(
             lex("1__0"),
             Ok(vec![Tok::Num(1.0, "1".into()), Tok::Ident("__0".into())])
@@ -323,6 +534,17 @@ mod tests {
             ])
         );
         assert_eq!(lex("@"), Err("unexpected character '@'".into()));
+        assert_eq!(
+            lex("3 × 4 ÷ 2!"),
+            Ok(vec![
+                Tok::Num(3.0, "3".into()),
+                Tok::Star,
+                Tok::Num(4.0, "4".into()),
+                Tok::Slash,
+                Tok::Num(2.0, "2".into()),
+                Tok::Bang,
+            ])
+        );
         assert_eq!(lex("$"), Ok(vec![Tok::Ident("$".into())]));
     }
 }

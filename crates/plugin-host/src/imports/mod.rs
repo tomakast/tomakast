@@ -161,6 +161,11 @@ impl HostState {
         self.http.set_responder(responder);
     }
 
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn set_http_observer(&mut self, observer: http::Observer) {
+        self.http.set_observer(observer);
+    }
+
     /// Suspends the plugin's timers until `until` (Ruling AK).
     pub(crate) fn suspend_timers(&mut self, until: std::time::Instant) {
         self.timers.suspend(until);

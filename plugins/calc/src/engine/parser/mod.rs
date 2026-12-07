@@ -1,0 +1,1533 @@
+//! Pratt parser: tokens to an expression tree.
+//!
+//! Binding powers, loosest first: `in`/`to`/`as` and `is` (1), `+ -` (2), `* / mod of`, an
+//! implied `*` and the percentage phrases (`20% off 80`, `100 split 4`, `$1000 at 5% for …`)
+//! (4), unary minus (6), a function's argument written without parentheses, each operand of
+//! a colour verb (`invert X`, `mix X and Y`) and `at` before a percentage (`tomato at 50%`)
+//! (7), `^` and the words `power` and `to the power of` (8, right-associative). A postfix
+//! `%` or `!`, a unit and a multiplier directly after a number literal bind tighter than any
+//! operator, and so do the words of a date (`31 dec 2026`) or a clock time (`5pm London`).
+//! `days until <expr>` and `days since <expr>` take the sum after it (`+ -` and tighter), and
+//! so do `in` before a duration (`monday in 3 weeks` adds it) and `to` between two clock
+//! times (`10pm to 2am`); `from` after a duration takes what binds tighter than `+ -` (`3
+//! days from now`). A city phrase reads its cities' names from the words after it, up to the
+//! end or a conversion (`in mi`) or a mode (`by car`), and is one value: `distance from A to
+//! B` and `distance between A and B`, `distance to B` from the user's location and `distance
+//! from A` to it (but `to` and a conversion target with a variable `distance`: that converts
+//! the variable, as it did before); the travel times `time from A to B by car` (`by bike`,
+//! `by bicycle`, `on foot`, `walking`), `time between A and B …`, `time to B …` from the
+//! user's location, and the same after `driving`, `cycling` or `walking` with the mode left
+//! out (`driving time to B`). `from A to B` alone is the time between two dates or unix times.
+//! The phrase, date, city and colour words are soft: they are a phrase only where the words
+//! around them make one, and a variable of the same name everywhere else. So is `ago`: with
+//! `ago = 3`, `2 days ago` is still a date (after a duration it is the phrase), and `5 ago`
+//! is 15 (after a plain number it is the variable, multiplied). A number with a
+//! unit directly followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one value.
+
+use super::color::{self, Form};
+use super::currency;
+use super::lexer::Tok;
+use super::places;
+use super::time::{self, Current, Which};
+use super::units::{self, Dim, Unit};
+use super::zones::{self, ZoneId};
+use super::{Base, Parts, Value};
+
+/// The deepest expression tree that is evaluated, and the deepest the parser recurses.
+/// Every node counts: operators, `%`, unary minus, calls and `in` conversions; parentheses
+/// only group. A long chain such as `1+1+1+…` is a deep tree.
+pub const MAX_DEPTH: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Func {
+    Sqrt,
+    Abs,
+    Round,
+    Floor,
+    Ceil,
+    Ln,
+    Log,
+    Sin,
+    Cos,
+    Tan,
+    /// The real cube root, sign kept; also written `cube root of 27`.
+    Cbrt,
+    Log2,
+    Exp,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
+    Cot,
+    Sec,
+    Csc,
+}
+
+/// The names and the functions they stand for, in one table.
+const FUNCS: [(&str, Func); 25] = [
+    ("sqrt", Func::Sqrt),
+    ("abs", Func::Abs),
+    ("round", Func::Round),
+    ("floor", Func::Floor),
+    ("ceil", Func::Ceil),
+    ("ln", Func::Ln),
+    ("log", Func::Log),
+    ("sin", Func::Sin),
+    ("cos", Func::Cos),
+    ("tan", Func::Tan),
+    ("cbrt", Func::Cbrt),
+    ("log2", Func::Log2),
+    ("exp", Func::Exp),
+    ("asin", Func::Asin),
+    ("acos", Func::Acos),
+    ("atan", Func::Atan),
+    ("sinh", Func::Sinh),
+    ("cosh", Func::Cosh),
+    ("tanh", Func::Tanh),
+    ("asinh", Func::Asinh),
+    ("acosh", Func::Acosh),
+    ("atanh", Func::Atanh),
+    ("cot", Func::Cot),
+    ("sec", Func::Sec),
+    ("csc", Func::Csc),
+];
+
+/// How many entries at the head of `FUNCS` are the original, reserved family.
+const OLD_FUNCS: usize = 10;
+
+/// Functions of several values: `max(3, 5, 4)`, `round(23.456, 1)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuncN {
+    Min,
+    Max,
+    Sum,
+    Avg,
+    Gcd,
+    Lcm,
+    Round,
+}
+
+impl FuncN {
+    pub fn lookup(name: &str) -> Option<FuncN> {
+        Some(match name {
+            "min" => FuncN::Min,
+            "max" => FuncN::Max,
+            "sum" => FuncN::Sum,
+            "avg" | "average" | "mean" => FuncN::Avg,
+            "gcd" => FuncN::Gcd,
+            "lcm" => FuncN::Lcm,
+            "round" => FuncN::Round,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FuncN::Min => "min",
+            FuncN::Max => "max",
+            FuncN::Sum => "sum",
+            FuncN::Avg => "avg",
+            FuncN::Gcd => "gcd",
+            FuncN::Lcm => "lcm",
+            FuncN::Round => "round",
+        }
+    }
+}
+
+impl Func {
+    pub fn lookup(name: &str) -> Option<Func> {
+        FUNCS.iter().find(|(n, _)| *n == name).map(|&(_, f)| f)
+    }
+
+    /// The first ten names are reserved (no variable of that name); the rest are soft: a
+    /// function only before `(`, and a variable of that name wins everywhere else.
+    pub fn reserved(name: &str) -> bool {
+        FUNCS[..OLD_FUNCS].iter().any(|(n, _)| *n == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        FUNCS
+            .iter()
+            .find(|&&(_, f)| f == self)
+            .map(|&(n, _)| n)
+            .expect("every function is in the table")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    /// A number, with its unit when it was written `5 km`.
+    Lit(Value),
+    /// A variable, `prev`/`ans`, or a constant; resolved at evaluation time.
+    Name(String),
+    Neg(Box<Expr>),
+    Bin(Op, Box<Expr>, Box<Expr>),
+    /// `15%`: a fraction on its own, a share of the left side after `+`/`-`.
+    Percent(Box<Expr>),
+    /// `5!`.
+    Factorial(Box<Expr>),
+    /// The name in `2x` or `2pi`, multiplied by the number or `)` before it: a variable or
+    /// `pi`; any other word there is unexpected, as it was before (`5 apples`).
+    Juxtaposed(String),
+    /// `15% of 80`.
+    Of(Box<Expr>, Box<Expr>),
+    Call(Func, Box<Expr>),
+    /// `max(3, 5)`, `round(23.456, 1)`.
+    CallN(FuncN, Vec<Expr>),
+    /// `3.3 to nearest quarter`: the value rounded to a multiple of the step.
+    Nearest(Box<Expr>, f64),
+    /// A percentage phrase and its operands, in the order written (see [`Phrase`]).
+    Phrase(Phrase, Vec<Expr>),
+    /// A literal written `0xff`, `0b1010` or `0o17`.
+    Radix(f64),
+    /// `5 km in mi`, `255 in hex`.
+    Convert(Box<Expr>, Target),
+    /// `17:42`, `5pm London`: today at that wall time, in the zone or the user's.
+    Clock {
+        hour: u8,
+        minute: u8,
+        zone: Option<ZoneId>,
+    },
+    /// `31 dec`, `dec 31 2027`: midnight in the user's zone; no year is this year.
+    Date {
+        day: u8,
+        month: u8,
+        year: Option<i32>,
+    },
+    /// `days until 31 dec`.
+    Until(Unit, Box<Expr>),
+    /// `days since 1 march`.
+    Since(Unit, Box<Expr>),
+    /// `days left in this month`.
+    Left(Unit, Current),
+    /// `workdays in 2026`, `workdays in december`: a year, or a month (of this year when
+    /// none is written).
+    WorkdaysIn {
+        month: Option<u8>,
+        year: Option<i32>,
+    },
+    /// `week 44 2026`: an ISO week, of this year when none is written.
+    Week {
+        week: u8,
+        year: Option<i32>,
+    },
+    /// `next friday`, `last monday` (`0` is Monday); a weekday alone is a name.
+    Weekday(u8, Which),
+    /// `in 3 days`, `35 days ago`: a duration after or before today (a day or longer) or
+    /// now (shorter).
+    Relative {
+        duration: Box<Expr>,
+        ago: bool,
+    },
+    /// `10pm to 2am`, `from 1700000000 to 1700003600`: the time from one to the other.
+    Interval(Box<Expr>, Box<Expr>),
+    /// `monday in 3 weeks`: a moment and the duration after it. Anything else before `in`
+    /// and a duration is the conversion it was (`60 min in 1 h` is no sum).
+    Later(Box<Expr>, Box<Expr>),
+    /// `time diff Paris`: the zone's UTC offset less the user's.
+    ZoneDiff(ZoneId),
+    /// `2024-03-15T14:30:00Z`: unix seconds, or with no offset written (`local`) the wall
+    /// time read as UTC, which is the user's local time.
+    Stamp {
+        seconds: i64,
+        local: bool,
+    },
+    /// `rgb(255, 136, 0)`, `hsl(32 100% 50% / 0.5)`: three values (four for `cmyk`) and an
+    /// optional alpha.
+    ColorCall {
+        func: ColorFn,
+        args: Vec<Expr>,
+        alpha: Option<Box<Expr>>,
+    },
+    /// An operation on colours and its operands, in the order written (see [`ColorOp`]).
+    ColorOp(ColorOp, Vec<Expr>),
+    /// `distance from Paris to Berlin`: the great-circle distance between two places
+    /// (latitude, longitude), in km; `None` is the user's location (`distance to Berlin`,
+    /// `distance from Berlin`).
+    Distance(Option<places::Point>, Option<places::Point>),
+    /// `time from Paris to Berlin by car`: a trip whose travel time search fetches.
+    Route(places::Route),
+}
+
+/// The phrases that end a route and say how it is travelled.
+const MODES: [(&[&str], places::Mode); 5] = [
+    (&["by", "car"], places::Mode::Car),
+    (&["by", "bike"], places::Mode::Bike),
+    (&["by", "bicycle"], places::Mode::Bike),
+    (&["on", "foot"], places::Mode::Foot),
+    (&["walking"], places::Mode::Foot),
+];
+
+/// Whether `words` hold `phrase` from index `at`, in any case.
+fn phrase_at(words: &[String], at: usize, phrase: &[&str]) -> bool {
+    words.get(at..at + phrase.len()).is_some_and(|run| {
+        run.iter()
+            .zip(phrase)
+            .all(|(w, p)| w.eq_ignore_ascii_case(p))
+    })
+}
+
+/// An operation on colours; each variant names its operands in [`Expr::ColorOp`], in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorOp {
+    /// `tomato at 50%`: colour, percentage (the alpha).
+    At,
+    /// `lighten #12f999 by 10%`: colour, percentage (added to the HSL lightness).
+    Lighten,
+    /// `darken … by …`: colour, percentage.
+    Darken,
+    /// `saturate … by …`: colour, percentage (added to the HSL saturation).
+    Saturate,
+    /// `desaturate … by …`: colour, percentage.
+    Desaturate,
+    /// `invert #12f999`: colour.
+    Invert,
+    /// `complementary rebeccapurple`: colour.
+    Complement,
+    /// `mix [30%] red and blue`: the optional share of the first colour, colour, colour.
+    Mix,
+    /// `contrast #fff on black`: colour, colour.
+    Contrast,
+    /// `hue of …`, `saturation of …`, `lightness of …`, `alpha of …`: colour.
+    Hue,
+    Saturation,
+    Lightness,
+    Alpha,
+}
+
+impl ColorOp {
+    /// The operation's word, for messages and for the variable a component word may name.
+    pub fn word(self) -> &'static str {
+        match self {
+            ColorOp::At => "'at'",
+            ColorOp::Lighten => "lighten",
+            ColorOp::Darken => "darken",
+            ColorOp::Saturate => "saturate",
+            ColorOp::Desaturate => "desaturate",
+            ColorOp::Invert => "invert",
+            ColorOp::Complement => "complementary",
+            ColorOp::Mix => "mix",
+            ColorOp::Contrast => "contrast",
+            ColorOp::Hue => "hue",
+            ColorOp::Saturation => "saturation",
+            ColorOp::Lightness => "lightness",
+            ColorOp::Alpha => "alpha",
+        }
+    }
+}
+
+/// A percentage phrase; each variant names its operands in [`Expr::Phrase`], in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phrase {
+    /// `20% off 80`: percentage, value.
+    Off,
+    /// `10% on 200`: percentage, value.
+    On,
+    /// `15% tip on $80`: percentage, value.
+    Tip,
+    /// `750 m as % of 3 km`: value, whole.
+    AsPercentOf,
+    /// `50 is what % of 200`: value, whole.
+    WhatPercentOf,
+    /// `1/8 is what %`: value.
+    WhatPercent,
+    /// `20 is 10% of what`: value, percentage.
+    OfWhat,
+    /// `20% vat in 120`: percentage, gross amount.
+    Vat,
+    /// `15% decrease from 813`: percentage, value.
+    Decrease,
+    /// `15% increase from 813`: percentage, value.
+    Increase,
+    /// `100 split 4`: value, number of parts.
+    Split,
+    /// `$1000 at 5% for 10 years compounded annually`: principal, rate, duration.
+    Compound(Period),
+}
+
+impl Phrase {
+    /// The phrase's words, for messages.
+    pub fn word(self) -> &'static str {
+        match self {
+            Phrase::Off => "off",
+            Phrase::On => "on",
+            Phrase::Tip => "tip on",
+            Phrase::AsPercentOf => "as % of",
+            Phrase::WhatPercentOf => "is what % of",
+            Phrase::WhatPercent => "is what %",
+            Phrase::OfWhat => "of what",
+            Phrase::Vat => "vat in",
+            Phrase::Decrease => "decrease from",
+            Phrase::Increase => "increase from",
+            Phrase::Split => "split",
+            Phrase::Compound(_) => "at",
+        }
+    }
+}
+
+/// How often interest is compounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Annually,
+    Quarterly,
+    Monthly,
+    Weekly,
+    Daily,
+}
+
+impl Period {
+    fn lookup(word: &str) -> Option<Period> {
+        Some(match word {
+            "annually" => Period::Annually,
+            "quarterly" => Period::Quarterly,
+            "monthly" => Period::Monthly,
+            "weekly" => Period::Weekly,
+            "daily" => Period::Daily,
+            _ => return None,
+        })
+    }
+
+    /// How many times a year.
+    pub fn per_year(self) -> f64 {
+        match self {
+            Period::Annually => 1.0,
+            Period::Quarterly => 4.0,
+            Period::Monthly => 12.0,
+            Period::Weekly => 52.0,
+            Period::Daily => 365.0,
+        }
+    }
+}
+
+/// The phrases of a percentage and a value joined by words (`20% off 80`), with their words.
+const PERCENT_PHRASES: [(&[&str], Phrase); 6] = [
+    (&["off"], Phrase::Off),
+    (&["on"], Phrase::On),
+    (&["tip", "on"], Phrase::Tip),
+    (&["vat", "in"], Phrase::Vat),
+    (&["decrease", "from"], Phrase::Decrease),
+    (&["increase", "from"], Phrase::Increase),
+];
+
+/// A colour function; `rgba` and `hsla` are `rgb` and `hsl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorFn {
+    Rgb,
+    Hsl,
+    Hwb,
+    Lab,
+    Lch,
+    Oklab,
+    Oklch,
+    Cmyk,
+}
+
+impl ColorFn {
+    fn lookup(name: &str) -> Option<ColorFn> {
+        Some(match name {
+            "rgb" | "rgba" => ColorFn::Rgb,
+            "hsl" | "hsla" => ColorFn::Hsl,
+            "hwb" => ColorFn::Hwb,
+            "lab" => ColorFn::Lab,
+            "lch" => ColorFn::Lch,
+            "oklab" => ColorFn::Oklab,
+            "oklch" => ColorFn::Oklch,
+            "cmyk" => ColorFn::Cmyk,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ColorFn::Rgb => "rgb",
+            ColorFn::Hsl => "hsl",
+            ColorFn::Hwb => "hwb",
+            ColorFn::Lab => "lab",
+            ColorFn::Lch => "lch",
+            ColorFn::Oklab => "oklab",
+            ColorFn::Oklch => "oklch",
+            ColorFn::Cmyk => "cmyk",
+        }
+    }
+
+    /// The values before the alpha: four for `cmyk`, three for the others.
+    pub fn arity(self) -> usize {
+        if self == ColorFn::Cmyk { 4 } else { 3 }
+    }
+}
+
+/// The factor a multiplier word (`million`) stands for.
+fn multiplier_word(word: &str) -> Option<f64> {
+    units::MULTIPLIER_WORDS
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map(|(_, factor)| *factor)
+}
+
+/// What `in` / `to` / `as` converts to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    Unit(Unit),
+    /// A unit at a resolution in pixels per inch (`in px at 96 ppi`).
+    UnitAt(Unit, f64),
+    /// A base, or `None` for `decimal`.
+    Base(Option<Base>),
+    /// The same instant in another zone.
+    Zone(ZoneId),
+    /// A plain number read as unix seconds.
+    Date,
+    /// A moment as unix seconds.
+    Unix,
+    /// A colour written in another form (`hex` is [`Target::Base`], which a colour reads
+    /// as its hex form).
+    Color(Form),
+    /// `as %`: a plain number shown as a percentage.
+    Percent,
+    /// `as fraction` / `as mixed` (`1 3/4`), `as improper` (`7/4`).
+    Fraction {
+        improper: bool,
+    },
+    /// `as sci`, `in scientific`.
+    Sci,
+    /// `to mixed`, `to timespan` (a duration in parts, or a plain number as a mixed
+    /// fraction) and `in h and min`.
+    Mixed(Parts),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Assign(String, Expr),
+    Expr(Expr),
+}
+
+/// Words that mean something to the parser and so cannot name a variable.
+fn reserved(name: &str) -> Option<String> {
+    if units::reserved(name) {
+        Some(format!("'{name}' is a unit name and cannot be a variable"))
+    } else if Func::reserved(name) {
+        Some(format!(
+            "'{name}' is a function name and cannot be a variable"
+        ))
+    } else if matches!(
+        name,
+        "pi" | "e" | "prev" | "ans" | "of" | "mod" | "to" | "until"
+    ) {
+        Some(format!("'{name}' is reserved and cannot be a variable"))
+    } else if name.contains(['.', '\'', '’']) {
+        // A word of a city's name (`St.`, `Xi'an`).
+        Some(format!("'{name}' cannot be a variable"))
+    } else {
+        None
+    }
+}
+
+/// Parses one line's tokens, where no variable is known (search): see [`parse_with`].
+pub fn parse(toks: Vec<Tok>) -> Result<Stmt, String> {
+    parse_with(toks, &|_| false)
+}
+
+/// Parses one line's tokens: an assignment `name = expr`, or an expression. `is_var` says
+/// whether a variable has a name, for the few words the tokens are read by before any
+/// evaluation (`3x2`, `2 sq in cm`): a variable wins there as it does everywhere else.
+pub fn parse_with(toks: Vec<Tok>, is_var: &dyn Fn(&str) -> bool) -> Result<Stmt, String> {
+    let toks = split_inch_conversion(merge_compound_units(split_times(toks, is_var), is_var));
+    let mut p = Parser {
+        toks: &toks,
+        pos: 0,
+        depth: 0,
+        is_var,
+    };
+    let assign = match (toks.first(), toks.get(1)) {
+        (Some(Tok::Ident(name)), Some(Tok::Assign)) => {
+            if let Some(why) = reserved(name) {
+                return Err(why);
+            }
+            p.pos = 2;
+            Some(name.clone())
+        }
+        _ => None,
+    };
+    let (expr, _) = p.expr(0)?;
+    if let Some(tok) = p.peek() {
+        return Err(format!("unexpected '{}'", tok.describe()));
+    }
+    Ok(match assign {
+        Some(name) => Stmt::Assign(name, expr),
+        None => Stmt::Expr(expr),
+    })
+}
+
+mod phrases;
+mod targets;
+mod tokens;
+
+use targets::target_at;
+pub use targets::{base_word, form_word};
+use tokens::{merge_compound_units, split_inch_conversion, split_times};
+
+struct Parser<'a> {
+    toks: &'a [Tok],
+    pos: usize,
+    depth: usize,
+    /// Whether a variable has this name (in a sheet; search knows none).
+    is_var: &'a dyn Fn(&str) -> bool,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn bump(&mut self) -> Option<Tok> {
+        let tok = self.toks.get(self.pos).cloned();
+        self.pos += 1;
+        tok
+    }
+
+    /// Runs `f` one nesting level deeper, failing past [`MAX_DEPTH`].
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("too deeply nested".into());
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// Parses an expression and returns it with the depth of its tree.
+    fn expr(&mut self, min_bp: u8) -> Result<(Expr, usize), String> {
+        let (lhs, depth) = self.prefix()?;
+        self.operators(lhs, depth, min_bp)
+    }
+
+    /// The operator at the cursor after `lhs`: its binding powers, what it is, and how many
+    /// tokens it takes (none for an implied `*` before a `(`).
+    fn infix(&self, lhs: &Expr) -> Option<(u8, u8, Infix, usize)> {
+        let op = |lbp, rbp, op| Some((lbp, rbp, Infix::Op(op), 1));
+        if let Some((phrase, len)) = self.percent_phrase(lhs) {
+            return Some((4, 5, Infix::Phrase(phrase), len));
+        }
+        match self.peek()? {
+            Tok::Plus => op(2, 3, Op::Add),
+            Tok::Minus => op(2, 3, Op::Sub),
+            Tok::Star => op(4, 5, Op::Mul),
+            Tok::Slash => op(4, 5, Op::Div),
+            Tok::Caret => op(8, 8, Op::Pow),
+            // `2(3+4)`, `(1+2)(3+4)`.
+            Tok::LParen if self.after_factor() => Some((4, 5, Infix::Op(Op::Mul), 0)),
+            Tok::Ident(w) => match w.as_str() {
+                "mod" => op(4, 5, Op::Mod),
+                "of" => Some((4, 5, Infix::Of, 1)),
+                "power" => op(8, 8, Op::Pow),
+                "to" if self.words_at(1, &["the", "power", "of"]) => {
+                    Some((8, 8, Infix::Op(Op::Pow), 4))
+                }
+                "in" | "to" | "as" => Some((1, 2, Infix::Convert, 1)),
+                "split" if self.value_at(1) => Some((4, 5, Infix::Phrase(Phrase::Split), 1)),
+                // `50 is what % of 200`, `1/8 is what %`, `20 is 10% of what`: the share
+                // ends at the first `of` after `is`, which must be `of what`.
+                "is" if (self.words_at(1, &["what"])
+                    && self.toks.get(self.pos + 2) == Some(&Tok::Percent))
+                    || self
+                        .word_ahead(1, "of")
+                        .is_some_and(|of| self.words_at(of + 1 - self.pos, &["what"])) =>
+                {
+                    Some((1, 2, Infix::Is, 1))
+                }
+                // `$1000 at 5% for 10 years compounded annually`.
+                "at" if self
+                    .word_ahead(1, "for")
+                    .is_some_and(|f| self.word_ahead(f + 1 - self.pos, "compounded").is_some()) =>
+                {
+                    Some((4, 5, Infix::At, 1))
+                }
+                // `tomato at 50%`: binds as tightly as a function's bare argument, so that
+                // `alpha of tomato at 50%` reads the translucent colour.
+                "at" if matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..)))
+                    && self.toks.get(self.pos + 2) == Some(&Tok::Percent) =>
+                {
+                    Some((7, 8, Infix::Opacity, 1))
+                }
+                // `3 x 4`: `x` multiplies only between two numbers.
+                "x" if matches!(self.prev(), Some(Tok::Num(..)))
+                    && matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..))) =>
+                {
+                    op(4, 5, Op::Mul)
+                }
+                w if self.after_factor() && juxtaposable(w) => Some((4, 5, Infix::Juxtaposed, 1)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The operators after `lhs` that bind at least as tightly as `min_bp`.
+    fn operators(
+        &mut self,
+        mut lhs: Expr,
+        mut depth: usize,
+        min_bp: u8,
+    ) -> Result<(Expr, usize), String> {
+        while let Some((lbp, rbp, op, len)) = self.infix(&lhs) {
+            if lbp < min_bp {
+                break;
+            }
+            let word = self.peek().map(Tok::describe).unwrap_or_default();
+            self.pos += len;
+            lhs = match op {
+                // `750 m as % of 3 km`.
+                Infix::Convert
+                    if word == "as"
+                        && self.peek() == Some(&Tok::Percent)
+                        && self.words_at(1, &["of"]) =>
+                {
+                    self.pos += 2;
+                    let (whole, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Phrase(Phrase::AsPercentOf, vec![lhs, whole])
+                }
+                Infix::Convert if self.peek() == Some(&Tok::Percent) => {
+                    self.pos += 1;
+                    depth = up(depth)?;
+                    Expr::Convert(Box::new(lhs), Target::Percent)
+                }
+                // `monday in 3 weeks`, `time in 4 hours`: a date plus a duration.
+                Infix::Convert if word == "in" && self.duration_at(0) => {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Later(Box::new(lhs), Box::new(rhs))
+                }
+                // `10pm to 2am`: from one clock time to the next.
+                Infix::Convert
+                    if word == "to" && matches!(lhs, Expr::Clock { .. }) && self.clock_at(0) =>
+                {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Interval(Box::new(lhs), Box::new(rhs))
+                }
+                // `to nearest` only: `in nearest` is the unknown unit it was.
+                Infix::Convert if word == "to" && self.words_at(0, &["nearest"]) => {
+                    self.pos += 1;
+                    depth = up(depth)?;
+                    Expr::Nearest(Box::new(lhs), self.step()?)
+                }
+                Infix::Convert => {
+                    depth = up(depth)?;
+                    let target = self.target_after(&word)?;
+                    Expr::Convert(Box::new(lhs), self.resolution(target)?)
+                }
+                Infix::Phrase(phrase) => {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Phrase(phrase, vec![lhs, rhs])
+                }
+                Infix::Is => {
+                    let (e, d) = self.is_phrase(lhs, rbp)?;
+                    depth = up(depth.max(d))?;
+                    e
+                }
+                Infix::At => {
+                    let (e, d) = self.compound(lhs)?;
+                    depth = up(depth.max(d))?;
+                    e
+                }
+                Infix::Opacity => {
+                    let (alpha, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::ColorOp(ColorOp::At, vec![lhs, alpha])
+                }
+                Infix::Juxtaposed => {
+                    let (factor, d) = self.postfix(Expr::Juxtaposed(word), 1)?;
+                    let (rhs, rhs_depth) = self.nested(|p| p.operators(factor, d, rbp))?;
+                    depth = up(depth.max(rhs_depth))?;
+                    Expr::Bin(Op::Mul, Box::new(lhs), Box::new(rhs))
+                }
+                Infix::Of | Infix::Op(_) => {
+                    let (rhs, rhs_depth) = if matches!(op, Infix::Op(Op::Pow)) {
+                        self.nested(|p| p.expr(rbp))?
+                    } else {
+                        self.expr(rbp)?
+                    };
+                    depth = up(depth.max(rhs_depth))?;
+                    let (l, r) = (Box::new(lhs), Box::new(rhs));
+                    match op {
+                        Infix::Op(op) => Expr::Bin(op, l, r),
+                        _ => Expr::Of(l, r),
+                    }
+                }
+            };
+        }
+        Ok((lhs, depth))
+    }
+
+    /// Whether the token `offset` after the cursor may start a value: a number, `(`, a
+    /// colour or a clock, or a word that is no operator.
+    fn value_at(&self, offset: usize) -> bool {
+        match self.toks.get(self.pos + offset) {
+            Some(Tok::Num(..) | Tok::LParen | Tok::Hex(_) | Tok::Clock(..) | Tok::Stamp(..)) => {
+                true
+            }
+            Some(Tok::Ident(w)) => !matches!(
+                w.as_str(),
+                "in" | "to" | "as" | "of" | "mod" | "power" | "until" | "is"
+            ),
+            _ => false,
+        }
+    }
+
+    /// The index of the first `word` from `offset` tokens after the cursor on, among the
+    /// tokens at the cursor's depth of parentheses and before the `)` that closes the ones
+    /// it is in: where a phrase that started at the cursor goes on.
+    fn word_ahead(&self, offset: usize, word: &str) -> Option<usize> {
+        let mut open = 0usize;
+        for (i, tok) in self.toks.iter().enumerate().skip(self.pos + offset) {
+            match tok {
+                Tok::LParen => open += 1,
+                Tok::RParen if open == 0 => return None,
+                Tok::RParen => open -= 1,
+                Tok::Ident(w) if open == 0 && w == word => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Whether a duration (`3 days`, `4 hours`) is written `offset` tokens after the cursor.
+    fn duration_at(&self, offset: usize) -> bool {
+        let at = self.pos + offset;
+        matches!(self.toks.get(at), Some(Tok::Num(_, text)) if !is_radix(text))
+            && matches!(self.toks.get(at + 1), Some(Tok::Ident(u))
+                if units::lookup(u).is_some_and(|u| u.dim == Dim::Time))
+    }
+
+    /// Whether a clock time (`2am`, `5:30pm`, `17:00`) is written `offset` tokens after the
+    /// cursor.
+    fn clock_at(&self, offset: usize) -> bool {
+        let at = self.pos + offset;
+        match self.toks.get(at) {
+            Some(Tok::Clock(..)) => true,
+            Some(Tok::Num(_, text)) => {
+                text.len() <= 2
+                    && all_digits(text)
+                    && matches!(self.toks.get(at + 1), Some(Tok::Ident(w)) if w == "am" || w == "pm")
+            }
+            _ => false,
+        }
+    }
+
+    /// Consumes `word`, or fails naming it.
+    fn expect_word(&mut self, word: &str) -> Result<(), String> {
+        if !self.words_at(0, &[word]) {
+            return Err(format!("expected '{word}'"));
+        }
+        self.pos += 1;
+        Ok(())
+    }
+
+    /// The token before the cursor.
+    fn prev(&self) -> Option<&Tok> {
+        self.pos.checked_sub(1).and_then(|i| self.toks.get(i))
+    }
+
+    /// Whether the token before the cursor ends a factor that a `(` or a name right after it
+    /// multiplies: a number or a `)`.
+    fn after_factor(&self) -> bool {
+        matches!(self.prev(), Some(Tok::Num(..) | Tok::RParen))
+    }
+
+    /// Whether the words `words` come `offset` tokens after the cursor.
+    /// [`Self::words_at`] in any case.
+    fn words_at_any_case(&self, offset: usize, words: &[&str]) -> bool {
+        let at = self.pos + offset;
+        self.toks.get(at..at + words.len()).is_some_and(|toks| {
+            toks.iter()
+                .zip(words)
+                .all(|(tok, word)| matches!(tok, Tok::Ident(w) if w.eq_ignore_ascii_case(word)))
+        })
+    }
+
+    fn words_at(&self, offset: usize, words: &[&str]) -> bool {
+        let at = self.pos + offset;
+        self.toks.get(at..at + words.len()).is_some_and(|toks| {
+            toks.iter()
+                .zip(words)
+                .all(|(tok, word)| matches!(tok, Tok::Ident(w) if w == word))
+        })
+    }
+
+    /// After a number or a clock: `am` or `pm`.
+    fn meridiem(&mut self) -> Option<bool> {
+        let pm = match self.peek() {
+            Some(Tok::Ident(w)) if w == "am" => false,
+            Some(Tok::Ident(w)) if w == "pm" => true,
+            _ => return None,
+        };
+        self.pos += 1;
+        Some(pm)
+    }
+
+    /// A clock time at `hour:minute`, with the `am`/`pm` and the zone that may follow.
+    fn clock(&mut self, hour: u8, minute: u8) -> Result<(Expr, usize), String> {
+        let hour = match self.meridiem() {
+            None if hour <= 23 => hour,
+            Some(pm) if (1..=12).contains(&hour) => hour % 12 + if pm { 12 } else { 0 },
+            _ => return Err(NOT_A_TIME.into()),
+        };
+        if minute > 59 {
+            return Err(NOT_A_TIME.into());
+        }
+        let zone = zones::at(&self.toks[self.pos..]).map(|(zone, len)| {
+            self.pos += len;
+            zone
+        });
+        Ok((Expr::Clock { hour, minute, zone }, 1))
+    }
+
+    /// A date whose day (as written) and month are read; a 4-digit year may follow.
+    fn date(&mut self, day_text: &str, month: u8) -> Result<(Expr, usize), String> {
+        let day = match day_text.parse::<u8>() {
+            Ok(day @ 1..=31) if day_text.len() <= 2 && all_digits(day_text) => day,
+            _ => return Err(NOT_A_DATE.into()),
+        };
+        let year = self.year();
+        Ok((Expr::Date { day, month, year }, 1))
+    }
+
+    /// A value: a number (with its unit), a name, a call, a parenthesised expression or a
+    /// negation, followed by any number of `%` and `!`.
+    fn prefix(&mut self) -> Result<(Expr, usize), String> {
+        let (e, depth) = match self.bump() {
+            Some(Tok::Num(number, text)) if is_radix(&text) => (Expr::Radix(number), 1),
+            Some(Tok::Hex(digits)) => {
+                let color = color::from_hex(&digits).ok_or_else(|| "not a color".to_string())?;
+                (Expr::Lit(Value::Color(color)), 1)
+            }
+            Some(Tok::Num(number, text)) => self.after_number(number, &text)?,
+            Some(Tok::Clock(minutes, seconds, _)) if self.pace_unit().is_some() => {
+                let unit = self.pace_unit().expect("checked by the guard");
+                self.pos += 1;
+                if seconds > 59 {
+                    return Err("not a pace".into());
+                }
+                let number = f64::from(minutes) + f64::from(seconds) / 60.0;
+                (Expr::Lit(Value::with_unit(number, Some(unit))), 1)
+            }
+            Some(Tok::Clock(hour, minute, _)) => self.clock(hour, minute)?,
+            Some(Tok::Stamp(seconds, offset, _)) => (
+                Expr::Stamp {
+                    seconds,
+                    local: offset.is_none(),
+                },
+                1,
+            ),
+            Some(Tok::Minus) => {
+                let (inner, d) = self.nested(|p| p.expr(6))?;
+                (Expr::Neg(Box::new(inner)), up(d)?)
+            }
+            Some(Tok::LParen) => self.parenthesised()?,
+            Some(Tok::Ident(name)) => self.name(name)?,
+            Some(tok) => return Err(format!("unexpected '{}'", tok.describe())),
+            None => return Err("expected a value at the end of the line".into()),
+        };
+        self.postfix(e, depth)
+    }
+
+    /// A pace in minutes at the cursor (`min/km`, `min/mi`), which a clock before it
+    /// (`5:30 min/km`) counts in minutes and seconds.
+    fn pace_unit(&self) -> Option<Unit> {
+        match self.peek() {
+            Some(Tok::Ident(name)) => units::lookup(name).filter(|u| units::minute_pace(*u)),
+            _ => None,
+        }
+    }
+
+    /// Any number of `%` and `!` after a value; they bind tighter than `^` (`2^3!` is 2^6).
+    fn postfix(&mut self, mut e: Expr, mut depth: usize) -> Result<(Expr, usize), String> {
+        loop {
+            let wrap = match self.peek() {
+                Some(Tok::Percent) => Expr::Percent,
+                Some(Tok::Bang) => Expr::Factorial,
+                _ => return Ok((e, depth)),
+            };
+            self.pos += 1;
+            depth = up(depth)?;
+            e = wrap(Box::new(e));
+        }
+    }
+
+    /// A function's argument written without parentheses (`sqrt 16 * 2` is 8): binds tighter
+    /// than unary minus and `* /`, looser than `^` (`sqrt 2^2` is 2).
+    fn call_arg(&mut self) -> Result<(Expr, usize), String> {
+        self.nested(|p| p.expr(7))
+    }
+
+    /// After a decimal number: a multiplier (`5 million`), its unit (`5 km`), a clock time
+    /// (`5pm`), a date (`31 dec`), or the number alone.
+    fn after_number(&mut self, number: f64, text: &str) -> Result<(Expr, usize), String> {
+        let Some(Tok::Ident(word)) = self.peek() else {
+            return Ok((Expr::Lit(Value::plain(number)), 1));
+        };
+        if let Some(factor) = multiplier_word(word) {
+            // With the word the text is no day or hour: `3 thousand dec` is no date.
+            let text = format!("{text} {word}");
+            self.pos += 1;
+            let number = number * factor;
+            if !number.is_finite() {
+                return Err("too large".into());
+            }
+            return self.after_number(number, &text);
+        }
+        if self.conversion_follows() {
+            return Ok((Expr::Lit(Value::plain(number)), 1));
+        }
+        if let Some(unit) = units::lookup(word).or_else(|| currency::lookup(word)) {
+            // `1 h 30 min`, `6 ft 2 in`: the sum of the quantities written one after another;
+            // not of money, and not after the word `in`, which before a number reads as a
+            // broken conversion (`5 in 3 kg`).
+            let sums = unit.dim != Dim::Currency && word != "in";
+            self.pos += 1;
+            let (mut value, mut depth) = (Expr::Lit(Value::with_unit(number, Some(unit))), 1);
+            while sums && let Some(part) = self.next_quantity() {
+                value = Expr::Bin(Op::Add, Box::new(value), Box::new(part));
+                depth = up(depth)?;
+            }
+            if unit.dim == Dim::Time {
+                return self.after_duration(value, depth);
+            }
+            return Ok((value, depth));
+        }
+        if matches!(word.as_str(), "am" | "pm") {
+            let hour = match text.parse::<u8>() {
+                Ok(hour) if text.len() <= 2 && all_digits(text) => hour,
+                _ => return Err(NOT_A_TIME.into()),
+            };
+            return self.clock(hour, 0);
+        }
+        if let Some(month) = time::month(word) {
+            self.pos += 1;
+            return self.date(text, month);
+        }
+        Ok((Expr::Lit(Value::plain(number)), 1))
+    }
+
+    /// A number and a physical unit at the cursor (not a number before a conversion,
+    /// `in hex`), consumed: the next part of a sum such as `1 h 30 min`.
+    fn next_quantity(&mut self) -> Option<Expr> {
+        let Some(Tok::Num(number, text)) = self.peek() else {
+            return None;
+        };
+        let number = *number;
+        let unit = match self.toks.get(self.pos + 1) {
+            Some(Tok::Ident(name)) if !is_radix(text) => units::lookup(name)?,
+            _ => return None,
+        };
+        self.pos += 1;
+        if self.conversion_follows() {
+            self.pos -= 1;
+            return None;
+        }
+        self.pos += 1;
+        Some(Expr::Lit(Value::with_unit(number, Some(unit))))
+    }
+
+    /// After `(`: an expression and the closing `)`.
+    fn parenthesised(&mut self) -> Result<(Expr, usize), String> {
+        let inner = self.nested(|p| p.expr(0))?;
+        match self.bump() {
+            Some(Tok::RParen) => Ok(inner),
+            _ => Err("expected ')'".into()),
+        }
+    }
+
+    /// A word at the start of a primary: a call, a soft-word phrase, or a plain name. This is
+    /// the one place that lists the readings. The first that matches wins, and every phrase
+    /// detector (`phrases.rs`) returns `None` without moving the cursor when the words around
+    /// the name make no phrase, so the name falls through to the next reading and, last, to a
+    /// variable. Steps 2–9 read disjoint shapes: the head words two of them share are told
+    /// apart by the token after it (`week until` / `week 44`, `time diff` / `time to`), so
+    /// their order is free; what must hold is that 10 comes last. In order:
+    ///
+    /// 1. Calls: a colour function, `max(…)`-style functions and the one-argument functions.
+    ///    First because a `(` after the name settles the reading whatever else the name could
+    ///    be (`lab (2)`, `sec(x)`); the soft function names are calls only before `(` or a
+    ///    number, so a variable of that name survives elsewhere.
+    /// 2. `square root of`, `cube root of`: two fixed words, no overlap with a later reading.
+    /// 3. Calendar counts after a time unit's name (`days until …`, `workdays in 2026`,
+    ///    `workhours …`): only before `until`/`since`/`left in`, or, for workdays, `in` and a
+    ///    month or year.
+    /// 4. Date words (`in 3 days`, `week 44`, `time diff <zone>`, `next friday`, `from <a> to
+    ///    <b>`). `from` is a date phrase only before a value and a later `to`; `from A to B`
+    ///    with cities belongs to `distance` and `travel`, which look for their own head word.
+    /// 5. Colour verbs, read only with their operands in place: `lighten`/`darken`/`saturate`/
+    ///    `desaturate X by P` (a value next, not an operator, and a later `by`), `mix [P] X and
+    ///    Y` (a value and a later `and`), `contrast X on Y` (a value and a later `on`), `invert
+    ///    X` / `complementary X` (a value next), `hue`/`saturation`/`lightness`/`alpha of X`
+    ///    (`of` and a value). Otherwise the word falls through (`invert off 80` and `contrast
+    ///    on 200` read the variable). No other reading starts with these words.
+    /// 6. `distance from A to B` and `distance between A and B`, then `travel` (`time from A
+    ///    to B by car`, `driving time to B`): `travel` declines before looking up any city
+    ///    unless it finds a mode, so `time to Berlin` stays Berlin's time.
+    /// 7. `transfer <data> at <rate>`.
+    /// 8. A month name before a day (`dec 31`); alone it is a name. No reading above starts
+    ///    with a month name (`jan`…`dec`, `sept`, the full names), so its place is free; it
+    ///    only has to come before 10.
+    /// 9. A currency symbol before a number (`$100`).
+    /// 10. What no reading claimed: a reserved unit name is that error (`'<name>' is a unit;
+    ///     put a number before it`), `of`/`mod`/`to`/`until` are `unexpected '<word>'`, and
+    ///     anything else, soft unit names included, is a name the evaluator reads as a
+    ///     variable; failing that, `eval::name_value` reads a colour or time word as its
+    ///     value, says a unit or currency needs a number before it, or says `unknown name`.
+    ///
+    /// A later word (`to`, `by`, `and`, `on`, `at`) counts only at the depth of parentheses
+    /// the phrase starts at, before the `)` that closes it.
+    fn name(&mut self, name: String) -> Result<(Expr, usize), String> {
+        // A colour function's name before `(` is the call, as with `rgb`/`hsl`: a variable
+        // followed by `(` never multiplied (an implied `*` needs a number or `)` before
+        // it), so `lab = 3` then `lab (2)` loses nothing; elsewhere the variable wins.
+        if let Some(func) = ColorFn::lookup(&name)
+            && self.peek() == Some(&Tok::LParen)
+        {
+            self.pos += 1;
+            return self.nested(|p| p.color_call(func));
+        }
+        if let Some(func) = FuncN::lookup(&name)
+            && self.peek() == Some(&Tok::LParen)
+        {
+            self.pos += 1;
+            return self.call_n(func);
+        }
+        // `sec` is a function only before `(`; alone it is the unit, as in `5 sec`.
+        // The new names are soft: with no `(` they are a variable, as `sec` is the unit,
+        // except before a number (`cbrt 27`): a name followed by a number reads nothing
+        // else. Not before `-`: `exp - 1` subtracts from a variable `exp`.
+        if let Some(func) = Func::lookup(&name).filter(|_| {
+            self.peek() == Some(&Tok::LParen)
+                || ((Func::reserved(&name) || matches!(self.peek(), Some(Tok::Num(..))))
+                    && units::lookup(&name).is_none())
+        }) {
+            let (arg, depth) = match self.peek() {
+                Some(Tok::LParen) => {
+                    self.pos += 1;
+                    self.parenthesised()?
+                }
+                // `asin 1 in deg`: the result converts, the number is no inches (after an old
+                // name it is, as it was: `abs 12 in cm`).
+                Some(&Tok::Num(n, _))
+                    if !Func::reserved(&name)
+                        && matches!(self.toks.get(self.pos + 1), Some(Tok::Ident(w)) if w == "in")
+                        && target_at(&self.toks[self.pos + 2..]).is_some() =>
+                {
+                    self.pos += 1;
+                    (Expr::Lit(Value::plain(n)), 1)
+                }
+                // `tan in hex`: a function name with no number after it may be a colour.
+                Some(Tok::Num(..) | Tok::Minus) => self.call_arg()?,
+                _ if color::named(&name).is_some() => return Ok((Expr::Name(name), 1)),
+                _ => self.call_arg()?,
+            };
+            return Ok((Expr::Call(func, Box::new(arg)), up(depth)?));
+        }
+        // `square root of 625`, `cube root of 27`.
+        if let Some(found) = self.root_of(&name)? {
+            return Ok(found);
+        }
+        // `days until 31 dec`, `days since march`, `days left in this month`, `workdays in
+        // 2026`; `workhours …` counts workdays in hours.
+        if let Some(unit) = units::lookup(&name).filter(|u| u.dim == Dim::Time)
+            && let Some(found) = self.calendar_count(unit)?
+        {
+            return Ok(found);
+        }
+        if name == "workhours"
+            && let Some((count, depth)) =
+                self.calendar_count(units::lookup("workday").expect("`workday` is a unit"))?
+        {
+            let target = Target::Unit(units::lookup("h").expect("`h` is a unit"));
+            return Ok((Expr::Convert(Box::new(count), target), up(depth)?));
+        }
+        if let Some(found) = self.date_words(&name)? {
+            return Ok(found);
+        }
+        if let Some(found) = self.color_verb(&name)? {
+            return Ok(found);
+        }
+        // `distance from Paris to Berlin`, `distance between Paris and Berlin`, `distance to
+        // Berlin`, `distance from Berlin`.
+        if name == "distance"
+            && let Some(distance) = self.distance()?
+        {
+            return Ok((distance, 1));
+        }
+        // `time from Paris to Berlin by car`, `driving time to Berlin`.
+        if let Some(found) = self.travel(&name)? {
+            return Ok(found);
+        }
+        // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
+        if let Some(found) = self.transfer(&name)? {
+            return Ok(found);
+        }
+        // `dec 31`: a month name is a date only before a day; alone it is a name.
+        if let Some(month) = time::month(&name)
+            && let Some(Tok::Num(_, day)) = self.peek()
+        {
+            let day = day.clone();
+            self.pos += 1;
+            return self.date(&day, month);
+        }
+        // `$100`: a currency symbol before a number.
+        if currency::is_symbol(&name)
+            && let Some(Tok::Num(number, text)) = self.peek()
+            && !is_radix(text)
+            && let Some(unit) = currency::lookup(&name)
+        {
+            let number = *number;
+            self.pos += 1;
+            return Ok((Expr::Lit(Value::with_unit(number, Some(unit))), 1));
+        }
+        // A soft unit name is a plain name here: the evaluator reads the variable, or says
+        // it is a unit.
+        if units::reserved(&name) {
+            return Err(format!("'{name}' is a unit; put a number before it"));
+        }
+        if matches!(name.as_str(), "of" | "mod" | "to" | "until") {
+            return Err(format!("unexpected '{name}'"));
+        }
+        Ok((Expr::Name(name), 1))
+    }
+}
+
+impl Parser<'_> {
+    /// After `max(`: comma-separated values and the closing `)`. `round` with one value is
+    /// the one-argument function, which keeps its unit rules.
+    fn call_n(&mut self, func: FuncN) -> Result<(Expr, usize), String> {
+        let mut args = Vec::new();
+        let mut depth = 0;
+        if self.peek() == Some(&Tok::RParen) {
+            self.pos += 1;
+        } else {
+            loop {
+                let (arg, d) = self.nested(|p| p.expr(0))?;
+                depth = depth.max(d);
+                args.push(arg);
+                match self.bump() {
+                    Some(Tok::Comma) => {}
+                    Some(Tok::RParen) => break,
+                    _ => return Err("expected ')'".into()),
+                }
+            }
+        }
+        if func == FuncN::Round && args.len() == 1 {
+            let arg = args.pop().expect("one argument");
+            return Ok((Expr::Call(Func::Round, Box::new(arg)), up(depth)?));
+        }
+        Ok((Expr::CallN(func, args), up(depth)?))
+    }
+
+    /// After `rgb(`: three values (four for `cmyk`) and an optional alpha, then `)`. With a
+    /// comma after the first value, values are comma-separated expressions and one more is
+    /// the alpha; otherwise they are separated by spaces, bind tighter than `+ - * /` (so
+    /// `rgb(255 -1 0)` is three values), and `/` comes before the alpha.
+    fn color_call(&mut self, func: ColorFn) -> Result<(Expr, usize), String> {
+        let n = func.arity();
+        let wrong = || format!("{} needs {n} or {} values", func.name(), n + 1);
+        let commas = self.comma_before_close();
+        let mut args = Vec::new();
+        let mut alpha = None;
+        let mut depth = 0;
+        loop {
+            match self.peek() {
+                Some(Tok::RParen) => {
+                    self.pos += 1;
+                    break;
+                }
+                None => return Err("expected ')'".into()),
+                Some(Tok::Slash) if !commas && args.len() == n && alpha.is_none() => {
+                    self.pos += 1;
+                    let (a, d) = self.expr(6)?;
+                    depth = depth.max(d);
+                    alpha = Some(Box::new(a));
+                    continue;
+                }
+                _ => {}
+            }
+            if (commas && !args.is_empty()) && self.bump() != Some(Tok::Comma) {
+                return Err(wrong());
+            }
+            if alpha.is_some() {
+                return Err(wrong());
+            }
+            let (arg, d) = self.expr(if commas { 0 } else { 6 })?;
+            depth = depth.max(d);
+            args.push(arg);
+        }
+        if commas && args.len() == n + 1 {
+            alpha = args.pop().map(Box::new);
+        }
+        if args.len() != n {
+            return Err(wrong());
+        }
+        Ok((Expr::ColorCall { func, args, alpha }, up(depth)?))
+    }
+
+    /// Whether a comma comes before the `)` that closes the call just opened.
+    fn comma_before_close(&self) -> bool {
+        let mut open = 0usize;
+        for tok in &self.toks[self.pos..] {
+            match tok {
+                Tok::LParen => open += 1,
+                Tok::RParen if open == 0 => return false,
+                Tok::RParen => open -= 1,
+                Tok::Comma if open == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+const NOT_A_TIME: &str = "not a time";
+const NOT_A_DATE: &str = "not a date";
+
+/// Whether a value may be a percentage, so that a phrase word after it (`off`) starts a
+/// phrase: `15%`, a name (a variable may hold one), or a value shown as a percentage.
+fn may_be_percent(e: &Expr) -> bool {
+    match e {
+        Expr::Percent(_) | Expr::Name(_) | Expr::Convert(_, Target::Percent) => true,
+        Expr::Phrase(phrase, _) => matches!(
+            phrase,
+            Phrase::AsPercentOf | Phrase::WhatPercentOf | Phrase::WhatPercent
+        ),
+        Expr::Neg(inner) => may_be_percent(inner),
+        _ => false,
+    }
+}
+
+/// Whether a word right after a number or `)` may be a factor (`2x`, `2pi`): not a word that
+/// already means something there (a unit, a currency, a function, a multiplier, a month,
+/// `am`/`pm`, an operator word).
+fn juxtaposable(word: &str) -> bool {
+    units::lookup(word).is_none()
+        && currency::lookup(word).is_none()
+        && !Func::reserved(word)
+        // The colour functions added later are soft: `lab = 3` then `2 lab` is 6.
+        && !matches!(
+            ColorFn::lookup(word),
+            Some(ColorFn::Rgb | ColorFn::Hsl | ColorFn::Oklch)
+        )
+        && multiplier_word(word).is_none()
+        && time::month(word).is_none()
+        && !matches!(
+            word,
+            "am" | "pm" | "in" | "to" | "as" | "of" | "mod" | "until" | "power"
+        )
+}
+
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a number token was written `0x…`, `0b…` or `0o…`.
+fn is_radix(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'0', b'x' | b'b' | b'o', ..])
+}
+
+/// The depth of a node one level above a child of depth `depth`.
+fn up(depth: usize) -> Result<usize, String> {
+    if depth >= MAX_DEPTH {
+        Err("too deeply nested".into())
+    } else {
+        Ok(depth + 1)
+    }
+}
+
+enum Infix {
+    Op(Op),
+    Of,
+    Convert,
+    /// A phrase of a left and a right operand (`20% off 80`, `100 split 4`).
+    Phrase(Phrase),
+    /// `is what %`, `is what % of`, `is … of what`.
+    Is,
+    /// `at … for … compounded …`.
+    At,
+    /// `<colour> at <percentage>`.
+    Opacity,
+    /// A name that multiplies the factor before it (`2x`).
+    Juxtaposed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::lexer::lex;
+
+    fn parse_str(s: &str) -> Result<Stmt, String> {
+        parse(lex(s)?)
+    }
+
+    fn lit(n: f64) -> Box<Expr> {
+        Box::new(Expr::Lit(Value::plain(n)))
+    }
+
+    #[test]
+    fn precedence_shapes() {
+        assert_eq!(
+            parse_str("1 + 2 * 3"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Add,
+                lit(1.0),
+                Box::new(Expr::Bin(Op::Mul, lit(2.0), lit(3.0)))
+            )))
+        );
+        assert_eq!(
+            parse_str("-2 ^ 2"),
+            Ok(Stmt::Expr(Expr::Neg(Box::new(Expr::Bin(
+                Op::Pow,
+                lit(2.0),
+                lit(2.0)
+            )))))
+        );
+        assert_eq!(
+            parse_str("2 ^ 3 ^ 4"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Pow,
+                lit(2.0),
+                Box::new(Expr::Bin(Op::Pow, lit(3.0), lit(4.0)))
+            )))
+        );
+    }
+
+    #[test]
+    fn convenience_shapes() {
+        let mul = |l, r| Expr::Bin(Op::Mul, l, r);
+        // `!` binds tighter than `^`.
+        assert_eq!(
+            parse_str("2^3!"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Pow,
+                lit(2.0),
+                Box::new(Expr::Factorial(lit(3.0)))
+            )))
+        );
+        // A name after a number multiplies it, binding like `*`.
+        assert_eq!(
+            parse_str("2x + 1"),
+            Ok(Stmt::Expr(Expr::Bin(
+                Op::Add,
+                Box::new(mul(lit(2.0), Box::new(Expr::Juxtaposed("x".into())))),
+                lit(1.0)
+            )))
+        );
+        assert_eq!(parse_str("3x4"), Ok(Stmt::Expr(mul(lit(3.0), lit(4.0)))));
+        assert_eq!(parse_str("2(3)"), Ok(Stmt::Expr(mul(lit(2.0), lit(3.0)))));
+        // A bare argument binds tighter than `*`.
+        assert_eq!(
+            parse_str("sqrt 16 * 2"),
+            Ok(Stmt::Expr(mul(
+                Box::new(Expr::Call(Func::Sqrt, lit(16.0))),
+                lit(2.0)
+            )))
+        );
+        assert_eq!(parse_str("1,000"), Ok(Stmt::Expr(*lit(1000.0))));
+        assert_eq!(parse_str("(1,000)"), Err("expected ')'".into()));
+    }
+
+    #[test]
+    fn assignment_and_reserved_names() {
+        assert!(matches!(parse_str("x = 1"), Ok(Stmt::Assign(n, _)) if n == "x"));
+        assert!(parse_str("m = 1").is_err());
+        assert!(parse_str("ln = 1").is_err());
+        assert!(parse_str("e = 1").is_err());
+    }
+
+    #[test]
+    fn compound_units_and_bases() {
+        assert_eq!(parse_str("10 km / h"), parse_str("10 km/h"));
+        assert!(matches!(
+            parse_str("10 km / h"),
+            Ok(Stmt::Expr(Expr::Lit(Value::Num { unit: Some(u), .. }))) if u.name == "km/h"
+        ));
+        assert!(matches!(
+            parse_str("10 km / 500 m"),
+            Ok(Stmt::Expr(Expr::Bin(Op::Div, ..)))
+        ));
+        assert!(matches!(
+            parse_str("255 in hex"),
+            Ok(Stmt::Expr(Expr::Convert(_, Target::Base(Some(Base::HEX)))))
+        ));
+        assert!(matches!(parse_str("0xff"), Ok(Stmt::Expr(Expr::Radix(n))) if n == 255.0));
+    }
+
+    #[test]
+    fn dates_clocks_and_until() {
+        let date = Expr::Date {
+            day: 31,
+            month: 12,
+            year: None,
+        };
+        assert_eq!(parse_str("dec 31"), Ok(Stmt::Expr(date.clone())));
+        assert_eq!(parse_str("31 December"), Ok(Stmt::Expr(date.clone())));
+        assert!(matches!(
+            parse_str("31 dec 2027"),
+            Ok(Stmt::Expr(Expr::Date {
+                year: Some(2027),
+                ..
+            }))
+        ));
+        // `until` takes the sum after it; `in` applies to the whole.
+        let Ok(Stmt::Expr(Expr::Convert(until, Target::Unit(weeks)))) =
+            parse_str("days until 31 dec + 1 day in weeks")
+        else {
+            panic!("a conversion of `until`");
+        };
+        assert_eq!(weeks.name, "week");
+        assert!(matches!(*until, Expr::Until(u, ref e) if u.name == "day"
+            && matches!(**e, Expr::Bin(Op::Add, ..))));
+        assert!(matches!(
+            parse_str("5:30 pm Tokyo"),
+            Ok(Stmt::Expr(Expr::Clock {
+                hour: 17,
+                minute: 30,
+                zone: Some(_)
+            }))
+        ));
+        assert!(matches!(
+            parse_str("12 in Tokyo"),
+            Ok(Stmt::Expr(Expr::Convert(_, Target::Zone(_))))
+        ));
+        assert!(matches!(
+            parse_str("1700000000 to date"),
+            Ok(Stmt::Expr(Expr::Convert(_, Target::Date)))
+        ));
+        assert_eq!(parse_str("0:30 am"), Err("not a time".into()));
+        assert_eq!(parse_str("32 dec"), Err("not a date".into()));
+    }
+
+    #[test]
+    fn inch_conversion_is_split() {
+        let want = parse_str("12 in in cm");
+        assert!(want.is_ok());
+        assert_eq!(parse_str("12 in cm"), want);
+        // A lone `in` after a number is still the inch unit.
+        assert!(matches!(
+            parse_str("12 in"),
+            Ok(Stmt::Expr(Expr::Lit(Value::Num { unit: Some(u), .. }))) if u.name == "in"
+        ));
+    }
+}

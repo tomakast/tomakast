@@ -1,7 +1,7 @@
-//! A small JSON reader (RFC 8259) for the rate bodies calc fetches. Hand-written: no parser
-//! crates, so the wasm stays small.
+//! A small JSON reader (RFC 8259) for the rate and route bodies calc fetches. Hand-written:
+//! no parser crates, so the wasm stays small.
 
-/// The JSON values a rate body holds. Arrays are read and kept, nothing uses them.
+/// The JSON values a body holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     Null,

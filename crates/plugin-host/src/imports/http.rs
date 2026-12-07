@@ -50,6 +50,11 @@ use crate::manifest::DomainPattern;
 #[cfg(any(test, feature = "testing"))]
 pub type Responder = Arc<dyn Fn(&str, &str) -> Result<(u16, Vec<u8>), String> + Send + Sync>;
 
+/// Test-only: sees each checked request a [`Responder`] answers, as (url, headers the plugin
+/// set), before it is answered.
+#[cfg(any(test, feature = "testing"))]
+pub type Observer = Arc<dyn Fn(&str, &[(String, String)]) + Send + Sync>;
+
 /// Requests one plugin may have running (or answered and not yet delivered).
 pub const MAX_CONCURRENT: usize = 4;
 /// Largest response body.
@@ -110,6 +115,9 @@ pub(crate) struct Http {
     /// Test-only: answers instead of `execute`, after the checks.
     #[cfg(any(test, feature = "testing"))]
     responder: Option<Responder>,
+    /// Test-only: sees the requests the responder answers.
+    #[cfg(any(test, feature = "testing"))]
+    observer: Option<Observer>,
 }
 
 impl Http {
@@ -135,12 +143,19 @@ impl Http {
             agent,
             #[cfg(any(test, feature = "testing"))]
             responder: None,
+            #[cfg(any(test, feature = "testing"))]
+            observer: None,
         }
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_responder(&mut self, responder: Responder) {
         self.responder = Some(responder);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn set_observer(&mut self, observer: Observer) {
+        self.observer = Some(observer);
     }
 
     fn fetch(&mut self, request: HttpRequest) -> Result<u64, String> {
@@ -163,6 +178,8 @@ impl Http {
         let agent = self.agent.clone();
         #[cfg(any(test, feature = "testing"))]
         let responder = self.responder.clone();
+        #[cfg(any(test, feature = "testing"))]
+        let observer = self.observer.clone();
         self.pool.submit(
             self.owner,
             Box::new(move |start: Result<(), String>| {
@@ -174,6 +191,17 @@ impl Http {
                     catch_unwind(AssertUnwindSafe(|| {
                         #[cfg(any(test, feature = "testing"))]
                         if let Some(responder) = &responder {
+                            if let Some(observer) = &observer {
+                                let headers: Vec<(String, String)> = prepared
+                                    .headers
+                                    .iter()
+                                    .map(|(name, value)| {
+                                        let value = value.to_str().unwrap_or_default();
+                                        (name.as_str().to_owned(), value.to_owned())
+                                    })
+                                    .collect();
+                                observer(prepared.url.as_str(), &headers);
+                            }
                             return responder(prepared.method.as_str(), prepared.url.as_str()).map(
                                 |(status, body)| HttpResponse {
                                     status,

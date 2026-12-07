@@ -333,6 +333,16 @@ impl WasmPlugin {
         self
     }
 
+    /// Test-only: shows `observer` each request the responder answers, with the headers the
+    /// plugin set. Has no effect after `start`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_http_observer(mut self, observer: crate::imports::http::Observer) -> WasmPlugin {
+        if let Some(setup) = self.setup.as_mut() {
+            setup.set_http_observer(observer);
+        }
+        self
+    }
+
     fn instantiate(&self, state: HostState) -> wasmtime::Result<Running> {
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
