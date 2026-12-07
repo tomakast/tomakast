@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::{DefaultHasher, Entry as MapEntry};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use tomakast_core::{Scripts, TextKeys};
 
+use crate::cloud::forbid_downloads_on_this_thread;
 use crate::rules::Rules;
 use crate::search::NameKeys;
 
@@ -23,7 +24,8 @@ pub type EntryId = u32;
 /// The parent of a root entry (one with no indexed folder above it).
 const NO_PARENT: EntryId = EntryId::MAX;
 
-/// One file or folder. A root's name is its full path; every other name is one component.
+/// One file or folder. A root's name is its full path (shown as its last component or its
+/// title); every other name is one component.
 /// Names live end to end in `FileIndex::names` (one allocation for all of them, not one each).
 /// `keys`, the match data of the name, are filled on insert and dropped with the entry in
 /// `remove`, so they stay in step with every change.
@@ -98,6 +100,9 @@ pub struct FileIndex {
     /// Folders only: their children, dead ones included (filtered by `alive` when read).
     children: HashMap<EntryId, Vec<EntryId>>,
     roots: Vec<EntryId>,
+    /// What roots are shown and matched as instead of their folder's name (`iCloud Drive`),
+    /// by path; from the rules.
+    titles: HashMap<PathBuf, OsString>,
     alive: usize,
     /// Every script seen in a name since the walk (not narrowed by `remove`).
     scripts: Scripts,
@@ -147,9 +152,25 @@ fn name_key(parent: EntryId, name: &OsStr) -> u32 {
 }
 
 impl FileIndex {
-    /// Walks every root of `rules`; the match keys are then computed on all cores.
+    /// An empty index whose roots are titled as `rules` says.
+    fn titled(rules: &Rules) -> FileIndex {
+        let titles = rules
+            .roots()
+            .iter()
+            .filter_map(|root| Some((root.clone(), rules.root_title(root)?.into())))
+            .collect();
+        FileIndex {
+            titles,
+            ..FileIndex::default()
+        }
+    }
+
+    /// Walks every root of `rules`; the match keys are then computed on all cores. Nothing
+    /// is downloaded from iCloud: a folder whose listing is not on this Mac is indexed
+    /// without its contents.
     pub fn walk(rules: &Rules) -> FileIndex {
-        let mut index = FileIndex::default();
+        forbid_downloads_on_this_thread();
+        let mut index = FileIndex::titled(rules);
         let Some((first, rest)) = rules.roots().split_first() else {
             return index;
         };
@@ -230,9 +251,9 @@ impl FileIndex {
         out
     }
 
-    /// An index read back from [`to_snapshot`](Self::to_snapshot)'s bytes; `None` when they
-    /// are of another version or coverage, or damaged.
-    pub fn from_snapshot(bytes: &[u8], fingerprint: u64) -> Option<FileIndex> {
+    /// An index read back from [`to_snapshot`](Self::to_snapshot)'s bytes, its roots titled
+    /// as `rules` says; `None` when they are of another version or coverage, or damaged.
+    pub fn from_snapshot(bytes: &[u8], fingerprint: u64, rules: &Rules) -> Option<FileIndex> {
         let mut r = Reader(bytes);
         if r.take(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC
             || r.u32()? != SNAPSHOT_VERSION
@@ -241,7 +262,7 @@ impl FileIndex {
             return None;
         }
         let count = r.u32()? as usize;
-        let mut index = FileIndex::default();
+        let mut index = FileIndex::titled(rules);
         // At most what the bytes can hold: a damaged count must not reserve gigabytes.
         let room = count.min(r.0.len() / 17);
         index.entries.reserve_exact(room);
@@ -275,7 +296,7 @@ impl FileIndex {
 
     /// Computes every alive entry's match keys, on all cores.
     fn fill_keys(&mut self) {
-        let names = &self.names;
+        let (names, titles) = (&self.names, &self.titles);
         let texts: Vec<(EntryId, TextKeys)> = self
             .entries
             .par_iter_mut()
@@ -283,7 +304,7 @@ impl FileIndex {
             .with_min_len(4096)
             .filter(|(_, e)| e.alive)
             .filter_map(|(id, e)| {
-                let (keys, text) = NameKeys::new(shown(e, names));
+                let (keys, text) = NameKeys::new(shown(e, names, titles));
                 e.keys = keys;
                 Some((id as EntryId, text?))
             })
@@ -300,9 +321,9 @@ impl FileIndex {
         raw(e, &self.names)
     }
 
-    /// The name as shown: a root's last component.
+    /// The name as shown: a root's title or last component.
     pub(crate) fn name(&self, e: &Entry) -> &OsStr {
-        shown(e, &self.names)
+        shown(e, &self.names, &self.titles)
     }
 
     /// The core's match keys of a name in a script other than Latin.
@@ -427,6 +448,7 @@ impl FileIndex {
     /// What `upsert` would do, with all its reading of the disk (a folder's whole subtree
     /// included) done here, so the caller can apply it in short steps.
     pub(crate) fn plan(&self, path: &Path, rules: &Rules) -> Upsert {
+        forbid_downloads_on_this_thread();
         // The innermost root, as `walk` treats a nested root as a root of its own.
         let Some(root) = rules
             .roots()
@@ -607,7 +629,11 @@ impl FileIndex {
 
     /// Adds a path known to be absent; its folder, if indexed, is already in `dirs`.
     fn insert_new(&mut self, path: &Path, is_dir: bool, mtime: i64) {
-        let (keys, text) = NameKeys::new(shown_name(path));
+        let title = match self.slot_of(path) {
+            (NO_PARENT, _) => self.titles.get(path).map(OsString::as_os_str),
+            _ => None,
+        };
+        let (keys, text) = NameKeys::new(title.unwrap_or(shown_name(path)));
         if let Some(id) = self.insert_keyed(path, is_dir, mtime, keys)
             && let Some(text) = text
         {
@@ -686,12 +712,14 @@ fn raw<'a>(e: &Entry, names: &'a [u8]) -> &'a OsStr {
     os_str(&names[at..at + e.name_len as usize])
 }
 
-fn shown<'a>(e: &Entry, names: &'a [u8]) -> &'a OsStr {
+fn shown<'a>(e: &Entry, names: &'a [u8], titles: &'a HashMap<PathBuf, OsString>) -> &'a OsStr {
     let name = raw(e, names);
-    if e.parent == NO_PARENT {
-        shown_name(Path::new(name))
-    } else {
-        name
+    if e.parent != NO_PARENT {
+        return name;
+    }
+    match titles.get(Path::new(name)) {
+        Some(title) => title,
+        None => shown_name(Path::new(name)),
     }
 }
 
@@ -803,10 +831,10 @@ fn walker(root: &Path, rules: &Rules) -> WalkBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icloud::CloudRoot;
     use crate::rules::Coverage;
     use std::collections::BTreeSet;
     use std::fs;
-    use tempfile::TempDir;
 
     fn touch(p: &Path) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -820,6 +848,7 @@ mod tests {
             hidden,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         Rules::new(&c, Path::new("/nonexistent-home"))
     }
@@ -848,7 +877,7 @@ mod tests {
 
     #[test]
     fn walk_skips_hidden_ignored_and_builtin_names() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
         assert_eq!(
@@ -875,7 +904,7 @@ mod tests {
 
     #[test]
     fn hidden_true_includes_dot_entries() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], true));
         let p = paths(&idx);
@@ -887,7 +916,7 @@ mod tests {
 
     #[test]
     fn exclude_by_path_and_by_glob() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("games/doom.wad"));
         touch(&tmp.path().join("disk.iso"));
         touch(&tmp.path().join("keep/x.iso"));
@@ -904,7 +933,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlinks_listed_not_followed() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("real/inner.txt"));
         std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
@@ -918,7 +947,7 @@ mod tests {
 
     #[test]
     fn upsert_and_remove_subtree() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -971,7 +1000,7 @@ mod tests {
 
     #[test]
     fn folders_follow_the_index() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let mut idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
         let all: BTreeSet<PathBuf> = idx.folders().map(Path::to_path_buf).collect();
@@ -1007,7 +1036,7 @@ mod tests {
 
     #[test]
     fn snapshot_round_trips_and_refuses_another_coverage_or_damage() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         touch(&tmp.path().join("Отчёт.pdf"));
         let rules = rules_for(tmp.path(), &[], false);
@@ -1018,7 +1047,7 @@ mod tests {
         idx.upsert(&tmp.path().join("proj/src/lib.rs"), &rules);
 
         let bytes = idx.to_snapshot(7);
-        let back = FileIndex::from_snapshot(&bytes, 7).expect("read back");
+        let back = FileIndex::from_snapshot(&bytes, 7, &rules).expect("read back");
         assert_eq!(paths(&back), paths(&idx));
         assert_eq!(back.len(), idx.len());
         assert_eq!(back.scripts(), idx.scripts());
@@ -1026,19 +1055,19 @@ mod tests {
         assert!(back.text_keys(report).is_some(), "match keys are filled");
 
         assert!(
-            FileIndex::from_snapshot(&bytes, 8).is_none(),
+            FileIndex::from_snapshot(&bytes, 8, &rules).is_none(),
             "another coverage"
         );
-        assert!(FileIndex::from_snapshot(&bytes[..bytes.len() - 1], 7).is_none());
-        assert!(FileIndex::from_snapshot(b"junk", 7).is_none());
+        assert!(FileIndex::from_snapshot(&bytes[..bytes.len() - 1], 7, &rules).is_none());
+        assert!(FileIndex::from_snapshot(b"junk", 7, &rules).is_none());
         let mut longer = bytes.clone();
         longer.push(0);
-        assert!(FileIndex::from_snapshot(&longer, 7).is_none());
+        assert!(FileIndex::from_snapshot(&longer, 7, &rules).is_none());
     }
 
     #[test]
     fn upsert_respects_gitignore() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -1066,7 +1095,7 @@ mod tests {
 
     #[test]
     fn gitignore_off_shows_ignored_files_but_not_builtin_names_or_dot_ignore() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         fs::write(tmp.path().join("proj/.ignore"), "skip/\n").unwrap();
         touch(&tmp.path().join("proj/skip/s.txt"));
@@ -1099,7 +1128,7 @@ mod tests {
 
     #[test]
     fn gitignore_outside_a_repository_is_ignored() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let notes = tmp.path().join("notes");
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join(".gitignore"), "*\n").unwrap();
@@ -1121,7 +1150,7 @@ mod tests {
 
     #[test]
     fn gitignore_above_a_repository_applies_neither_inside_nor_outside_it() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let outer = tmp.path().join("outer");
         fs::create_dir_all(outer.join("repo/.git")).unwrap();
         fs::write(outer.join(".gitignore"), "*.log\n").unwrap();
@@ -1137,7 +1166,7 @@ mod tests {
 
     #[test]
     fn dot_ignore_applies_everywhere() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let plain = tmp.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
         fs::write(plain.join(".ignore"), "*.tmp\n").unwrap();
@@ -1154,7 +1183,7 @@ mod tests {
 
     #[test]
     fn upsert_under_a_nested_hidden_root() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let nested = tmp.path().join(".config/foo");
         touch(&nested.join("old.txt"));
         touch(&tmp.path().join("a.txt"));
@@ -1167,6 +1196,7 @@ mod tests {
             hidden: false,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         let rules = Rules::new(&c, Path::new("/nonexistent-home"));
         let mut idx = FileIndex::walk(&rules);
@@ -1183,7 +1213,7 @@ mod tests {
 
     #[test]
     fn upsert_many_in_one_folder_is_fast() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let dir = tmp.path().join("big");
         fs::create_dir_all(&dir).unwrap();
         for i in 0..20_000 {
@@ -1207,7 +1237,7 @@ mod tests {
 
     #[test]
     fn upsert_of_a_missing_root_adds_only_the_root() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let root = tmp.path().join("later");
         let rules = rules_for(&root, &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -1219,12 +1249,140 @@ mod tests {
 
     #[test]
     fn upsert_outside_roots_is_ignored() {
-        let tmp = TempDir::new().unwrap();
-        let other = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
+        let other = crate::tempdir();
         touch(&other.path().join("f.txt"));
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
         idx.upsert(&other.path().join("f.txt"), &rules);
         assert_eq!(idx.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_is_indexed_without_contents() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a/Foo.app/Contents/x"));
+        touch(&tmp.path().join("a/Notes.rtfd/TXT.rtf"));
+        touch(&tmp.path().join("a/v1.2/y"));
+        let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
+        assert_eq!(
+            paths(&idx),
+            set(
+                tmp.path(),
+                &["a", "a/Foo.app", "a/Notes.rtfd", "a/v1.2", "a/v1.2/y"]
+            )
+        );
+        // Still a folder in the index (its icon is its own); shown as a file elsewhere.
+        let app = idx.id_of(&tmp.path().join("a/Foo.app")).unwrap();
+        assert!(idx.entry(app).is_dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_created_after_walk_has_no_children() {
+        let tmp = crate::tempdir();
+        fs::create_dir_all(tmp.path().join("a")).unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut idx = FileIndex::walk(&rules);
+        touch(&tmp.path().join("a/Foo.app/Contents/x"));
+        idx.upsert(&tmp.path().join("a/Foo.app"), &rules);
+        idx.upsert(&tmp.path().join("a/Foo.app/Contents/x"), &rules);
+        assert_eq!(paths(&idx), set(tmp.path(), &["a", "a/Foo.app"]));
+    }
+
+    #[test]
+    fn root_inside_another_root_is_indexed_once() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("docs/sub/a.txt"));
+        touch(&tmp.path().join("b.txt"));
+        let c = Coverage {
+            roots: vec!["~".into(), "~/docs".into()],
+            global_ignore: false,
+            ..Coverage::default()
+        };
+        let idx = FileIndex::walk(&Rules::new(&c, tmp.path()));
+        let all: Vec<PathBuf> = idx.ids().map(|id| idx.path(id)).collect();
+        for rel in ["docs", "docs/sub", "docs/sub/a.txt", "b.txt"] {
+            let path = tmp.path().join(rel);
+            assert_eq!(all.iter().filter(|p| **p == path).count(), 1, "{rel}");
+        }
+        assert_eq!(all.len(), 5);
+    }
+
+    /// A home folder with iCloud Drive in its Library, and the cloud root of it.
+    fn home_with_icloud(home: &Path) -> CloudRoot {
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        touch(&drive.join("a.txt"));
+        touch(&home.join("Library/Caches/b"));
+        touch(&home.join("Library/Mobile Documents/iCloud~other/Documents/c"));
+        touch(&home.join("docs/d.txt"));
+        CloudRoot {
+            path: drive,
+            shown: "iCloud Drive".into(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_roots_index_icloud_once_and_no_other_library() {
+        let tmp = crate::tempdir();
+        let home = tmp.path();
+        let drive = home_with_icloud(home);
+        let c = Coverage {
+            global_ignore: false,
+            cloud: vec![drive.clone()],
+            ..Coverage::default()
+        };
+        let idx = FileIndex::walk(&Rules::new(&c, home));
+        let all: Vec<PathBuf> = idx.ids().map(|id| idx.path(id)).collect();
+        let a = drive.path.join("a.txt");
+        assert_eq!(all.iter().filter(|p| **p == a).count(), 1);
+        assert!(all.contains(&home.join("docs/d.txt")));
+        let library: Vec<&PathBuf> = all
+            .iter()
+            .filter(|p| p.starts_with(home.join("Library")))
+            .collect();
+        assert_eq!(library, [&drive.path, &a]);
+    }
+
+    #[test]
+    fn cloud_root_is_titled_and_matched_by_its_shown_name() {
+        use crate::search::{Signals, search};
+        let tmp = crate::tempdir();
+        let drive = home_with_icloud(tmp.path());
+        let c = Coverage {
+            roots: Vec::new(),
+            global_ignore: false,
+            cloud: vec![drive.clone()],
+            ..Coverage::default()
+        };
+        let rules = Rules::new(&c, tmp.path());
+        let (opened, recent) = (HashMap::new(), std::collections::HashSet::new());
+        let signals = Signals {
+            opened: &opened,
+            recent: &recent,
+            home: tmp.path(),
+            now: 0,
+        };
+        let check = |idx: &FileIndex| {
+            let id = idx.id_of(&drive.path).expect("the root is indexed");
+            assert_eq!(idx.entry(id).name, "iCloud Drive");
+            assert_eq!(idx.path(id), drive.path);
+            let found = search(idx, "icloud", 10, &signals);
+            assert_eq!(found.first().map(|f| f.id), Some(id));
+            // Below it, paths and names are the folder's own.
+            let a = idx.id_of(&drive.path.join("a.txt")).unwrap();
+            assert_eq!(idx.entry(a).name, "a.txt");
+        };
+        let mut idx = FileIndex::walk(&rules);
+        check(&idx);
+        let snapshot = idx.to_snapshot(7);
+        check(&FileIndex::from_snapshot(&snapshot, 7, &rules).unwrap());
+        // A root that appears after the walk is titled too.
+        idx.remove(&drive.path);
+        assert!(idx.id_of(&drive.path).is_none());
+        idx.upsert(&drive.path, &rules);
+        check(&idx);
     }
 }

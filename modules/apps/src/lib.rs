@@ -184,7 +184,9 @@ fn with_icons(mut found: Vec<(Item, AppEntry)>, icons: &FileIcons) -> Vec<(Item,
     let home = std::env::home_dir().unwrap_or_default();
     for (item, entry) in &mut found {
         if item.icon.is_none() {
-            item.icon = icons.icon(&entry.desktop_file, true, &home).map(Icon::File);
+            item.icon = icons
+                .icon(&entry.desktop_file, true, false, &home)
+                .map(Icon::File);
         }
     }
     found

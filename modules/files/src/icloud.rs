@@ -61,11 +61,15 @@ fn last_part(id: &str) -> String {
     id.rsplit(['~', '.']).next().unwrap_or(id).to_string()
 }
 
-/// The iCloud roots of this Mac's installed apps; none on every OS but macOS.
+/// The iCloud roots of this Mac's installed apps; none on every OS but macOS. The apps are
+/// not looked at when `home` has no iCloud folder at all.
 pub fn cloud_roots_on_this_mac(home: &Path) -> Vec<CloudRoot> {
     #[cfg(target_os = "macos")]
     {
         use tomakast_module_apps::bundles::{EXTRA_BUNDLES, application_dirs, find_bundles};
+        if !home.join("Library/Mobile Documents").is_dir() {
+            return Vec::new();
+        }
         cloud_roots(
             home,
             &find_bundles(&application_dirs(Some(home)), EXTRA_BUNDLES),
@@ -90,6 +94,7 @@ mod tests {
         std::fs::create_dir_all(mobile(home).join("com~apple~CloudDocs")).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
     fn make_documents(home: &Path, folder: &str) -> PathBuf {
         let dir = mobile(home).join(folder).join("Documents");
         std::fs::create_dir_all(&dir).unwrap();

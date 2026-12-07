@@ -3,8 +3,11 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+
+use crate::icloud::CloudRoot;
 
 /// Folders skipped wherever they are.
 const BUILTIN_DIR_NAMES: &[&str] = &["node_modules", "target", "__pycache__", ".venv", "venv"];
@@ -22,6 +25,9 @@ pub struct Coverage {
     /// Honour the user's global gitignore (on in production; tests turn it off so they do
     /// not depend on the machine's git config).
     pub global_ignore: bool,
+    /// The iCloud folders walked as roots of their own, though under `~/Library`; none off
+    /// macOS.
+    pub cloud: Vec<CloudRoot>,
 }
 
 impl Default for Coverage {
@@ -32,35 +38,56 @@ impl Default for Coverage {
             hidden: false,
             gitignore: true,
             global_ignore: true,
+            cloud: Vec::new(),
         }
     }
 }
 
-/// Expanded roots, absolute excluded prefixes, the name globs and the hidden switch.
+/// Expanded roots, absolute excluded prefixes, the name globs and the hidden switch. Every
+/// path is resolved (symbolic links followed), as the walker and the watcher report them.
 #[derive(Clone, Debug)]
 pub struct Rules {
     roots: Vec<PathBuf>,
+    /// The iCloud roots and their titles.
+    cloud: Vec<(PathBuf, String)>,
+    /// The system folders skipped (`~/Library`), except for what lies in an iCloud root.
+    system: Vec<PathBuf>,
+    /// The `exclude` paths, skipped everywhere.
     prefixes: Vec<PathBuf>,
     names: GlobSet,
     hidden: bool,
     gitignore: bool,
     global_ignore: bool,
+    /// The last folder asked whether it is a package, and the answer: its entries come one
+    /// after another, and the system's test is slow next to a name check. A "no" is kept only
+    /// for a folder that exists (one gone may come back as a package).
+    last_package: Arc<Mutex<Option<(PathBuf, bool)>>>,
 }
 
 impl Rules {
     pub fn new(c: &Coverage, home: &Path) -> Rules {
-        let roots = c.roots.iter().map(|r| expand(r, home)).collect();
-        let mut prefixes = Vec::new();
+        let mut roots: Vec<PathBuf> = c.roots.iter().map(|r| resolve(expand(r, home))).collect();
+        let cloud: Vec<(PathBuf, String)> = c
+            .cloud
+            .iter()
+            .map(|root| {
+                let title = root.shown.rsplit(" › ").next().unwrap_or(&root.shown);
+                (resolve(root.path.clone()), title.to_string())
+            })
+            .collect();
+        roots.extend(cloud.iter().map(|(path, _)| path.clone()));
+        let mut system = Vec::new();
         if cfg!(target_os = "macos") {
-            prefixes.push(home.join("Library"));
+            system.push(resolve(home.join("Library")));
         }
         if cfg!(windows) {
-            prefixes.push(home.join("AppData"));
+            system.push(resolve(home.join("AppData")));
         }
+        let mut prefixes = Vec::new();
         let mut globs = GlobSetBuilder::new();
         for entry in &c.exclude {
             if is_path_entry(entry) {
-                prefixes.push(expand(entry, home));
+                prefixes.push(resolve(expand(entry, home)));
             } else {
                 match Glob::new(entry) {
                     Ok(g) => {
@@ -73,16 +100,29 @@ impl Rules {
         let names = globs.build().unwrap_or_else(|_| GlobSet::empty());
         Rules {
             roots,
+            cloud,
+            system,
             prefixes,
             names,
             hidden: c.hidden,
             gitignore: c.gitignore,
             global_ignore: c.global_ignore,
+            last_package: Arc::default(),
         }
     }
 
+    /// The roots, the iCloud ones last.
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// What an iCloud root is shown and matched as (`iCloud Drive`, `Obsidian`) instead of
+    /// its folder's name; `None` for any other path.
+    pub fn root_title(&self, root: &Path) -> Option<&str> {
+        self.cloud
+            .iter()
+            .find(|(path, _)| path == root)
+            .map(|(_, title)| title.as_str())
     }
 
     /// Whether dot entries are indexed.
@@ -101,9 +141,15 @@ impl Rules {
     }
 
     /// Name-level and prefix-level exclusion (built-in names, `exclude` globs and paths,
-    /// hidden when !hidden). Gitignore is applied by the walker, not here.
+    /// hidden when !hidden, `~/Library` outside the iCloud roots), and the contents of a
+    /// package (macOS). Gitignore is applied by the walker, not here.
     pub fn excludes(&self, path: &Path, is_dir: bool) -> bool {
         if self.prefixes.iter().any(|p| path.starts_with(p)) {
+            return true;
+        }
+        if self.system.iter().any(|p| path.starts_with(p))
+            && !self.cloud.iter().any(|(root, _)| path.starts_with(root))
+        {
             return true;
         }
         let Some(name) = path.file_name() else {
@@ -115,8 +161,40 @@ impl Rules {
         if is_dir && BUILTIN_DIR_NAMES.iter().any(|b| name == OsStr::new(b)) {
             return true;
         }
-        self.names.is_match(Path::new(name))
+        if self.names.is_match(Path::new(name)) {
+            return true;
+        }
+        path.parent().is_some_and(|folder| self.in_package(folder))
     }
+
+    /// [`is_package`], the last answer remembered.
+    fn in_package(&self, folder: &Path) -> bool {
+        // Most folders are let through here, before any lock.
+        if folder.extension().is_none() {
+            return false;
+        }
+        let mut last = self
+            .last_package
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((known, answer)) = last.as_ref()
+            && known == folder
+        {
+            return *answer;
+        }
+        let answer = is_package(folder);
+        if answer || folder.is_dir() {
+            *last = Some((folder.to_path_buf(), answer));
+        }
+        answer
+    }
+}
+
+/// Whether `path` is a folder macOS shows as one file (an app, an `.rtfd` or `.pages`
+/// document): the system's own test, for a name with an extension only (a folder marked as a
+/// package by its Finder flag alone is not one here). Never on other systems.
+pub(crate) fn is_package(path: &Path) -> bool {
+    path.extension().is_some() && tomakast_platform::package::is_package(path)
 }
 
 fn is_dot(name: &OsStr) -> bool {
@@ -130,6 +208,11 @@ fn is_path_entry(entry: &str) -> bool {
     }
     let b = entry.as_bytes();
     cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// The path with its symbolic links followed; as given when that fails (it does not exist).
+fn resolve(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 fn expand(entry: &str, home: &Path) -> PathBuf {
@@ -153,6 +236,7 @@ mod tests {
             hidden,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         Rules::new(&c, Path::new("/home/u"))
     }
@@ -178,5 +262,127 @@ mod tests {
         assert!(!r.excludes(Path::new("/home/u/gamesx"), true));
         assert!(!r.excludes(Path::new("/home/u/a.txt"), false));
         assert!(!rules(&[], true).excludes(Path::new("/home/u/.cache"), true));
+    }
+
+    fn icloud_drive() -> CloudRoot {
+        CloudRoot {
+            path: PathBuf::from("/Users/u/Library/Mobile Documents/com~apple~CloudDocs"),
+            shown: "iCloud Drive".into(),
+        }
+    }
+
+    fn with_cloud(exclude: &[&str], cloud: Vec<CloudRoot>) -> Rules {
+        let c = Coverage {
+            exclude: exclude.iter().map(|s| s.to_string()).collect(),
+            global_ignore: false,
+            cloud,
+            ..Coverage::default()
+        };
+        Rules::new(&c, Path::new("/Users/u"))
+    }
+
+    #[test]
+    fn cloud_roots_follow_the_roots() {
+        let r = with_cloud(&[], vec![icloud_drive()]);
+        assert_eq!(r.roots(), [PathBuf::from("/Users/u"), icloud_drive().path]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cloud_root_under_library_is_walked() {
+        let r = with_cloud(&[], vec![icloud_drive()]);
+        let drive = icloud_drive().path;
+        assert!(!r.excludes(&drive.join("Notes"), true));
+        assert!(!r.excludes(&drive.join("Notes/a.txt"), false));
+        assert!(r.excludes(Path::new("/Users/u/Library/Caches/x"), false));
+        assert!(r.excludes(Path::new("/Users/u/Library/Mobile Documents/other"), true));
+        // Without the cloud root, iCloud is part of Library like the rest.
+        assert!(with_cloud(&[], Vec::new()).excludes(&drive.join("Notes"), true));
+    }
+
+    #[test]
+    fn user_exclude_applies_inside_cloud() {
+        let drive = icloud_drive().path;
+        let skip = drive.join("Archive");
+        let r = with_cloud(&[skip.to_str().unwrap(), "*.iso"], vec![icloud_drive()]);
+        assert!(r.excludes(&skip.join("old.txt"), false));
+        assert!(r.excludes(&drive.join("disk.iso"), false));
+        assert!(r.excludes(&drive.join(".hidden"), false));
+        assert!(r.excludes(&drive.join("p/node_modules"), true));
+        assert!(!r.excludes(&drive.join("a.txt"), false));
+    }
+
+    #[test]
+    fn cloud_root_titles_are_the_last_part_of_their_shown_name() {
+        let obsidian = CloudRoot {
+            path: PathBuf::from("/Users/u/Library/Mobile Documents/iCloud~md~obsidian/Documents"),
+            shown: "iCloud Drive › Obsidian".into(),
+        };
+        let r = with_cloud(&[], vec![icloud_drive(), obsidian.clone()]);
+        assert_eq!(r.root_title(&icloud_drive().path), Some("iCloud Drive"));
+        assert_eq!(r.root_title(&obsidian.path), Some("Obsidian"));
+        assert_eq!(r.root_title(Path::new("/Users/u")), None);
+    }
+
+    #[test]
+    fn roots_are_resolved() {
+        let tmp = crate::tempdir();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = tmp.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(&link).unwrap();
+        let c = Coverage {
+            roots: vec![link.to_str().unwrap().into(), "/no/such/root".into()],
+            ..Coverage::default()
+        };
+        let r = Rules::new(&c, tmp.path());
+        let resolved = if cfg!(unix) { real } else { link };
+        assert_eq!(r.roots(), [resolved, PathBuf::from("/no/such/root")]);
+    }
+
+    #[test]
+    fn package_children_are_excluded_package_is_not() {
+        let tmp = crate::tempdir();
+        for dir in [
+            "Foo.app/Contents",
+            "Bar.APP/x",
+            "Notes.rtfd",
+            "v1.2/sub",
+            "plain/sub",
+        ] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let c = Coverage {
+            roots: vec![tmp.path().to_str().unwrap().into()],
+            ..Coverage::default()
+        };
+        let r = Rules::new(&c, Path::new("/nonexistent-home"));
+        let at = |rel: &str| tmp.path().join(rel);
+        let macos = cfg!(target_os = "macos");
+        assert!(!r.excludes(&at("Foo.app"), true));
+        assert_eq!(r.excludes(&at("Foo.app/Contents"), true), macos);
+        assert_eq!(r.excludes(&at("Bar.APP/x"), true), macos);
+        assert_eq!(r.excludes(&at("Notes.rtfd/TXT.rtf"), false), macos);
+        assert!(!r.excludes(&at("v1.2/sub"), true));
+        assert!(!r.excludes(&at("plain/sub"), true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_package_that_comes_back_is_one_again() {
+        let tmp = crate::tempdir();
+        let c = Coverage {
+            roots: vec![tmp.path().to_str().unwrap().into()],
+            ..Coverage::default()
+        };
+        let r = Rules::new(&c, Path::new("/nonexistent-home"));
+        let contents = tmp.path().join("Foo.app/Contents");
+        // Asked while it is gone (a watcher event after the trash), then put back.
+        assert!(!r.excludes(&contents, true));
+        std::fs::create_dir_all(&contents).unwrap();
+        assert!(r.excludes(&contents, true));
     }
 }

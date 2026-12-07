@@ -5,7 +5,9 @@
 //! A file's icon is its type's, asked once per extension; a folder's is the generic folder's,
 //! except an app or another bundle, the home folder and the folders right in it or in `/`
 //! (Applications, Documents, Downloads…), which have icons of their own; a file without an
-//! extension is asked by its path (a program's icon is not a document's). [`FileIcons`]
+//! extension is asked by its path (a program's icon is not a document's). Whatever is not
+//! downloaded from iCloud is asked by its type alone, never by its path, which might download
+//! it (a package's contents, a program's). [`FileIcons`]
 //! renders each icon once into an [`ICON_PIXELS`] square PNG in the folder its owner gives,
 //! after deleting the ones earlier runs left there.
 
@@ -25,13 +27,23 @@ pub enum IconSource {
 
 /// The type identifier of a plain folder.
 const FOLDER_TYPE: &str = "public.folder";
+/// The type identifier of a file of no known type.
+const DATA_TYPE: &str = "public.data";
 
 /// What to ask the system for the icon of the file or folder at `path`, under `home`.
-pub fn icon_source(path: &Path, is_dir: bool, home: &Path) -> IconSource {
+/// `dataless`: its contents are not on this Mac (iCloud), so it is asked by type.
+pub fn icon_source(path: &Path, is_dir: bool, dataless: bool, home: &Path) -> IconSource {
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty());
+    if dataless {
+        return IconSource::Type(match extension {
+            Some(ext) => ext.to_lowercase(),
+            None if is_dir => FOLDER_TYPE.to_string(),
+            None => DATA_TYPE.to_string(),
+        });
+    }
     if !is_dir {
         return match extension {
             Some(ext) => IconSource::Type(ext.to_lowercase()),
@@ -83,9 +95,10 @@ impl FileIcons {
         }
     }
 
-    /// The PNG of the system's icon of the file or folder at `path` (under `home`), rendered
-    /// the first time it is asked for; `None` when it cannot be, and on every OS but macOS.
-    pub fn icon(&self, path: &Path, is_dir: bool, home: &Path) -> Option<PathBuf> {
+    /// The PNG of the system's icon of the file or folder at `path` (under `home`; `dataless`
+    /// as [`icon_source`] takes it), rendered the first time it is asked for; `None` when it
+    /// cannot be, and on every OS but macOS.
+    pub fn icon(&self, path: &Path, is_dir: bool, dataless: bool, home: &Path) -> Option<PathBuf> {
         if !cfg!(target_os = "macos") {
             return None;
         }
@@ -94,7 +107,7 @@ impl FileIcons {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rendered
-            .entry(icon_source(path, is_dir, home))
+            .entry(icon_source(path, is_dir, dataless, home))
             .or_insert_with_key(|source| {
                 let png = render_png(source)?;
                 let file = self.dir.join(file_name(source));
@@ -187,7 +200,11 @@ mod tests {
     use super::*;
 
     fn source(path: &str, is_dir: bool) -> IconSource {
-        icon_source(Path::new(path), is_dir, Path::new("/Users/me"))
+        icon_source(Path::new(path), is_dir, false, Path::new("/Users/me"))
+    }
+
+    fn not_downloaded(path: &str, is_dir: bool) -> IconSource {
+        icon_source(Path::new(path), is_dir, true, Path::new("/Users/me"))
     }
 
     fn by_path(path: &str) -> IconSource {
@@ -238,6 +255,31 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_downloaded_is_asked_by_type_never_by_path() {
+        let drive = "/Users/me/Library/Mobile Documents/com~apple~CloudDocs";
+        assert_eq!(
+            not_downloaded(&format!("{drive}/Game.app"), true),
+            by_type("app")
+        );
+        assert_eq!(
+            not_downloaded(&format!("{drive}/Old.XCODEPROJ"), true),
+            by_type("xcodeproj")
+        );
+        assert_eq!(
+            not_downloaded(&format!("{drive}/folder"), true),
+            by_type("public.folder")
+        );
+        assert_eq!(
+            not_downloaded(&format!("{drive}/tool"), false),
+            by_type("public.data")
+        );
+        assert_eq!(
+            not_downloaded(&format!("{drive}/a.pdf"), false),
+            by_type("pdf")
+        );
+    }
+
+    #[test]
     fn icon_files_are_named_by_a_hash_and_only_those_are_cleared() {
         let name = file_name(&by_type("pdf"));
         assert!(is_icon_file(&name), "{name}");
@@ -260,7 +302,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let icons = FileIcons::new(dir.path().to_path_buf());
         assert_eq!(
-            icons.icon(Path::new("/tmp/a.pdf"), false, Path::new("/tmp")),
+            icons.icon(Path::new("/tmp/a.pdf"), false, false, Path::new("/tmp")),
             None
         );
     }

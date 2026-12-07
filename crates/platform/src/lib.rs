@@ -10,6 +10,7 @@ pub mod kwin_buttons;
 pub mod launch_agent;
 pub mod motion;
 pub mod open;
+pub mod package;
 pub mod reveal;
 pub mod screens;
 pub mod system_fonts;

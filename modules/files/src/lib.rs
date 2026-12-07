@@ -326,10 +326,19 @@ impl FilesModule {
 
     /// `new` with the opener and the MIME database given.
     pub(crate) fn with_parts(
-        config: FilesConfig,
+        mut config: FilesConfig,
         opener: Box<dyn Opener>,
         mime: Option<MimeDb>,
     ) -> FilesModule {
+        // The index's paths have their links resolved (see `rules`), so these are too: `~` in
+        // subtitles, and the thumbnail cache left out of the thumbnails.
+        for dir in [&mut config.home, &mut config.thumbnail_root] {
+            if dir.is_absolute()
+                && let Ok(resolved) = std::fs::canonicalize(&*dir)
+            {
+                *dir = resolved;
+            }
+        }
         let recent = Recent::new(config.recent_file.clone());
         FilesModule {
             config,
@@ -452,7 +461,8 @@ impl FilesModule {
 
     /// The item of a file or folder; its path is remembered for its actions.
     fn path_item(&mut self, path: PathBuf, name: &OsStr, is_dir: bool) -> Item {
-        let icon = self.icon_of(&path, name, is_dir);
+        let dataless = cloud::is_dataless_at(&path);
+        let icon = self.icon_of(&path, name, is_dir, dataless);
         let home = &self.config.home;
         let item = Item {
             id: item_id(&path),
@@ -461,10 +471,10 @@ impl FilesModule {
             // The engine matches the full path too (`proj/read`).
             keywords: vec![display_path(&path, home)],
             icon: Some(icon),
-            kind: if is_dir {
-                ItemKind::Folder
-            } else {
+            kind: if shown_as_file(&path, is_dir, dataless) {
                 ItemKind::File
+            } else {
+                ItemKind::Folder
             },
             actions: path_actions(),
             source: None,
@@ -486,12 +496,13 @@ impl FilesModule {
     }
 
     /// The icon of the file or folder at `path`, named `name`: on macOS the system's own (as
-    /// Finder shows it), elsewhere its type's in the icon theme.
-    fn icon_of(&mut self, path: &Path, name: &OsStr, is_dir: bool) -> Icon {
+    /// Finder shows it; by its type when it is `dataless`, not downloaded), elsewhere its
+    /// type's in the icon theme.
+    fn icon_of(&mut self, path: &Path, name: &OsStr, is_dir: bool, dataless: bool) -> Icon {
         let icons = self.file_icons.get_or_insert_with(|| {
             tomakast_platform::file_icons::FileIcons::new(self.config.data_dir.join(ICONS_DIR))
         });
-        if let Some(png) = icons.icon(path, is_dir, &self.config.home) {
+        if let Some(png) = icons.icon(path, is_dir, dataless, &self.config.home) {
             return Icon::File(png);
         }
         let mime = self.mime.get_or_insert_with(MimeDb::system);
@@ -583,7 +594,10 @@ impl FilesModule {
                     subtitle: display_parent(&path, &self.config.home),
                     icon: match thumb {
                         Some(thumb) => Icon::File(thumb),
-                        None => self.icon_of(&path, &name, is_dir),
+                        None => {
+                            let dataless = cloud::is_dataless_at(&path);
+                            self.icon_of(&path, &name, is_dir, dataless)
+                        }
                     },
                     modified: modified_label(mtime, now, &chrono::Local),
                 };
@@ -936,6 +950,29 @@ impl Module for FilesModule {
     }
 }
 
+/// Whether an entry is shown as a file: a file, or a package (an app, a `.pages` document),
+/// as in Finder. A folder not downloaded from iCloud is a package when its name has an
+/// extension: the system's test is not asked here, on a thread that may download (every such
+/// folder iCloud had in the spike was a package).
+fn shown_as_file(path: &Path, is_dir: bool, dataless: bool) -> bool {
+    !is_dir
+        || if dataless {
+            path.extension().is_some()
+        } else {
+            rules::is_package(path)
+        }
+}
+
+/// A temporary folder at its resolved path: the rules resolve symbolic links in their roots
+/// (macOS's `/var` is one, to `/private/var`), so the tests' paths must be resolved too.
+#[cfg(test)]
+pub(crate) fn tempdir() -> tempfile::TempDir {
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temp folder resolves");
+    tempfile::TempDir::new_in(base).expect("a temp folder")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,7 +1041,7 @@ mod tests {
 
     impl Env {
         fn new() -> Env {
-            let tmp = TempDir::new().unwrap();
+            let tmp = crate::tempdir();
             let home = tmp.path().join("home");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(tmp.path().join("cfg")).unwrap();
@@ -1197,6 +1234,35 @@ mod tests {
         assert_eq!(titles[..3], ["Open", "Show in File Manager", "Copy Path"]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_is_shown_as_a_file() {
+        use tomakast_platform::file_icons::{IconSource, icon_source};
+        let env = Env::new();
+        let inner = env.touch("apps/Fireworks.app/Contents/Info.plist");
+        let app = env.home.join("apps/Fireworks.app");
+        let mut module = env.start(&app);
+        assert!(!module.indexed(&inner));
+        let items = module.root("fireworks");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, item_id(&app));
+        assert_eq!(items[0].kind, ItemKind::File);
+        // Its own icon, not its type's.
+        assert_eq!(
+            icon_source(&app, true, false, &env.home),
+            IconSource::Path(app.clone())
+        );
+    }
+
+    #[test]
+    fn a_folder_not_downloaded_is_a_file_when_it_has_an_extension() {
+        // No such paths exist: the system's test is not asked for them.
+        assert!(shown_as_file(Path::new("/nowhere/Game.app"), true, true));
+        assert!(!shown_as_file(Path::new("/nowhere/Photos"), true, true));
+        assert!(shown_as_file(Path::new("/nowhere/notes"), false, true));
+        assert!(!shown_as_file(Path::new("/nowhere/Game.app"), true, false));
+    }
+
     #[test]
     fn folder_item_has_kind_folder() {
         let env = Env::new();
@@ -1348,6 +1414,33 @@ mod tests {
             };
             assert_eq!(opened, expected, "service works: {works}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_link_is_still_shown_as_tilde() {
+        let env = Env::new();
+        let fire = env.touch("docs/fire.txt");
+        let link = env.tmp.path().join("home-link");
+        std::os::unix::fs::symlink(&env.home, &link).unwrap();
+        let config = FilesConfig {
+            config_file: env.config_file(),
+            data_dir: env.tmp.path().join("data"),
+            home: link,
+            thumbnail_root: env.thumbnail_root(),
+            recent_file: None,
+        };
+        let mut module =
+            FilesModule::with_parts(config, Box::new(env.recorder.clone()), Some(env.mime()));
+        module.begin(Options {
+            global_ignore: false,
+            ..Options::default()
+        });
+        wait_for("the index", || module.indexed(&fire));
+        let items = module.root("fire");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subtitle.as_deref(), Some("~/docs"));
+        assert_eq!(items[0].keywords, ["~/docs/fire.txt"]);
     }
 
     #[test]

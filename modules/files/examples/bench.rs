@@ -128,7 +128,7 @@ fn main() {
     let bytes = index.to_snapshot(1);
     let written = started.elapsed();
     let started = Instant::now();
-    let back = FileIndex::from_snapshot(&bytes, 1).expect("the snapshot reads back");
+    let back = FileIndex::from_snapshot(&bytes, 1, &rules).expect("the snapshot reads back");
     let read = started.elapsed();
     assert_eq!(back.len(), index.len());
     println!(

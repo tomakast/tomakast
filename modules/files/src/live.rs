@@ -28,6 +28,8 @@ use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tomakast_core::settings::{FilesSettings, Settings};
 
+use crate::cloud::forbid_downloads_on_this_thread;
+use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
 use crate::index::{FileIndex, Upsert};
 use crate::rules::{Coverage, Rules};
 
@@ -198,9 +200,10 @@ impl Live {
             tx: tx.clone(),
             config_file,
             rules: Rules::new(
-                &coverage(&FilesSettings::default(), opts.global_ignore),
+                &coverage(&FilesSettings::default(), opts.global_ignore, Vec::new()),
                 &home,
             ),
+            cloud: Vec::new(),
             home,
             opts,
             on_settings: Box::new(on_settings),
@@ -266,14 +269,15 @@ impl Live {
     }
 }
 
-/// The `[files]` table as the rules take it.
-fn coverage(files: &FilesSettings, global_ignore: bool) -> Coverage {
+/// The `[files]` table and the iCloud roots as the rules take them.
+fn coverage(files: &FilesSettings, global_ignore: bool, cloud: Vec<CloudRoot>) -> Coverage {
     Coverage {
         roots: files.roots.clone(),
         exclude: files.exclude.clone(),
         hidden: files.hidden,
         gitignore: files.gitignore,
         global_ignore,
+        cloud,
     }
 }
 
@@ -320,6 +324,8 @@ struct Worker {
     on_settings: Box<dyn Fn(&FilesSettings) + Send>,
     /// The `[files]` table the rules were built from.
     files: FilesSettings,
+    /// The iCloud roots the rules were built with, looked for again before every full walk.
+    cloud: Vec<CloudRoot>,
     rules: Rules,
     /// `None` while not watching (too many folders, or no watcher could be made).
     watcher: Option<RecommendedWatcher>,
@@ -336,6 +342,9 @@ struct Worker {
 
 impl Worker {
     fn run(mut self) {
+        // Every walk, ignore file and watcher batch is read on this thread: none of it may
+        // download an iCloud file.
+        forbid_downloads_on_this_thread();
         // Watched before it is read, so no change in between is missed.
         let _config_watch = watch_config(&self.config_file, self.tx.clone());
         let (settings, err) = Settings::load_or_default(&self.config_file);
@@ -343,9 +352,11 @@ impl Worker {
             tracing::warn!("files: using the default coverage, the config is unreadable: {err:#}");
         }
         self.set_files(settings.files);
+        // Before the snapshot: its coverage includes them.
+        self.find_cloud_roots();
         self.watcher = self.folder_watcher();
         self.read_snapshot();
-        self.rewalk();
+        self.walk();
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return;
@@ -433,17 +444,38 @@ impl Worker {
             || files.exclude != self.files.exclude
             || files.hidden != self.files.hidden
             || files.gitignore != self.files.gitignore;
-        if changed {
-            self.rules = Rules::new(&coverage(&files, self.opts.global_ignore), &self.home);
-            self.watch_blocked = false;
-        }
         self.files = files;
+        if changed {
+            self.rebuild_rules();
+        }
         changed
+    }
+
+    /// Looks for the iCloud roots again (an app installed since the last walk adds its
+    /// folder), and rebuilds the rules when they changed.
+    fn find_cloud_roots(&mut self) {
+        let cloud = cloud_roots_on_this_mac(&self.home);
+        if cloud != self.cloud {
+            self.cloud = cloud;
+            self.rebuild_rules();
+        }
+    }
+
+    fn rebuild_rules(&mut self) {
+        let coverage = coverage(&self.files, self.opts.global_ignore, self.cloud.clone());
+        self.rules = Rules::new(&coverage, &self.home);
+        self.watch_blocked = false;
+    }
+
+    /// A full walk with the iCloud roots looked for again.
+    fn rewalk(&mut self) {
+        self.find_cloud_roots();
+        self.walk();
     }
 
     /// Walks the coverage into a new index, watches its folders, and swaps it in. Events
     /// that arrive meanwhile wait in the channel and are applied to the new index.
-    fn rewalk(&mut self) {
+    fn walk(&mut self) {
         let started = Instant::now();
         let since = SystemTime::now() - CLOCK_SLACK;
         let mut fresh = (self.opts.walk)(&self.rules);
@@ -767,6 +799,10 @@ impl Worker {
         self.files.hidden.hash(&mut h);
         self.files.gitignore.hash(&mut h);
         self.opts.global_ignore.hash(&mut h);
+        for root in &self.cloud {
+            root.path.hash(&mut h);
+            root.shown.hash(&mut h);
+        }
         h.finish()
     }
 
@@ -784,7 +820,7 @@ impl Worker {
                 return;
             }
         };
-        let Some(index) = FileIndex::from_snapshot(&bytes, self.fingerprint()) else {
+        let Some(index) = FileIndex::from_snapshot(&bytes, self.fingerprint(), &self.rules) else {
             tracing::info!("files: the saved index is of another coverage or version; walking");
             return;
         };
@@ -869,6 +905,8 @@ fn modified_since(folder: &Path, since: SystemTime) -> bool {
 /// the thread's own walks included, so they never wake it.
 fn folder_watcher(tx: Sender<Msg>) -> Option<RecommendedWatcher> {
     let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        // The watcher's own thread reads no file today; if it ever does, it downloads none.
+        forbid_downloads_on_this_thread();
         let event = match res {
             Ok(event) => event,
             Err(err) => {
@@ -1006,7 +1044,7 @@ mod tests {
 
     impl Env {
         fn new() -> Env {
-            let tmp = TempDir::new().unwrap();
+            let tmp = crate::tempdir();
             let home = tmp.path().join("home");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(tmp.path().join("cfg")).unwrap();
@@ -1542,6 +1580,7 @@ mod tests {
             hidden: false,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         let rules = Rules::new(&c, home);
         assert!(skipped(&rules, Path::new("/h/.cache/x")));
@@ -1561,7 +1600,7 @@ mod tests {
 
     /// Root reads any folder; the tests of unreadable folders mean nothing then.
     fn running_as_root() -> bool {
-        let probe = TempDir::new().unwrap();
+        let probe = crate::tempdir();
         let dir = probe.path().join("locked");
         let _locked = Locked::new(&dir);
         fs::read_dir(&dir).is_ok()

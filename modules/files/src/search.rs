@@ -436,7 +436,6 @@ mod tests {
     use crate::rules::{Coverage, Rules};
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
-    use tempfile::TempDir;
     use tomakast_core::{Matcher, Pattern, Scripts, TextKeys};
 
     const NOW: i64 = 1_800_000_000;
@@ -461,6 +460,7 @@ mod tests {
             hidden: false,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         Rules::new(&c, Path::new("/nonexistent-home"))
     }
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn finds_by_fuzzy_name() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("proj/src/main.rs"));
         touch(&tmp.path().join("notes.md"));
         touch(&tmp.path().join("a.txt"));
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn finds_across_layouts_and_scripts() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("fire.txt"));
         touch(&tmp.path().join("Отчёт.pdf"));
         touch(&tmp.path().join("other.txt"));
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn separator_matches_the_parent() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("proj/x/README.md"));
         touch(&tmp.path().join("other/README.md"));
         let idx = index_of(tmp.path());
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn finds_a_name_that_is_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let raw = tmp
             .path()
             .join(std::ffi::OsStr::from_bytes(b"caf\xe9\xff report.txt"));
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn opened_beats_unopened_equal_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
         touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
         let idx = index_of(tmp.path());
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn recent_list_beats_plain_equal_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
         touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
         let idx = index_of(tmp.path());
@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn opened_beats_recent_list() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
         touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
         let idx = index_of(tmp.path());
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn recently_modified_beats_older_equal_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch_at(&tmp.path().join("a/report.txt"), NOW - 400 * 86_400);
         touch_at(&tmp.path().join("b/report.txt"), NOW - 3_600);
         let idx = index_of(tmp.path());
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn shallower_beats_deeper_equal_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         // The deeper file sorts first, so it has the lower id and would win a tie.
         touch_at(&tmp.path().join("a/b/c/report.txt"), NOW - 100);
         touch_at(&tmp.path().join("z/report.txt"), NOW - 100);
@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn exact_name_beats_scattered_kde_listed_match() {
         // The listed file is also fresher and shallower: still the better name leads.
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let exact = tmp.path().join("a/b/notes.md");
         let scattered = tmp.path().join("node_types.ts");
         touch_at(&exact, NOW - 400 * 86_400);
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn exact_name_beats_scattered_once_opened_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let exact = tmp.path().join("a/b/notes.md");
         let scattered = tmp.path().join("unmounted_files.txt");
         touch_at(&exact, NOW - 400 * 86_400);
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn habit_wins_between_comparable_matches() {
         // `rep_ort.txt` matches `report` a little worse than `report.txt`; opened, it leads.
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let opened = tmp.path().join("rep_ort.txt");
         touch_at(&opened, NOW - 100);
         touch_at(&tmp.path().join("report.txt"), NOW - 100);
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn limit_is_respected() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         for i in 0..10 {
             touch(&tmp.path().join(format!("file{i}.txt")));
         }
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn search_follows_upsert_and_remove() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("old/keep.txt"));
         let rules = rules_for(tmp.path());
         let mut idx = FileIndex::walk(&rules);
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn recent_orders_opened_then_kde_then_modified() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let t = tmp.path();
         touch_at(&t.join("opened-old.txt"), NOW - 10);
         touch_at(&t.join("opened-new.txt"), NOW - 10_000);
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn prefilter_never_drops_a_match() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let names = generated_names(2000);
         for (i, name) in names.iter().enumerate() {
             touch(&tmp.path().join(format!("d{}", i % 10)).join(name));

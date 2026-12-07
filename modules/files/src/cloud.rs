@@ -16,6 +16,12 @@ pub(crate) fn is_dataless(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// [`is_dataless`] of the file or folder at `path` itself (a link is not followed); false
+/// when it cannot be looked at, and without looking on every OS but macOS.
+pub(crate) fn is_dataless_at(path: &std::path::Path) -> bool {
+    cfg!(target_os = "macos") && std::fs::symlink_metadata(path).is_ok_and(|m| is_dataless(&m))
+}
+
 /// Makes reads on this thread fail instead of downloading a dataless file. The policy is per
 /// thread, so each walker and worker thread calls it once. Logs once if the call fails.
 #[cfg(target_os = "macos")]
@@ -28,8 +34,11 @@ pub(crate) fn forbid_downloads_on_this_thread() {
 
     unsafe extern "C" {
         // Not in the `libc` crate.
-        fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int)
-        -> libc::c_int;
+        fn setiopolicy_np(
+            iotype: libc::c_int,
+            scope: libc::c_int,
+            policy: libc::c_int,
+        ) -> libc::c_int;
     }
 
     // SAFETY: plain integer arguments; the call only changes this thread's I/O policy.
