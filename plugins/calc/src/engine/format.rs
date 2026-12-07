@@ -44,6 +44,8 @@ pub fn format(value: &Value) -> String {
         } => fraction(n, improper).unwrap_or_else(|()| number(n)),
         Value::Sci(n) => sci(n),
         Value::Contrast(ratio) => super::color::format_contrast(ratio),
+        // A route's text is its fetched travel time, which the plugin holds, not the engine.
+        Value::Route(_) => "…".into(),
     }
 }
 
@@ -210,7 +212,7 @@ const MONEY_DIGITS: usize = 8;
 const MONEY_MIN_EXP: i32 = 12;
 
 /// `text`, a decimal number, with its integer part grouped by 3 using spaces.
-fn group(text: &str) -> String {
+pub fn group(text: &str) -> String {
     let (sign, text) = text.strip_prefix('-').map_or(("", text), |t| ("-", t));
     let (int, frac) = text.split_once('.').map_or((text, ""), |(i, f)| (i, f));
     let mut out = String::from(sign);

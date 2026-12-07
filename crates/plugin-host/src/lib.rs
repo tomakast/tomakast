@@ -51,7 +51,7 @@ pub use db::{Grant, GrantDecision, KvError, PluginDb, WidgetGrant};
 pub use engine::{HostEngine, api_version, check_api_version, engine_config};
 pub use epoch::{Epoch, EpochGuard};
 #[cfg(any(test, feature = "testing"))]
-pub use imports::http::Responder;
+pub use imports::http::{Observer, Responder};
 pub use imports::location::{Fix, LocationSource, Locator, Source};
 pub use imports::open::{Opener, PlatformOpener};
 pub use manager::{ManagerAction, ManagerStats, ManagerThread, PluginManager};

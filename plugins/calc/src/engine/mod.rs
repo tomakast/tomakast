@@ -18,7 +18,8 @@ use parser::{Expr, Stmt};
 
 pub use color::{Color, Form};
 pub use currency::{Rates, Table};
-pub use format::{format, raw};
+pub use format::{format, group, raw};
+pub use places::{Mode, Route};
 pub use time::Moment;
 pub use units::{Dim, Unit};
 pub use zones::ZoneId;
@@ -53,6 +54,9 @@ pub enum Value {
         unit: Unit,
         parts: Parts,
     },
+    /// A trip whose travel time search fetches (`time from Paris to Berlin by car`); in a
+    /// sheet the line says it works in search only.
+    Route(Route),
 }
 
 /// The units a [`Value::Mixed`] is shown in.
@@ -164,7 +168,7 @@ impl Value {
             | Value::Fraction { number, .. }
             | Value::Sci(number)
             | Value::Contrast(number) => Some((number, None)),
-            Value::Moment(_) | Value::Span(..) | Value::Color(_) => None,
+            Value::Moment(_) | Value::Span(..) | Value::Color(_) | Value::Route(_) => None,
         }
     }
 }
@@ -241,6 +245,10 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
         Err(e) => return LineResult::Error(e),
     };
     let v = match eval::eval(env, ctx, &e) {
+        // A sheet is evaluated at once and never waits for the network.
+        Ok(Value::Route(_)) => {
+            return LineResult::Error("travel time works in search only".into());
+        }
         Ok(v) => v,
         Err(e) => return LineResult::Error(e),
     };
@@ -305,7 +313,8 @@ fn is_mathy(e: &Expr) -> bool {
         | Expr::Until(..)
         | Expr::ColorCall { .. }
         | Expr::ColorOp(..)
-        | Expr::Distance(..) => true,
+        | Expr::Distance(..)
+        | Expr::Route(_) => true,
         // The date words and phrases, and a timestamp (shown in the user's zone).
         Expr::Since(..)
         | Expr::Left(..)
@@ -504,6 +513,94 @@ mod tests {
             "error: unknown city 'Nowhereville'",
         )]);
         assert_eq!(run("distance = 5\ndistance * 2"), ["distance = 5", "10"]);
+    }
+
+    #[test]
+    fn travel_queries() {
+        let route = |q: &str| match eval_query(q, &ctx()) {
+            Some(Value::Route(route)) => Some(route),
+            _ => None,
+        };
+        for q in [
+            "time from Paris to Berlin by car",
+            "time from Paris to Berlin by bike",
+            "time from Paris to Berlin on foot",
+            "driving time between Paris and Berlin",
+            "walking time from Paris to Berlin",
+            "cycling time between Paris and Berlin",
+            "time to Berlin by car",
+            // The head words in any case, as `Time to Berlin` is read.
+            "Time to Berlin by car",
+            "Driving Time from Paris to Berlin",
+        ] {
+            assert!(route(q).is_some(), "{q}");
+        }
+        assert!(route("time to Berlin").is_none());
+        assert!(route("Time to Berlin").is_none());
+        assert_eq!(
+            one("time from Paris to Berlin by car"),
+            "error: travel time works in search only"
+        );
+        // The mode, from the suffix or the prefix; `time to …` and a prefix with `to` start
+        // at the user's location.
+        let mode = |q: &str| route(q).map(|r| (r.mode, r.from.is_some()));
+        assert_eq!(
+            mode("time from Paris to Berlin by car"),
+            Some((Mode::Car, true))
+        );
+        assert_eq!(
+            mode("time from Paris to Berlin by bicycle"),
+            Some((Mode::Bike, true))
+        );
+        assert_eq!(
+            mode("time from Paris to Berlin walking"),
+            Some((Mode::Foot, true))
+        );
+        assert_eq!(
+            mode("walking time between Paris and Berlin"),
+            Some((Mode::Foot, true))
+        );
+        assert_eq!(mode("time to New York on foot"), Some((Mode::Foot, false)));
+        assert_eq!(mode("driving time to Berlin"), Some((Mode::Car, false)));
+        // Paris is (lat, lon) ≈ (48.9, 2.3), Berlin ≈ (52.5, 13.4).
+        let paris_berlin = route("time from Paris to Berlin by car").unwrap();
+        let (from, to) = (paris_berlin.from.unwrap(), paris_berlin.to);
+        assert!(
+            (48.0..49.5).contains(&from.0) && (2.0..2.7).contains(&from.1),
+            "{from:?}"
+        );
+        assert!(
+            (52.0..53.0).contains(&to.0) && (13.0..14.0).contains(&to.1),
+            "{to:?}"
+        );
+        // What worked before keeps its answer.
+        table(&[
+            ("time to Berlin", "Thu, 19 Nov 2026, 15:42 CET"),
+            ("from 1700000000 to 1700003600", "1 h"),
+            (
+                "time from Paris to Nowhereville by car",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "time to Nowhereville by car",
+                "error: unknown city 'Nowhereville'",
+            ),
+            (
+                "driving time to Berlin",
+                "error: travel time works in search only",
+            ),
+        ]);
+        // The words are soft.
+        for word in ["driving", "walking", "cycling", "time"] {
+            assert_eq!(
+                run(&format!("{word} = 3\n{word} * 2")),
+                [format!("{word} = 3"), "6".into()],
+                "{word}"
+            );
+        }
+        // A route is not a number.
+        assert!(one("time from Paris to Berlin by car + 1").starts_with("error: "));
+        assert!(eval_query("time from Paris to Berlin by car * 2", &ctx()).is_none());
     }
 
     #[test]

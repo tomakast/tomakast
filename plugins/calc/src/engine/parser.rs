@@ -247,6 +247,24 @@ pub enum Expr {
     /// `distance from Paris to Berlin`: the great-circle distance between two places
     /// (latitude, longitude), in km.
     Distance((f64, f64), (f64, f64)),
+    /// `time from Paris to Berlin by car`: a trip whose travel time search fetches.
+    Route(places::Route),
+}
+
+/// The phrases that end a route and say how it is travelled.
+const MODES: [(&[&str], places::Mode); 5] = [
+    (&["by", "car"], places::Mode::Car),
+    (&["by", "bike"], places::Mode::Bike),
+    (&["by", "bicycle"], places::Mode::Bike),
+    (&["on", "foot"], places::Mode::Foot),
+    (&["walking"], places::Mode::Foot),
+];
+
+/// Whether `words` hold `phrase` from index `at`.
+fn phrase_at(words: &[String], at: usize, phrase: &[&str]) -> bool {
+    words
+        .get(at..at + phrase.len())
+        .is_some_and(|run| run.iter().zip(phrase).all(|(w, p)| w == p))
 }
 
 /// An operation on colours; each variant names its operands in [`Expr::ColorOp`], in order.
@@ -1175,16 +1193,10 @@ impl Parser<'_> {
         Ok(None)
     }
 
-    /// After a phrase word (`distance`): `from A to B` or `between A and B`, two cities of
-    /// any case and any number of words, up to the end or an `in <unit>`; `None` when
-    /// neither opener and a `to`/`and` follow, so that a variable of that name is read. An
-    /// error names the city that is unknown.
-    fn city_pair(&mut self) -> Result<Option<(places::Point, places::Point)>, String> {
-        let from = self.words_at(0, &["from"]);
-        if !(from || self.words_at(0, &["between"])) {
-            return Ok(None);
-        }
-        let words: Vec<String> = self.toks[self.pos + 1..]
+    /// The words from token `at` on, up to the first token that is not a word or a number
+    /// (a `-` counts, for names such as `Rostov-on-Don`): where a city's name may be.
+    fn words_from(&self, at: usize) -> Vec<String> {
+        self.toks[at.min(self.toks.len())..]
             .iter()
             .map_while(|tok| match tok {
                 Tok::Ident(w) => Some(w.clone()),
@@ -1192,27 +1204,108 @@ impl Parser<'_> {
                 Tok::Minus => Some("-".into()),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// After a phrase word (`distance`): `from A to B` or `between A and B`, two cities of
+    /// any case and any number of words, up to the end or one of `stops` (`in` and the unit
+    /// it converts to; `by car`); `None` when neither opener and a `to`/`and` follow, so that
+    /// a variable of that name is read. An error names the city that is unknown, reading the
+    /// second city up to the last stop that `after` more words end.
+    fn city_pair(
+        &mut self,
+        stops: &[&[&str]],
+        after: usize,
+    ) -> Result<Option<(places::Point, places::Point)>, String> {
+        let from = self.words_at(0, &["from"]);
+        if !(from || self.words_at(0, &["between"])) {
+            return Ok(None);
+        }
+        let words = self.words_from(self.pos + 1);
         let sep = if from { "to" } else { "and" };
         if !words.iter().skip(1).any(|w| w == sep) {
             return Ok(None);
         }
-        // The second city ends at the end, or before an `in` (the unit it converts to);
-        // the longest reading wins.
+        let stop = |e: usize| stops.iter().find(|stop| phrase_at(&words, e, stop));
+        // The second city ends at the end or before a stop; the longest reading wins.
         let ends = (0..=words.len())
             .rev()
-            .filter(|&e| e == words.len() || words[e] == "in");
+            .filter(|&e| e == words.len() || stop(e).is_some());
         for end in ends {
             if let Some(pair) = places::split_cities(&words[..end]) {
                 self.pos += 1 + end;
                 return Ok(Some(pair));
             }
         }
-        let end = match words.iter().rposition(|w| w == "in") {
-            Some(e) if e > 0 && e + 2 == words.len() => e,
-            _ => words.len(),
-        };
+        let end = (1..words.len())
+            .rev()
+            .find(|&e| stop(e).is_some_and(|stop| e + stop.len() + after == words.len()))
+            .unwrap_or(words.len());
         Err(places::split_error(&words[..end]))
+    }
+
+    /// After `time`, or `driving`/`cycling`/`walking` (`name`, just read) and `time`: a route,
+    /// `from A to B` or `between A and B`, or `to B` from the user's location, ending in a
+    /// mode (`by car`, `by bike`, `by bicycle`, `on foot`, `walking`); with the prefix the
+    /// mode may be left out. `None` without a mode, before any city is looked up, so that
+    /// `time to Berlin` stays Berlin's time and a variable of that name is read.
+    fn travel(&mut self, name: &str) -> Result<Option<(Expr, usize)>, String> {
+        // The head words in any case, as `Time to Berlin` is read.
+        let is_time = |word: &str| word.eq_ignore_ascii_case("time");
+        let prefix = match name.to_ascii_lowercase().as_str() {
+            "driving" => Some(places::Mode::Car),
+            "cycling" => Some(places::Mode::Bike),
+            "walking" => Some(places::Mode::Foot),
+            _ => None,
+        };
+        let opener = match prefix {
+            Some(_) if matches!(self.peek(), Some(Tok::Ident(w)) if is_time(w)) => self.pos + 1,
+            None if is_time(name) => self.pos,
+            _ => return Ok(None),
+        };
+        let opens = |word: &str| matches!(word, "from" | "between" | "to");
+        if !matches!(self.toks.get(opener), Some(Tok::Ident(w)) if opens(w)) {
+            return Ok(None);
+        }
+        let words = self.words_from(opener + 1);
+        let tail = MODES.iter().find(|(phrase, _)| {
+            words.len() > phrase.len() && phrase_at(&words, words.len() - phrase.len(), phrase)
+        });
+        let Some(mode) = tail.map(|&(_, mode)| mode).or(prefix) else {
+            return Ok(None);
+        };
+        if words.is_empty() {
+            return Ok(None);
+        }
+        let start = self.pos;
+        self.pos = opener;
+        if self.words_at(0, &["to"]) {
+            let name = words[..words.len() - tail.map_or(0, |(phrase, _)| phrase.len())].join(" ");
+            let to = places::city(&name).ok_or_else(|| format!("unknown city '{name}'"))?;
+            self.pos += 1 + words.len();
+            let route = places::Route {
+                from: None,
+                to,
+                mode,
+            };
+            return Ok(Some((Expr::Route(route), 1)));
+        }
+        let stops: Vec<&[&str]> = MODES.iter().map(|&(phrase, _)| phrase).collect();
+        let Some((from, to)) = self.city_pair(&stops, 0)? else {
+            self.pos = start;
+            return Ok(None);
+        };
+        if let Some((phrase, _)) = tail
+            && self.words_at(0, phrase)
+        {
+            self.pos += phrase.len();
+        }
+        let route = places::Route {
+            from: Some(from),
+            to,
+            mode,
+        };
+        Ok(Some((Expr::Route(route), 1)))
     }
 
     /// The colour operations that start with a word (`name`, just read): `lighten X by P`,
@@ -1675,9 +1768,13 @@ impl Parser<'_> {
         }
         // `distance from Paris to Berlin`, `distance between Paris and Berlin`.
         if name == "distance"
-            && let Some((a, b)) = self.city_pair()?
+            && let Some((a, b)) = self.city_pair(&[&["in"]], 1)?
         {
             return Ok((Expr::Distance(a, b), 1));
+        }
+        // `time from Paris to Berlin by car`, `driving time to Berlin`.
+        if let Some(found) = self.travel(&name)? {
+            return Ok(found);
         }
         // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
         if name == "transfer" && self.value_at(0) && self.word_later("at", "") {

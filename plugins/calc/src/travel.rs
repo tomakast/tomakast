@@ -1,0 +1,451 @@
+//! Travel time (`time from Paris to Berlin by car`) through the public OSRM server of FOSSGIS,
+//! `routing.openstreetmap.de` (keyless, fair use). Search only: a sheet never waits for the
+//! network.
+//!
+//! A search that answers a route makes it the pending one and waits for the query to rest
+//! [`REST_MS`]; then the route is fetched, unless its answer is known or asked for already.
+//! A route with no origin (`time to Berlin by car`) asks the launcher where the computer is
+//! first, once per rest, and is fetched from there. Answers, good or not, are kept for the
+//! session by (mode, from, to) to 4 decimals; a failed one is forgotten when the route is
+//! searched again, so that it is retried. Only the pending route's answer redraws its tile.
+//!
+//! This module holds the state and decides; `lib.rs` makes the calls (timers, `http`,
+//! `location`), so that all of it runs in native tests.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use tomakast_plugin::{RequestId, TimerId};
+
+use crate::engine::places::{self, Point};
+use crate::engine::{Mode, Route, group};
+use crate::json::{self, Json};
+
+/// How long the query must rest before its route is fetched, as the weather plugin waits.
+pub const REST_MS: u64 = 300;
+
+/// The `user-agent` of every request: OSRM's fair use asks clients to name themselves.
+pub const USER_AGENT: &str = concat!("tomakast-calc/", env!("CARGO_PKG_VERSION"));
+
+/// What a route's search tile shows while its answer is awaited.
+pub const WAITING: &str = "…";
+
+/// The OSRM request of `mode` from `from` to `to` (latitude, longitude; OSRM wants longitude
+/// first), the coordinates rounded to 4 decimals (about 11 m).
+pub fn url(mode: Mode, from: Point, to: Point) -> String {
+    let profile = match mode {
+        Mode::Car => "car",
+        Mode::Bike => "bike",
+        Mode::Foot => "foot",
+    };
+    let deg = |x: f64| (x * 1e4).round() / 1e4;
+    format!(
+        "https://routing.openstreetmap.de/routed-{profile}/route/v1/driving/{},{};{},{}?overview=false",
+        deg(from.1),
+        deg(from.0),
+        deg(to.1),
+        deg(to.0)
+    )
+}
+
+/// An OSRM answer: the first route's duration in seconds and distance in metres, or why
+/// there is none, in words for the tile.
+pub fn parse(status: u16, body: &[u8]) -> Result<(f64, f64), String> {
+    let server = || format!("Routing server error {status}");
+    let Some(answer) = std::str::from_utf8(body).ok().and_then(json::parse) else {
+        return Err(server());
+    };
+    match answer.get("code") {
+        Some(Json::Str(code)) if code == "Ok" && status == 200 => {}
+        // No road between the places, or none near one of them.
+        Some(Json::Str(code)) if code == "NoRoute" || code == "NoSegment" => {
+            return Err("No route".into());
+        }
+        _ => return Err(server()),
+    }
+    let first = match answer.get("routes") {
+        Some(Json::Arr(routes)) => routes.first(),
+        _ => None,
+    };
+    let Some(route) = first else {
+        return Err("No route".into());
+    };
+    match (route.get("duration"), route.get("distance")) {
+        (Some(&Json::Num(seconds)), Some(&Json::Num(metres)))
+            if seconds.is_finite() && metres.is_finite() && seconds >= 0.0 && metres >= 0.0 =>
+        {
+            Ok((seconds, metres))
+        }
+        _ => Err(server()),
+    }
+}
+
+/// A travel time and road distance: `10 h 47 min · 1 051 km`, `25 min · 4.2 km`.
+pub fn format(seconds: f64, metres: f64) -> String {
+    let minutes = (seconds / 60.0).round() as u64;
+    let time = match (minutes / 60, minutes % 60) {
+        (0, 0) => "< 1 min".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    };
+    format!("{time} · {}", km_text(metres / 1000.0))
+}
+
+/// A distance in km: whole km grouped by 3 (`1 051 km`), one decimal below 10 km (`4.2 km`).
+pub fn km_text(km: f64) -> String {
+    if km < 10.0 {
+        format!("{km:.1} km")
+    } else {
+        format!("{} km", group(&format!("{km:.0}")))
+    }
+}
+
+/// The mode in words, as the tile's caption.
+pub fn mode_words(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Car => "Driving",
+        Mode::Bike => "Cycling",
+        Mode::Foot => "Walking",
+    }
+}
+
+/// A route as the cache knows it: the mode and both ends to 4 decimals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key {
+    mode: Mode,
+    ends: [i64; 4],
+}
+
+impl Key {
+    fn new(mode: Mode, from: Point, to: Point) -> Key {
+        let q = |x: f64| (x * 1e4).round() as i64;
+        Key {
+            mode,
+            ends: [q(from.0), q(from.1), q(to.0), q(to.1)],
+        }
+    }
+
+    /// The request of this route.
+    pub fn url(&self) -> String {
+        let [a, b, c, d] = self.ends.map(|x| x as f64 / 1e4);
+        url(self.mode, (a, b), (c, d))
+    }
+}
+
+/// What to do once the search rested.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    /// Fetch this route.
+    Fetch(Key),
+    /// Ask the launcher where the computer is; its answer goes to [`Travel::located`].
+    Locate,
+    Nothing,
+}
+
+/// What calc holds about travel times.
+#[derive(Default)]
+pub struct Travel {
+    /// Answers by route, for the session: the time and distance, or why there is none.
+    cache: HashMap<Key, Result<(f64, f64), String>>,
+    /// The requests that wait for their answer, and their routes.
+    requests: HashMap<RequestId, Key>,
+    /// The route of the latest search, if it answered one.
+    pending: Option<Route>,
+    /// The search's rest timer, while it runs.
+    pub rest: Option<TimerId>,
+    /// The pending route waits for the location to be fetched.
+    locating: bool,
+    /// The last location the launcher told, or why it knows none; `None` before any.
+    here: Option<Result<Point, String>>,
+}
+
+thread_local! {
+    static STATE: RefCell<Travel> = RefCell::default();
+}
+
+/// Runs `f` on the plugin's travel state. `f` must not call `with` again.
+pub fn with<R>(f: impl FnOnce(&mut Travel) -> R) -> R {
+    STATE.with(|state| f(&mut state.borrow_mut()))
+}
+
+impl Travel {
+    /// Where `route` starts: its own origin, else the user's location when known.
+    pub fn origin(&self, route: &Route) -> Option<Point> {
+        route
+            .from
+            .or_else(|| self.here.as_ref().and_then(|here| here.clone().ok()))
+    }
+
+    fn key(&self, route: &Route) -> Option<Key> {
+        Some(Key::new(route.mode, self.origin(route)?, route.to))
+    }
+
+    /// A search answered `route`, or no route: it becomes the pending one, and a failed
+    /// answer of it is forgotten (it is fetched again). Returns whether the search should
+    /// rest before a fetch: always without an origin (the location is asked again), else
+    /// when no answer is known.
+    pub fn searched(&mut self, route: Option<Route>) -> bool {
+        self.pending = route;
+        self.locating = false;
+        let Some(route) = route else {
+            return false;
+        };
+        let key = self.key(&route);
+        if let Some(key) = key
+            && matches!(self.cache.get(&key), Some(Err(_)))
+        {
+            self.cache.remove(&key);
+        }
+        route.from.is_none() || key.is_some_and(|key| !self.cache.contains_key(&key))
+    }
+
+    /// Whether `timer` is the search's rest timer; if so it no longer runs.
+    pub fn rest_fired(&mut self, timer: TimerId) -> bool {
+        let fired = self.rest == Some(timer);
+        if fired {
+            self.rest = None;
+        }
+        fired
+    }
+
+    /// The search rested: what to do for its route.
+    pub fn rested(&mut self) -> Next {
+        let Some(route) = self.pending else {
+            return Next::Nothing;
+        };
+        if route.from.is_none() {
+            self.locating = true;
+            return Next::Locate;
+        }
+        self.due(&route).map_or(Next::Nothing, Next::Fetch)
+    }
+
+    /// The key of `route` when it should be fetched: it has an origin, and no answer is
+    /// known or awaited.
+    fn due(&self, route: &Route) -> Option<Key> {
+        let key = self.key(route)?;
+        let asked = self.requests.values().any(|k| *k == key);
+        (!asked && !self.cache.contains_key(&key)).then_some(key)
+    }
+
+    /// The fetch of `key` started as `request`.
+    pub fn started(&mut self, request: RequestId, key: Key) {
+        self.requests.insert(request, key);
+    }
+
+    /// The fetch of `key` could not start: `why` is its answer until the route is searched
+    /// again. Returns whether the search's tile shows it.
+    pub fn failed(&mut self, key: Key, why: String) -> bool {
+        self.cache.insert(key, Err(why));
+        self.is_pending(key)
+    }
+
+    /// Whether `request` is a route's.
+    pub fn asked(&self, request: RequestId) -> bool {
+        self.requests.contains_key(&request)
+    }
+
+    /// The answer to `request`: kept for its route. `None` when the request is not a
+    /// route's, else whether the search's tile shows it.
+    pub fn answered(
+        &mut self,
+        request: RequestId,
+        answer: Result<(f64, f64), String>,
+    ) -> Option<bool> {
+        let key = self.requests.remove(&request)?;
+        self.cache.insert(key, answer);
+        Some(self.is_pending(key))
+    }
+
+    fn is_pending(&self, key: Key) -> bool {
+        self.pending.and_then(|route| self.key(&route)) == Some(key)
+    }
+
+    /// The launcher told where the computer is, asked or not (`Err`: it does not know).
+    /// Returns the route to fetch, when the pending one waited for it, and whether the
+    /// search's tile changes (its route starts at the location).
+    pub fn located(&mut self, answer: Result<Point, String>) -> (Option<Key>, bool) {
+        self.here = Some(answer);
+        let Some(route) = self.pending.filter(|route| route.from.is_none()) else {
+            return (None, false);
+        };
+        let waited = std::mem::take(&mut self.locating);
+        (waited.then(|| self.due(&route)).flatten(), true)
+    }
+
+    /// What the search tile of `route` shows as its result: the travel time and road
+    /// distance, why there is none, `Location unknown`, or [`WAITING`].
+    pub fn shown(&self, route: &Route) -> String {
+        let Some(key) = self.key(route) else {
+            let unknown = matches!(self.here, Some(Err(_)));
+            return if unknown { "Location unknown" } else { WAITING }.into();
+        };
+        match self.cache.get(&key) {
+            Some(Ok((seconds, metres))) => format(*seconds, *metres),
+            Some(Err(why)) => why.clone(),
+            None => WAITING.into(),
+        }
+    }
+
+    /// What Copy Result copies for `route`: the travel time once fetched, else the
+    /// straight-line distance, else what the tile shows.
+    pub fn copied(&self, route: &Route) -> String {
+        let fetched = self.key(route).and_then(|key| self.cache.get(&key));
+        match (fetched, self.origin(route)) {
+            (Some(Ok((seconds, metres))), _) => format(*seconds, *metres),
+            (_, Some(from)) => km_text(places::km(from, route.to)),
+            (_, None) => self.shown(route),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OK: &[u8] = br#"{"code":"Ok","routes":[{"duration":38824.3,"distance":1050893.2}]}"#;
+    const PARIS: Point = (48.8566, 2.3522);
+    const BERLIN: Point = (52.52, 13.405);
+
+    fn by_car(from: Option<Point>) -> Route {
+        Route {
+            from,
+            to: BERLIN,
+            mode: Mode::Car,
+        }
+    }
+
+    #[test]
+    fn answers_are_read() {
+        assert_eq!(parse(200, OK), Ok((38824.3, 1050893.2)));
+        assert_eq!(
+            parse(200, br#"{"code":"NoRoute","routes":[]}"#),
+            Err("No route".into())
+        );
+        // The code says it whatever the status (an OSRM error may come with a 4xx).
+        assert_eq!(
+            parse(400, br#"{"code":"NoRoute","message":"Impossible route"}"#),
+            Err("No route".into())
+        );
+        assert_eq!(parse(503, b""), Err("Routing server error 503".into()));
+        assert_eq!(
+            parse(400, br#"{"code":"InvalidQuery"}"#),
+            Err("Routing server error 400".into())
+        );
+        assert_eq!(
+            parse(200, b"<html>"),
+            Err("Routing server error 200".into())
+        );
+    }
+
+    #[test]
+    fn times_and_distances_are_written() {
+        assert_eq!(format(38824.3, 1050893.2), "10 h 47 min · 1 051 km");
+        assert_eq!(format(1500.0, 4200.0), "25 min · 4.2 km");
+        assert_eq!(format(1500.0, 18_000.0), "25 min · 18 km");
+        assert_eq!(format(7200.0, 150_000.0), "2 h · 150 km");
+        assert_eq!(format(10.0, 50.0), "< 1 min · 0.1 km");
+    }
+
+    #[test]
+    fn the_request_names_longitude_first() {
+        assert_eq!(
+            url(Mode::Car, PARIS, BERLIN),
+            "https://routing.openstreetmap.de/routed-car/route/v1/driving/2.3522,48.8566;13.405,52.52?overview=false"
+        );
+        assert!(url(Mode::Bike, PARIS, BERLIN).contains("/routed-bike/"));
+        assert!(url(Mode::Foot, PARIS, BERLIN).contains("/routed-foot/"));
+        // Rounded to 4 decimals, as the cache keys.
+        let near = (48.856_614_9, 2.352_221_9);
+        assert_eq!(url(Mode::Car, near, BERLIN), url(Mode::Car, PARIS, BERLIN));
+        assert_eq!(
+            Key::new(Mode::Car, near, BERLIN).url(),
+            url(Mode::Car, PARIS, BERLIN)
+        );
+        assert_eq!(USER_AGENT, "tomakast-calc/0.1.0");
+    }
+
+    #[test]
+    fn a_route_is_fetched_once_its_search_rests() {
+        let mut t = Travel::default();
+        let route = by_car(Some(PARIS));
+        assert!(t.searched(Some(route)));
+        assert_eq!(t.shown(&route), WAITING);
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        assert_eq!(key.url(), url(Mode::Car, PARIS, BERLIN));
+        t.started(7, key);
+        assert!(t.asked(7));
+        // Asked already: another rest fetches nothing.
+        assert!(t.searched(Some(route)));
+        assert_eq!(t.rested(), Next::Nothing);
+        assert_eq!(t.answered(8, Ok((1.0, 1.0))), None);
+        assert_eq!(t.answered(7, parse(200, OK)), Some(true));
+        assert_eq!(t.shown(&route), "10 h 47 min · 1 051 km");
+        assert_eq!(t.copied(&route), "10 h 47 min · 1 051 km");
+        // Known: a new search needs no rest.
+        assert!(!t.searched(Some(route)));
+        assert_eq!(t.rested(), Next::Nothing);
+    }
+
+    #[test]
+    fn an_answer_for_another_route_redraws_nothing() {
+        let mut t = Travel::default();
+        let route = by_car(Some(PARIS));
+        t.searched(Some(route));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key);
+        t.searched(None);
+        assert_eq!(t.rested(), Next::Nothing);
+        assert_eq!(t.answered(1, parse(200, OK)), Some(false));
+        // Kept all the same.
+        assert!(!t.searched(Some(route)));
+    }
+
+    #[test]
+    fn a_failure_shows_and_is_retried_on_the_next_search() {
+        let mut t = Travel::default();
+        let route = by_car(Some(PARIS));
+        t.searched(Some(route));
+        let Next::Fetch(key) = t.rested() else {
+            panic!("a fetch");
+        };
+        t.started(1, key);
+        assert_eq!(t.answered(1, parse(503, b"")), Some(true));
+        assert_eq!(t.shown(&route), "Routing server error 503");
+        // Copy falls back to the straight-line distance.
+        assert!(t.copied(&route).ends_with(" km"), "{}", t.copied(&route));
+        assert!(t.searched(Some(route)));
+        assert_eq!(t.shown(&route), WAITING);
+        assert_eq!(t.rested(), Next::Fetch(key));
+        assert!(t.failed(key, "Routing request failed".into()));
+        assert_eq!(t.shown(&route), "Routing request failed");
+    }
+
+    #[test]
+    fn a_route_from_here_asks_the_location_once_per_rest() {
+        let mut t = Travel::default();
+        let route = by_car(None);
+        assert!(t.searched(Some(route)));
+        assert_eq!(t.shown(&route), WAITING);
+        assert_eq!(t.copied(&route), WAITING);
+        assert_eq!(t.rested(), Next::Locate);
+        let (fetch, redraw) = t.located(Ok(PARIS));
+        assert!(redraw);
+        assert_eq!(fetch, Some(Key::new(Mode::Car, PARIS, BERLIN)));
+        // A location told unasked changes the tile but fetches nothing.
+        assert_eq!(t.located(Ok(PARIS)), (None, true));
+        // No location: the tile says so.
+        assert!(t.searched(Some(route)));
+        assert_eq!(t.rested(), Next::Locate);
+        assert_eq!(t.located(Err("no fix".into())), (None, true));
+        assert_eq!(t.shown(&route), "Location unknown");
+        // Without a route searched, a location changes nothing.
+        t.searched(None);
+        assert_eq!(t.located(Ok(PARIS)), (None, false));
+    }
+}

@@ -12,11 +12,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use support::harness::{
     Harness, PluginSetup, home_entry, loaded_plugin, offline, plugin_harness, plugin_harness_with,
 };
+use tomakast_core::strip::VisibleTile;
 use tomakast_core::widget::{Frame, NodeKind, Params, WidgetEvent, params};
 use tomakast_core::{Effect, LineAnnotation, ListView, ScratchpadView, Toast, View, ViewEvent};
 use tomakast_plugin_host::{
-    Decision, Grant, GrantDecision, Package, Permissions, PreferencesHandle, Responder,
-    WidgetGrant, decide,
+    Decision, Fix, Grant, GrantDecision, Observer, Package, Permissions, PreferencesHandle,
+    Responder, WidgetGrant, decide,
 };
 
 const ID: &str = "calc";
@@ -2214,7 +2215,8 @@ fn calc_asks_for_web_requests_and_timers() {
             "Copy text to the clipboard",
             "Run timers in the background",
             "See what you type in the launcher search",
-            "Make web requests to open.er-api.com, api.coingecko.com",
+            "Know your approximate location (within about 10 km)",
+            "Make web requests to open.er-api.com, api.coingecko.com, routing.openstreetmap.de",
         ]
     );
     // An approval of the set calc held before (another content hash) is asked again.
@@ -2315,4 +2317,162 @@ fn refresh_now_tells_when_it_fails() {
         "{:?}",
         told[0]
     );
+}
+
+const OSRM: &str = "https://routing.openstreetmap.de/";
+const OSRM_BODY: &str = r#"{"code":"Ok","routes":[{"duration":38824.3,"distance":1050893.2}]}"#;
+
+/// Settles for up to 5 s until `done` holds.
+fn settle_until(calc: &mut Harness, what: &str, mut done: impl FnMut(&mut Harness) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(calc) {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        calc.settle(Duration::from_millis(10));
+    }
+}
+
+/// The OSRM requests calc made, with the headers it set.
+type Routes = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+
+/// Calc with fresh rates (it fetches none at start), whose OSRM requests are answered with
+/// [`OSRM_BODY`] and recorded, on a computer at `here` (`None`: one that cannot tell).
+fn routed(here: Option<(f64, f64)>) -> (Harness, Routes) {
+    let seen = Routes::default();
+    let log = Arc::clone(&seen);
+    let observer: Observer = Arc::new(move |url: &str, headers: &[(String, String)]| {
+        if url.starts_with(OSRM) {
+            log.lock().unwrap().push((url.into(), headers.to_vec()));
+        }
+    });
+    let responder: Responder = Arc::new(|_: &str, url: &str| {
+        if url.starts_with(OSRM) {
+            Ok((200, OSRM_BODY.into()))
+        } else {
+            Err("offline".into())
+        }
+    });
+    let seed = seeded_rates(60)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let calc = plugin_harness_with(
+        ID,
+        PluginSetup {
+            seed,
+            responder,
+            ..PluginSetup::default()
+        },
+        |plugin| {
+            let plugin = plugin.with_http_observer(observer);
+            match here {
+                Some((latitude, longitude)) => plugin.with_location(Arc::new(move || {
+                    Ok(Fix {
+                        latitude,
+                        longitude,
+                        accuracy_km: 11,
+                    })
+                })),
+                None => plugin,
+            }
+        },
+    );
+    (calc, seen)
+}
+
+/// A travel time: the search tile shows `…`, the route is fetched once the query has rested
+/// 300 ms, with calc's own user agent, and the tile is redrawn with the answer, which Enter
+/// copies. Searched again, the answer is known: nothing more is fetched.
+#[test]
+fn travel_time_fetches_after_rest() {
+    let (mut calc, seen) = routed(None);
+    let query = "time from Paris to Berlin by car";
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("…"), "{tile:?}");
+    assert!(seen.lock().unwrap().is_empty());
+    let waiting = calc.drawn("…", query);
+    assert_eq!(texts(&waiting)[3], "Driving");
+    // On screen, as the UI's frame clock has it: from now on the tile renders only when
+    // calc asks it to draw again.
+    let visible = [VisibleTile {
+        key: calc.tile(ANSWER),
+        focused: None,
+        pointer: None,
+    }];
+    settle_until(&mut calc, "the first frame on screen", |calc| {
+        !calc.core.widget_tick(Instant::now(), &visible)
+    });
+    settle_until(&mut calc, "the request", |_| {
+        !seen.lock().unwrap().is_empty()
+    });
+    let fetched = "10 h 47 min · 1 051 km";
+    let caption = texts(&waiting)[1].to_owned();
+    assert!(caption.ends_with(" km in a straight line"), "{caption}");
+    settle_until(&mut calc, "the redraw", |calc| {
+        calc.core.widget_tick(Instant::now(), &visible);
+        calc.frame(ANSWER)
+            .is_some_and(|frame| texts(&frame)[..] == [query, &caption, fetched, "Driving"])
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (url, headers) = &requests[0];
+    assert!(
+        url.starts_with("https://routing.openstreetmap.de/routed-car/route/v1/driving/2.")
+            && url.contains(";13.")
+            && url.ends_with("?overview=false"),
+        "{url}"
+    );
+    assert!(
+        headers.contains(&("user-agent".into(), "tomakast-calc/0.1.0".into())),
+        "{headers:?}"
+    );
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    let effects = calc.widget_event(ANSWER, copy).unwrap();
+    assert_eq!(effects, [Effect::CopyText(fetched.into())]);
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some(fetched));
+    calc.settle(Duration::from_millis(400));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// `time to …` starts where the computer is: calc asks the launcher once the query rests,
+/// then fetches from there. Without a location the tile says so.
+#[test]
+fn travel_time_from_here_asks_the_location() {
+    let (mut calc, seen) = routed(Some((48.86, 2.35)));
+    let query = "time to Berlin by car";
+    calc.search_answer(query);
+    let fetched = "10 h 47 min · 1 051 km";
+    settle_until(&mut calc, "the answer", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == fetched)
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0]
+            .0
+            .starts_with(&format!("{OSRM}routed-car/route/v1/driving/2."))
+            && requests[0].0.contains(";13."),
+        "{}",
+        requests[0].0
+    );
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    assert_eq!(
+        calc.widget_event(ANSWER, copy).unwrap(),
+        [Effect::CopyText(fetched.into())]
+    );
+
+    let (mut calc, seen) = routed(None);
+    calc.search_answer(query);
+    settle_until(&mut calc, "the tile saying so", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "Location unknown")
+    });
+    assert!(seen.lock().unwrap().is_empty());
 }

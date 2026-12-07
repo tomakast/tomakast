@@ -24,7 +24,8 @@ search = true
 storage = true
 clipboard = true
 timers = true
-http = ["open.er-api.com", "api.coingecko.com"]
+location = true
+http = ["open.er-api.com", "api.coingecko.com", "routing.openstreetmap.de"]
 
 [[widgets]]
 id = "answer"
