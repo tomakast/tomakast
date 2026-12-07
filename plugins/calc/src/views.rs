@@ -163,7 +163,8 @@ fn result_caption(value: &Value) -> &'static str {
     match value {
         Value::Num {
             unit: Some(unit), ..
-        } => dim_words(unit.dim),
+        }
+        | Value::Mixed { unit, .. } => dim_words(unit.dim),
         Value::Moment(_) => "Date and time",
         Value::Span(..) => "Week",
         Value::Color(_) => "Color",
@@ -190,6 +191,7 @@ pub fn dim_words(dim: Dim) -> &'static str {
         Dim::Frequency => "Frequency",
         Dim::DataRate => "Data rate",
         Dim::Fuel => "Fuel economy",
+        Dim::Pace => "Pace",
         Dim::Angle => "Angle",
         Dim::Currency => "Currency",
     }
@@ -721,6 +723,7 @@ mod tests {
             (Dim::Frequency, "Frequency"),
             (Dim::DataRate, "Data rate"),
             (Dim::Fuel, "Fuel economy"),
+            (Dim::Pace, "Pace"),
         ] {
             assert_eq!(dim_words(dim), words);
         }

@@ -9,7 +9,7 @@ use super::parser::{self, ColorFn, Expr, Func, FuncN, Op, Phrase, Target};
 use super::time::{self, Moment};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
-use super::{Base, Context, Value};
+use super::{Base, Context, Parts, Value};
 
 /// What a line can see: earlier assignments and the previous result.
 #[derive(Default)]
@@ -142,9 +142,12 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             Some((n, unit)) => with_unit((n / step).round() * step, unit),
             None => Err("'to nearest' needs a number".into()),
         },
-        Expr::Convert(inner, Target::Zone(zone)) if relative_day(env, inner).is_some() => {
+        Expr::Convert(inner, target)
+            if relative_day(env, inner).is_some() && target_zone(*target).is_some() =>
+        {
             let offset = relative_day(env, inner).expect("checked by the guard");
-            Ok(Value::Moment(time::day_in(ctx, offset, *zone)?))
+            let zone = target_zone(*target).expect("checked by the guard");
+            Ok(Value::Moment(time::day_in(ctx, offset, zone)?))
         }
         Expr::Convert(inner, target) => convert(ctx, eval(env, ctx, inner)?, *target),
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
@@ -445,13 +448,34 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
             Some((n, None)) => percent(n),
             _ => Err(PERCENT_PLAIN.into()),
         },
-        (Target::Fraction { improper }, _) => match quantity {
-            Some((number, None)) => {
-                format::fraction(number, improper).map_err(|()| "no simple fraction")?;
-                Ok(Value::Fraction { number, improper })
-            }
-            _ => Err("a fraction needs a plain number".into()),
+        (Target::Fraction { improper }, _) => fraction(quantity, improper),
+        // `90 s to mixed`; a plain number is a mixed fraction, as it always was.
+        (Target::Mixed(Parts::Auto), _) => match quantity {
+            Some((_, None)) => fraction(quantity, false),
+            Some((number, Some(unit))) if unit.dim == Dim::Time => Ok(Value::Mixed {
+                number,
+                unit,
+                parts: Parts::Auto,
+            }),
+            _ => Err("mixed needs a duration".into()),
         },
+        // `100 months in years and months`: the value in the first unit, shown in parts.
+        (Target::Mixed(parts @ Parts::Units([Some(first), ..])), _) => {
+            match convert(ctx, value, Target::Unit(first))? {
+                Value::Num {
+                    number,
+                    unit: Some(unit),
+                } => Ok(Value::Mixed {
+                    number,
+                    unit,
+                    parts,
+                }),
+                _ => Err(format!("cannot convert a date to {}", first.name)),
+            }
+        }
+        (Target::Mixed(Parts::Units([None, ..])), _) => {
+            unreachable!("the parser gives the first unit")
+        }
         (Target::Sci, _) => match quantity {
             Some((n, None)) => Ok(Value::Sci(n)),
             _ => Err("scientific notation needs a plain number".into()),
@@ -465,9 +489,10 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
         (Target::Date, Value::Color(_)) => of_color("a date"),
         (Target::Unix, Value::Color(_)) => of_color("unix"),
         (Target::Base(base), _) => to_base(value, base),
-        (Target::Unit(to), Value::Moment(_)) => {
-            Err(format!("cannot convert a date to {}", to.name))
-        }
+        (Target::Unit(to), Value::Moment(_)) => match target_zone(target) {
+            Some(zone) => convert(ctx, value, Target::Zone(zone)),
+            None => Err(format!("cannot convert a date to {}", to.name)),
+        },
         (Target::Unit(to), _) => {
             let Some((number, Some(unit))) = quantity else {
                 return Err(from(to.name));
@@ -503,6 +528,28 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
         },
         (Target::Unix, Value::Moment(m)) => plain(m.unix as f64),
         (Target::Unix, _) => Err(from("unix")),
+    }
+}
+
+/// The zone a target names for a date: a zone, or a data unit whose name is also one
+/// (`now in gb`: lower-case `gb` is a gigabyte, but a date in it is Britain, as it was
+/// before the data sizes took the name).
+fn target_zone(target: Target) -> Option<ZoneId> {
+    match target {
+        Target::Zone(zone) => Some(zone),
+        Target::Unit(unit) if unit.dim == Dim::Data => zones::find(unit.name),
+        _ => None,
+    }
+}
+
+/// `as fraction`, `as improper`: a plain number shown as a fraction.
+fn fraction(quantity: Option<Quantity>, improper: bool) -> Result<Value, String> {
+    match quantity {
+        Some((number, None)) => {
+            format::fraction(number, improper).map_err(|()| "no simple fraction")?;
+            Ok(Value::Fraction { number, improper })
+        }
+        _ => Err("a fraction needs a plain number".into()),
     }
 }
 
@@ -641,7 +688,7 @@ type Quantity = (f64, Option<Unit>);
 /// unit: litres per 100 km, an area (`8 l/100km * 250 km` is `20 l`).
 fn fuel_as_area((n, unit): Quantity, other: Option<Unit>) -> Quantity {
     match (unit, other) {
-        (Some(u), Some(o)) if u.inverse && o.dim != u.dim => {
+        (Some(u), Some(o)) if u.dim == Dim::Fuel && u.inverse && o.dim != u.dim => {
             let mm2 = units::lookup("mm2").expect("`mm2` is in the table");
             (n / 100.0, Some(mm2))
         }

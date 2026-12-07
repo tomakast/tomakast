@@ -10,7 +10,8 @@
 //! duration (`monday in 3 weeks` adds it) and `to` between two clock times (`10pm to 2am`);
 //! `from` after a duration takes what binds tighter than `+ -` (`3 days from now`). The
 //! phrase and date words are soft: they are a phrase only where the words around them make
-//! one, and a variable of the same name everywhere else.
+//! one, and a variable of the same name everywhere else. A number with a unit directly
+//! followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one value.
 
 use super::color::{self, Form};
 use super::currency;
@@ -18,7 +19,7 @@ use super::lexer::Tok;
 use super::time::{self, Current, Which};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
-use super::{Base, Value};
+use super::{Base, Parts, Value};
 
 /// The deepest expression tree that is evaluated, and the deepest the parser recurses.
 /// Every node counts: operators, `%`, unary minus, calls and `in` conversions; parentheses
@@ -408,10 +409,13 @@ pub enum Target {
     },
     /// `as sci`, `in scientific`.
     Sci,
+    /// `to mixed`, `to timespan` (a duration in parts, or a plain number as a mixed
+    /// fraction) and `in h and min`.
+    Mixed(Parts),
 }
 
 /// The targets named by a keyword, which come before units and zones.
-const TARGET_WORDS: [(&str, Target); 17] = [
+const TARGET_WORDS: [(&str, Target); 18] = [
     ("hex", Target::Base(Some(Base::HEX))),
     ("bin", Target::Base(Some(Base::BIN))),
     ("oct", Target::Base(Some(Base::OCT))),
@@ -425,7 +429,8 @@ const TARGET_WORDS: [(&str, Target); 17] = [
     ("hsl", Target::Color(Form::Hsl)),
     ("oklch", Target::Color(Form::Oklch)),
     ("fraction", Target::Fraction { improper: false }),
-    ("mixed", Target::Fraction { improper: false }),
+    ("mixed", Target::Mixed(Parts::Auto)),
+    ("timespan", Target::Mixed(Parts::Auto)),
     ("improper", Target::Fraction { improper: true }),
     ("sci", Target::Sci),
     ("scientific", Target::Sci),
@@ -600,9 +605,12 @@ fn split_times(toks: Vec<Tok>) -> Vec<Tok> {
 }
 
 /// `km / h` and `m/s` are speed units: `Ident(a) Slash Ident(b)` becomes `Ident("a/b")` when
-/// that is a unit. `10 km / 500 m` stays a ratio.
+/// that is a unit. `10 km / 500 m` stays a ratio. `sq ft`, `square meters`, `cu ft` and
+/// `cubic inches` are the area or volume unit of the length, after a number, a multiplier
+/// or a conversion word only, and not before `in <unit>`, so that a variable `square` stays
+/// one (`square in cm`, `2 square in cm`).
 fn merge_compound_units(toks: Vec<Tok>) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(toks.len());
+    let mut out: Vec<Tok> = Vec::with_capacity(toks.len());
     let mut i = 0;
     while i < toks.len() {
         if let [Tok::Ident(a), Tok::Slash, Tok::Ident(b)] = &toks[i..toks.len().min(i + 3)] {
@@ -613,10 +621,48 @@ fn merge_compound_units(toks: Vec<Tok>) -> Vec<Tok> {
                 continue;
             }
         }
+        if let [Tok::Ident(word), Tok::Ident(length)] = &toks[i..toks.len().min(i + 2)]
+            && let Some(name) = power_of_length(word, length)
+            && match out.last() {
+                Some(Tok::Num(..)) => true,
+                Some(Tok::Ident(w)) => {
+                    matches!(w.as_str(), "in" | "to" | "as") || multiplier_word(w).is_some()
+                }
+                _ => false,
+            }
+            && !(length == "in" && conversion_word_before(toks.get(i + 2)))
+        {
+            out.push(Tok::Ident(name));
+            i += 2;
+            continue;
+        }
         out.push(toks[i].clone());
         i += 1;
     }
     out
+}
+
+/// Whether `tok`, after an `in`, is a unit that makes the `in` a conversion word
+/// (`2 square in cm` with a variable `square`), as in [`split_inch_conversion`].
+fn conversion_word_before(tok: Option<&Tok>) -> bool {
+    matches!(tok, Some(Tok::Ident(u)) if u != "in" && units::lookup(u).is_some())
+}
+
+/// The name of the area (`sq`, `square`) or volume (`cu`, `cubic`) unit of a length:
+/// `sq ft`, `cu in` for the imperial ones that have such a name, `m2`, `cm3` otherwise.
+fn power_of_length(word: &str, length: &str) -> Option<String> {
+    let (short, power) = match word {
+        "sq" | "square" => ("sq", 2),
+        "cu" | "cubic" => ("cu", 3),
+        _ => return None,
+    };
+    let length = units::lookup(length).filter(|u| u.dim == Dim::Length)?;
+    [
+        format!("{short} {}", length.name),
+        format!("{}{power}", length.name),
+    ]
+    .into_iter()
+    .find(|name| units::lookup(name).is_some())
 }
 
 /// `12 in cm` means inches converted to centimetres, since a plain number cannot be converted.
@@ -1072,7 +1118,37 @@ impl Parser<'_> {
             None => return Err(format!("unknown unit '{name}'")),
         };
         self.pos += len;
-        Ok(target)
+        match target {
+            Target::Unit(first) if self.words_at(0, &["and"]) => self.parts(first),
+            _ => Ok(target),
+        }
+    }
+
+    /// After `in h`: `and min`, and maybe `and s`; the units of one dimension, largest
+    /// first, that a value is shown in.
+    fn parts(&mut self, first: Unit) -> Result<Target, String> {
+        let mut parts = [Some(first), None, None];
+        let mut prev = first;
+        for part in &mut parts[1..] {
+            if !self.words_at(0, &["and"]) {
+                break;
+            }
+            let unit = match self.toks.get(self.pos + 1) {
+                Some(Tok::Ident(name)) => units::lookup(name),
+                _ => None,
+            }
+            .ok_or("expected a unit after 'and'")?;
+            self.pos += 2;
+            if unit.dim != first.dim || first.inverse || first.offset != 0.0 {
+                return Err(format!("cannot mix {} and {}", first.name, unit.name));
+            }
+            if unit.factor >= prev.factor {
+                return Err("put the larger unit first".into());
+            }
+            *part = Some(unit);
+            prev = unit;
+        }
+        Ok(Target::Mixed(Parts::Units(parts)))
     }
 
     /// Whether the next token is `in` and the words after it name a target that is not a
@@ -1137,6 +1213,15 @@ impl Parser<'_> {
                 (Expr::Lit(Value::Color(color)), 1)
             }
             Some(Tok::Num(number, text)) => self.after_number(number, &text)?,
+            Some(Tok::Clock(minutes, seconds, _)) if self.pace_unit().is_some() => {
+                let unit = self.pace_unit().expect("checked by the guard");
+                self.pos += 1;
+                if seconds > 59 {
+                    return Err("not a pace".into());
+                }
+                let number = f64::from(minutes) + f64::from(seconds) / 60.0;
+                (Expr::Lit(Value::with_unit(number, Some(unit))), 1)
+            }
             Some(Tok::Clock(hour, minute, _)) => self.clock(hour, minute)?,
             Some(Tok::Stamp(seconds, offset, _)) => (
                 Expr::Stamp {
@@ -1155,6 +1240,17 @@ impl Parser<'_> {
             None => return Err("expected a value at the end of the line".into()),
         };
         self.postfix(e, depth)
+    }
+
+    /// A pace in minutes at the cursor (`min/km`, `min/mi`), which a clock before it
+    /// (`5:30 min/km`) counts in minutes and seconds.
+    fn pace_unit(&self) -> Option<Unit> {
+        match self.peek() {
+            Some(Tok::Ident(name)) => {
+                units::lookup(name).filter(|u| u.dim == Dim::Pace && u.name.starts_with("min/"))
+            }
+            _ => None,
+        }
     }
 
     /// Any number of `%` and `!` after a value; they bind tighter than `^` (`2^3!` is 2^6).
@@ -1197,12 +1293,20 @@ impl Parser<'_> {
             return Ok((Expr::Lit(Value::plain(number)), 1));
         }
         if let Some(unit) = units::lookup(word).or_else(|| currency::lookup(word)) {
+            // `1 h 30 min`, `6 ft 2 in`: the sum of the quantities written one after another;
+            // not of money, and not after the word `in`, which before a number reads as a
+            // broken conversion (`5 in 3 kg`).
+            let sums = unit.dim != Dim::Currency && word != "in";
             self.pos += 1;
-            let value = Expr::Lit(Value::with_unit(number, Some(unit)));
-            if unit.dim == Dim::Time {
-                return self.after_duration(value);
+            let (mut value, mut depth) = (Expr::Lit(Value::with_unit(number, Some(unit))), 1);
+            while sums && let Some(part) = self.next_quantity() {
+                value = Expr::Bin(Op::Add, Box::new(value), Box::new(part));
+                depth = up(depth)?;
             }
-            return Ok((value, 1));
+            if unit.dim == Dim::Time {
+                return self.after_duration(value, depth);
+            }
+            return Ok((value, depth));
         }
         if matches!(word.as_str(), "am" | "pm") {
             let hour = match text.parse::<u8>() {
@@ -1218,9 +1322,29 @@ impl Parser<'_> {
         Ok((Expr::Lit(Value::plain(number)), 1))
     }
 
-    /// After a duration (`3 days`): `ago`, or `from` and the date it counts from (tighter
-    /// than `+ -`, so that `3 days from now in Tokyo` converts the date).
-    fn after_duration(&mut self, duration: Expr) -> Result<(Expr, usize), String> {
+    /// A number and a physical unit at the cursor (not a number before a conversion,
+    /// `in hex`), consumed: the next part of a sum such as `1 h 30 min`.
+    fn next_quantity(&mut self) -> Option<Expr> {
+        let Some(Tok::Num(number, text)) = self.peek() else {
+            return None;
+        };
+        let number = *number;
+        let unit = match self.toks.get(self.pos + 1) {
+            Some(Tok::Ident(name)) if !is_radix(text) => units::lookup(name)?,
+            _ => return None,
+        };
+        self.pos += 1;
+        if self.conversion_follows() {
+            self.pos -= 1;
+            return None;
+        }
+        self.pos += 1;
+        Some(Expr::Lit(Value::with_unit(number, Some(unit))))
+    }
+
+    /// After a duration (`3 days`) of tree depth `depth`: `ago`, or `from` and the date it
+    /// counts from (tighter than `+ -`, so that `3 days from now in Tokyo` converts the date).
+    fn after_duration(&mut self, duration: Expr, depth: usize) -> Result<(Expr, usize), String> {
         if self.words_at(0, &["ago"]) {
             self.pos += 1;
             let duration = Box::new(duration);
@@ -1229,16 +1353,16 @@ impl Parser<'_> {
                     duration,
                     ago: true,
                 },
-                2,
+                up(depth)?,
             ));
         }
         if self.words_at(0, &["from"]) && self.value_at(1) {
             self.pos += 1;
-            let (base, depth) = self.nested(|p| p.expr(3))?;
+            let (base, d) = self.nested(|p| p.expr(3))?;
             let e = Expr::Bin(Op::Add, Box::new(base), Box::new(duration));
-            return Ok((e, up(depth.max(1))?));
+            return Ok((e, up(d.max(depth))?));
         }
-        Ok((duration, 1))
+        Ok((duration, depth))
     }
 
     /// After `(`: an expression and the closing `)`.
@@ -1310,6 +1434,17 @@ impl Parser<'_> {
         }
         if let Some(found) = self.date_words(&name)? {
             return Ok(found);
+        }
+        // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
+        if name == "transfer" && self.value_at(0) && self.word_later("at", "") {
+            let (data, a) = self.nested(|p| p.expr(2))?;
+            self.expect_word("at")?;
+            let (rate, b) = self.nested(|p| p.expr(2))?;
+            let second = units::lookup("s").expect("`s` is a unit");
+            let time = Expr::Bin(Op::Div, Box::new(data), Box::new(rate));
+            let seconds = Expr::Convert(Box::new(time), Target::Unit(second));
+            let e = Expr::Convert(Box::new(seconds), Target::Mixed(Parts::Auto));
+            return Ok((e, up(up(up(a.max(b))?)?)?));
         }
         // `dec 31`: a month name is a date only before a day; alone it is a name.
         if let Some(month) = time::month(&name)

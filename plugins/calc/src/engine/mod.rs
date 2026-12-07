@@ -42,6 +42,22 @@ pub enum Value {
     Fraction { number: f64, improper: bool },
     /// A plain number shown in scientific notation (`1.5e6`).
     Sci(f64),
+    /// A quantity shown in parts (`2 h 25 min`, `6 ft 3 in`); its number and unit in
+    /// arithmetic, which drops the parts.
+    Mixed {
+        number: f64,
+        unit: Unit,
+        parts: Parts,
+    },
+}
+
+/// The units a [`Value::Mixed`] is shown in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Parts {
+    /// A duration in days, hours, minutes and seconds, the parts that are not zero.
+    Auto,
+    /// Two or three units of one dimension, largest first (`years and months`).
+    Units([Option<Unit>; 3]),
 }
 
 /// What an evaluation may know about the world: the current time, the user's zone and the
@@ -125,10 +141,12 @@ impl Value {
     }
 
     /// The number and unit an arithmetic operand stands for (`Based`, `Percent`, `Fraction`
-    /// and `Sci` are plain numbers); a moment or a colour is none.
+    /// and `Sci` are plain numbers, `Mixed` its number and unit); a moment or a colour is
+    /// none.
     pub fn quantity(&self) -> Option<(f64, Option<Unit>)> {
         match *self {
             Value::Num { number, unit } => Some((number, unit)),
+            Value::Mixed { number, unit, .. } => Some((number, Some(unit))),
             Value::Based { number, .. }
             | Value::Percent(number)
             | Value::Fraction { number, .. }
@@ -1198,6 +1216,10 @@ mod tests {
             format!("now{}", " + 1 day".repeat(500)),
             "15:00 ".repeat(200),
             "31 dec ".repeat(100),
+            "1 m ".repeat(200),
+            "6'".repeat(300),
+            "now in gb and mb".to_string(),
+            "today in gb and mb and kb".to_string(),
         ];
         let ctx = ctx();
         for input in &inputs {
@@ -1238,6 +1260,7 @@ mod tests {
             one(&format!("{}31 dec", "days until ".repeat(90))),
             "error: too deeply nested"
         );
+        assert_eq!(one(&"1 m ".repeat(200)), "error: too deeply nested");
     }
 
     #[test]
@@ -2178,9 +2201,12 @@ mod tests {
     /// as they were.
     #[test]
     fn unit_names_collide_with_nothing_new() {
-        // `GB` is also the IANA link for Britain; `Gb` (gigabit) joins it, and `now in gb`
-        // in lower case is still Britain.
-        const OLD: &[&str] = &["cup", "t", "ton", "tons", "min", "in", "c", "C", "GB", "Gb"];
+        // `GB` is also the IANA link for Britain; `Gb` (gigabit) and `gb` (gigabyte) join
+        // it, and `now in gb` is still Britain (a date converted to a data unit that names a
+        // zone is in that zone).
+        const OLD: &[&str] = &[
+            "cup", "t", "ton", "tons", "min", "in", "c", "C", "GB", "Gb", "gb",
+        ];
         let clashes: Vec<_> = units::all_names()
             .into_iter()
             .filter(|n| !OLD.contains(n))
@@ -2246,5 +2272,161 @@ mod tests {
         // reading's error.
         assert_eq!(one("issue #1234"), "error: unknown name 'issue'");
         assert_eq!(one("c = #fff + 1"), "error: cannot add a color");
+    }
+
+    #[test]
+    fn unit_conveniences() {
+        table(&[
+            ("6 ft 2 in", "6.166666667 ft"),
+            ("6 ft 2 in in cm", "187.96 cm"),
+            ("6'2\" in cm", "187.96 cm"),
+            ("6′2″ to m", "1.8796 m"),
+            ("5'11\" in cm", "180.34 cm"),
+            ("1 h 30 min", "1.5 h"),
+            ("2 kg 300 g", "2.3 kg"),
+            ("1 m 20 cm", "1.2 m"),
+            ("1 h 30 min + 10 min", "1.666666667 h"),
+            ("max(2 h 30 min, 200 min)", "200 min"),
+            ("200 sq ft in m2", "18.580608 m2"),
+            ("1 square meter in sq ft", "10.76391042 sq ft"),
+            ("2 cubic meters in l", "2000 l"),
+            ("1 cu ft in l", "28.31684659 l"),
+            ("1 tb in gb", "1000 GB"),
+            ("5 mb in kb", "40000 kbit"),
+            ("1 pb in tb", "1000 TB"),
+            ("100 months in years and months", "8 years 4 months"),
+            ("90 seconds to mixed", "1 min 30 s"),
+            ("145 min to timespan", "2 h 25 min"),
+            ("150 min in h and min", "2 h 30 min"),
+            ("6.25 ft in ft and in", "6 ft 3 in"),
+            ("1 h in min and s", "60 min"),
+            ("transfer 1 TB at 100 Mbps", "22 h 13 min 20 s"),
+            ("5:00 min/km in km/h", "12 km/h"),
+            ("13:24 min/mile in mph", "4.47761194 mph"),
+            ("12 km/h in min/km", "5:00 min/km"),
+            ("10 km/h in min/mi", "9:39 min/mi"),
+            ("491.67 rankine in C", "0 °C"),
+            ("1 fortnight in days", "14 days"),
+            ("1 decade in years", "10 years"),
+            ("1 century in years", "100 years"),
+            ("1 chain in yd", "22 yd"),
+            ("1 furlong in m", "201.168 m"),
+            ("1 nibble in bit", "4 bit"),
+            ("1 kg 2 m", "error: cannot add kg and m"),
+        ]);
+    }
+
+    /// The details around [`unit_conveniences`]: what the new forms do at their edges, and
+    /// the lines they must not change.
+    #[test]
+    fn unit_convenience_details() {
+        table(&[
+            // Sums chain, and a duration sum still takes `ago`, `from` and `in`.
+            ("1 h 30 min 15 s", "1.504166667 h"),
+            ("1 h 30 min ago", "Thu, 19 Nov 2026, 16:12 MSK"),
+            ("2 days 12 h from 1 dec", "Thu, 3 Dec 2026, 12:00 MSK"),
+            ("in 2 h 30 min", "Thu, 19 Nov 2026, 20:12 MSK"),
+            ("2 h 30 min in min", "150 min"),
+            ("5 km 3", "error: unexpected '3'"),
+            ("6\"", "6 in"),
+            ("\"6\"", "error: unexpected character '\"'"),
+            ("6 ' 2", "error: unexpected character '''"),
+            // Mixed forms: carries, zero parts, negatives, other dimensions.
+            ("72 in in ft and in", "6 ft"),
+            ("3600 s to mixed", "1 h"),
+            ("0 s to mixed", "0 s"),
+            ("90.5 s to mixed", "1 min 30.5 s"),
+            ("-90 s to mixed", "-1 min 30 s"),
+            ("1 day 2 h 3 min 4 s to mixed", "1 day 2 h 3 min 4 s"),
+            ("3 days to timespan", "3 days"),
+            ("0.9999999999999 h in h and min", "1 h"),
+            ("2.3 kg in kg and g", "2 kg 300 g"),
+            ("1 h in h and min and s", "1 h"),
+            ("10 km to mixed", "error: mixed needs a duration"),
+            ("now to mixed", "error: mixed needs a duration"),
+            ("1 h in km and m", "error: cannot convert h to km"),
+            ("1 h in min and h", "error: put the larger unit first"),
+            ("1 h in h and kg", "error: cannot mix h and kg"),
+            (
+                "(10) in h and min",
+                "error: cannot convert a plain number to h",
+            ),
+            ("(90 s to mixed) + 30 s", "120 s"),
+            ("transfer 1 GB at 1 MB/s in min", "16.66666667 min"),
+            (
+                "transfer 1 GB at 1 GB",
+                "error: cannot convert a plain number to s",
+            ),
+            // A plain number as `mixed` is still a fraction.
+            ("1.75 as mixed", "1 3/4"),
+            // Pace: inverse speed, printed in minutes and seconds.
+            ("5:30 min/km + 0:30 min/km", "6:00 min/km"),
+            ("300 s/km in min/km", "5:00 min/km"),
+            ("5 min/km in s/km", "300 s/km"),
+            ("4:59.9 min/km", "error: unexpected '.9'"),
+            (
+                "5:00 min/km * 10 km",
+                "error: cannot multiply min/km and km",
+            ),
+            ("1 km / 1 s", "1000 m/s"),
+            ("5:00 min/km in kg", "error: cannot convert min/km to kg"),
+            // Area and volume words, and the old squares that keep their names.
+            ("1 sq mi in km2", "2.58998811 km2"),
+            ("1 square kilometers in sq m", "1000000 m2"),
+            ("1 cubic inches in ml", "16.387064 ml"),
+            ("1 cubic feet in cu in", "1728 cu in"),
+            ("1 ft * 1 ft", "1 ft2"),
+            ("1 ft2 * 1 ft", "28.31684659 l"),
+            ("square root of 625", "25"),
+            // Lower-case data sizes; `gb` is still Britain after a date.
+            ("2 gb in mb", "2000 MB"),
+            ("1 kb in bit", "1000 bit"),
+            ("now in gb", "Thu, 19 Nov 2026, 14:42 GMT"),
+            // More units.
+            ("0 rankine in kelvin", "0 K"),
+            ("1 fortnight in weeks", "2 weeks"),
+            ("2 centuries in decades", "20 decades"),
+            ("1 furlong in chains", "10 chains"),
+            ("2 nibbles in B", "1 B"),
+        ]);
+        // A date in parts is an error, not a panic; `gb` is Britain's day too.
+        table(&[
+            ("now in gb and mb", "error: cannot convert a date to GB"),
+            ("5pm in GB and MB", "error: cannot convert a date to GB"),
+        ]);
+        assert_eq!(
+            run_at(
+                1_795_124_520,
+                "Europe/Moscow",
+                "today in gb\ntoday in London"
+            ),
+            ["Thu, 19 Nov 2026", "Thu, 19 Nov 2026"]
+        );
+        assert_eq!(
+            run("square = 5 m\n2 square in cm\n5 square in"),
+            ["square = 5 m", "1000 cm", "5 sq in"]
+        );
+        // The new words are soft.
+        assert_eq!(
+            run("transfer = 3\ntransfer * 2\nsq = 2\nsq * 3\ncu = 4\ncu + 1"),
+            ["transfer = 3", "6", "sq = 2", "6", "cu = 4", "5"]
+        );
+        assert_eq!(
+            run("square = 5 m\nsquare in cm\nand = 2\nand * 2"),
+            ["square = 5 m", "500 cm", "and = 2", "4"]
+        );
+        assert_eq!(
+            run("mb = 3\nmb * 2\nfortnight = 2\nfortnight + 1\nmixed = 1\nmixed + 1"),
+            ["mb = 3", "6", "fortnight = 2", "3", "mixed = 1", "2"]
+        );
+        // A sum and a mixed form answer in search.
+        assert_eq!(
+            eval_query("6'2\" in cm", &ctx()).map(|v| format(&v)),
+            Some("187.96 cm".into())
+        );
+        assert_eq!(
+            eval_query("transfer 1 TB at 100 Mbps", &ctx()).map(|v| format(&v)),
+            Some("22 h 13 min 20 s".into())
+        );
     }
 }
