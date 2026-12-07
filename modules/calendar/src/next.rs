@@ -45,9 +45,12 @@ fn items_for(next: &[Occurrence], env: &Env) -> Vec<Item> {
 
 /// The calendar's colour, else the calendar icon.
 pub fn calendar_icon(o: &Occurrence) -> Icon {
-    o.calendar
-        .color
-        .clone()
+    color_icon(o.calendar.color.clone())
+}
+
+/// `color` (`#rrggbb`) if it is one, else the calendar icon.
+pub fn color_icon(color: Option<String>) -> Icon {
+    color
         .map(Icon::Color)
         .filter(Icon::is_valid)
         .unwrap_or_else(|| Icon::Named("calendar".into()))

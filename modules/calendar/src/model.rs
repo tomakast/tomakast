@@ -40,3 +40,26 @@ pub struct Occurrence {
     pub declined: bool,
     pub open: OpenWith,
 }
+
+/// Calendar access the system grants (EventKit on macOS). Elsewhere, and outside the app
+/// bundle, it stays `NotDetermined`: nothing was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Access {
+    #[default]
+    NotDetermined,
+    /// Denied, restricted, or write-only: no events to read.
+    Denied,
+    Granted,
+}
+
+/// A calendar of the system's (EventKit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemCalendar {
+    /// EventKit's `calendarIdentifier`: the occurrences' `calendar.key`, the `hidden` entry.
+    pub id: String,
+    pub title: String,
+    /// The account (EventKit source) it belongs to: "iCloud", "Google", "On My Mac".
+    pub account: String,
+    /// `#rrggbb`; empty when the colour is unknown.
+    pub color: String,
+}

@@ -11,8 +11,8 @@ use tomakast_module_calendar::views::{
     add_link_view, calendars_view, detail_markdown, event_view, schedule_view,
 };
 use tomakast_module_calendar::{
-    Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus, Occurrence,
-    OpenWith, State, link_key, modules_with,
+    Access, Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus,
+    Occurrence, OpenWith, State, SystemCalendar, link_key, modules_with,
 };
 
 const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
@@ -593,4 +593,136 @@ fn escape_covers_line_starts_underscores_and_backslashes() {
     assert_eq!(escape("- a\n+ b\n= c"), "\\- a\\\n\\+ b\\\n\\= c");
     assert_eq!(escape("snake_case \\ done"), "snake\\_case \\\\ done");
     assert_eq!(escape("2026-12-07 a+b"), "2026-12-07 a+b");
+}
+
+// System calendars (EventKit on macOS): the views over `State.access`, `system_calendars` and
+// `system`, filled by hand here; no test reaches EventKit.
+
+thread_local! {
+    static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn record_open(url: &str) -> anyhow::Result<()> {
+    OPENED.with(|o| o.borrow_mut().push(url.to_owned()));
+    Ok(())
+}
+
+fn system_calendar(id: &str, title: &str, account: &str) -> SystemCalendar {
+    SystemCalendar {
+        id: id.into(),
+        title: title.into(),
+        account: account.into(),
+        color: "#ff8000".into(),
+    }
+}
+
+fn system_event(calendar: &str, title: &str, start: DateTime<Utc>) -> Occurrence {
+    let mut o = occ(title, title, start, 30);
+    o.id = format!("{calendar}:{title}:0");
+    o.calendar = CalendarRef {
+        key: calendar.into(),
+        name: "Home".into(),
+        color: Some("#ff8000".into()),
+    };
+    o
+}
+
+#[test]
+fn schedule_with_calendar_access_denied_opens_privacy_settings() {
+    let mut s = setup("");
+    with_state(&s.cal, |st| {
+        st.access = Access::Denied;
+        st.env.open = record_open;
+    });
+    let view = schedule(&s.cal);
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].title, "Allow Calendar Access");
+    let effects = chosen(&mut s.cal, "calendar/schedule", &view.rows[0].id, "open");
+    assert_eq!(effects, [Effect::CloseWindow]);
+    OPENED.with(|o| {
+        assert_eq!(
+            *o.borrow(),
+            ["x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"]
+        )
+    });
+}
+
+#[test]
+fn schedule_with_calendar_access_not_asked_offers_connect() {
+    let s = setup("");
+    with_state(&s.cal, |st| st.access = Access::NotDetermined);
+    assert_eq!(schedule(&s.cal).rows[0].title, "Connect a Calendar");
+}
+
+#[test]
+fn calendar_access_is_a_source() {
+    let s = setup("");
+    with_state(&s.cal, |st| st.access = Access::Granted);
+    assert_eq!(schedule(&s.cal).rows[0].title, "Nothing scheduled");
+    let start = Utc.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
+    with_state(&s.cal, |st| {
+        st.system = vec![system_event("CAL-1", "Dentist", start)]
+    });
+    let view = schedule(&s.cal);
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].title, "Dentist");
+    assert_eq!(view.rows[0].section.as_deref(), Some("Today"));
+}
+
+#[test]
+fn calendars_lists_system_calendars_by_account() {
+    let s = setup("");
+    inject(&s.cal);
+    with_state(&s.cal, |st| {
+        st.access = Access::Granted;
+        st.system_calendars = vec![
+            system_calendar("CAL-1", "Home", "iCloud"),
+            system_calendar("CAL-2", "Holidays", "Other"),
+        ];
+        st.settings.hidden.push("CAL-2".into());
+    });
+    let view = with_state(&s.cal, |st| calendars_view(st));
+    let system: Vec<_> = view.rows.iter().skip(2).collect();
+    assert_eq!(system.len(), 2);
+    assert_eq!(system[0].id, "system:CAL-1");
+    assert_eq!(system[0].title, "Home");
+    assert_eq!(system[0].section.as_deref(), Some("iCloud"));
+    assert_eq!(system[0].subtitle, None);
+    assert_eq!(system[0].icon, Some(Icon::Color("#ff8000".into())));
+    assert_eq!(action_ids(&system[0].actions), ["hide"]);
+    assert_eq!(system[1].section.as_deref(), Some("Other"));
+    assert_eq!(system[1].subtitle.as_deref(), Some("Hidden"));
+    assert_eq!(action_ids(&system[1].actions), ["show"]);
+}
+
+#[test]
+fn hiding_a_system_calendar_hides_its_events() {
+    let mut s = setup("");
+    let start = Utc.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
+    with_state(&s.cal, |st| {
+        st.access = Access::Granted;
+        st.system_calendars = vec![system_calendar("CAL-1", "Home", "iCloud")];
+        st.system = vec![system_event("CAL-1", "Dentist", start)];
+    });
+    let effects = chosen(&mut s.cal, "calendar/calendars", "system:CAL-1", "hide");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Toast(t) if t.kind == ToastKind::Error)),
+        "{effects:?}"
+    );
+    assert_eq!(
+        Settings::load(&s.config_file).unwrap().calendar.hidden,
+        ["CAL-1"]
+    );
+    with_state(&s.cal, |st| assert!(st.occurrences().is_empty()));
+    chosen(&mut s.cal, "calendar/calendars", "system:CAL-1", "show");
+    assert!(
+        Settings::load(&s.config_file)
+            .unwrap()
+            .calendar
+            .hidden
+            .is_empty()
+    );
+    with_state(&s.cal, |st| assert_eq!(st.occurrences().len(), 1));
 }

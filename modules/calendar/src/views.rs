@@ -12,8 +12,8 @@ use tomakast_core::{
 
 use crate::agenda::{schedule, time_range};
 use crate::fetch::link_key;
-use crate::model::Occurrence;
-use crate::next::{calendar_icon, event_actions};
+use crate::model::{Access, Occurrence};
+use crate::next::{calendar_icon, color_icon, event_actions};
 use crate::state::{State, link_host};
 
 /// View ids.
@@ -29,6 +29,13 @@ pub const LINK_FIELD: &str = "link";
 pub const ADD_ROW: &str = "add";
 /// The My Schedule row shown with no source at all.
 pub const CONNECT_ROW: &str = "connect";
+/// The My Schedule row shown with no source and calendar access denied.
+pub const ALLOW_ROW: &str = "allow-access";
+/// Prefix of a system calendar's Calendars row id; its `calendarIdentifier` follows.
+pub const SYSTEM_ROW: &str = "system:";
+/// Where calendar access is given back (System Settings, Privacy, Calendars).
+pub const PRIVACY_CALENDARS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars";
 
 fn action(id: &str, title: &str) -> Action {
     Action {
@@ -170,12 +177,13 @@ fn plain_row(id: &str, title: &str, subtitle: Option<&str>, actions: Vec<Action>
     }
 }
 
-/// Whether anything feeds the schedule: a link or a system calendar.
+/// Whether anything feeds the schedule: a link or the system's calendars.
 fn has_source(state: &State) -> bool {
-    !state.links.is_empty() || !state.system.is_empty()
+    !state.links.is_empty() || state.access == Access::Granted
 }
 
-/// My Schedule: the next seven days by section, or the one row that connects a calendar.
+/// My Schedule: the next seven days by section, or the one row that connects a calendar
+/// (or, with calendar access denied, opens the setting that gives it back).
 /// A row's id is `<day>/<occurrence id>`: a multi-day event is in each of its days.
 pub fn schedule_view(state: &State) -> ListView {
     let env = &state.env;
@@ -214,6 +222,13 @@ pub fn schedule_view(state: &State) -> ListView {
                 Some("No events in the next 7 days"),
                 vec![refresh_action()],
             )
+        } else if state.access == Access::Denied {
+            plain_row(
+                ALLOW_ROW,
+                "Allow Calendar Access",
+                Some("Let tomakast read your calendars in System Settings"),
+                vec![action("open", "Open System Settings")],
+            )
         } else {
             plain_row(
                 CONNECT_ROW,
@@ -242,8 +257,8 @@ fn ago(now: DateTime<Utc>, then: DateTime<Utc>) -> String {
     }
 }
 
-/// Calendars: the row that adds a link, then one row per link (by its `link_key`, never the
-/// link itself).
+/// Calendars: the row that adds a link, one row per link (by its `link_key`, never the link
+/// itself), then the system's calendars by account (Hide/Show only).
 pub fn calendars_view(state: &State) -> ListView {
     let now = (state.env.now)();
     let mut rows = vec![plain_row(
@@ -277,6 +292,24 @@ pub fn calendars_view(state: &State) -> ListView {
             accessories: vec![accessory],
             detail_markdown: None,
             actions: vec![toggle, action("remove", "Remove"), refresh_action()],
+        });
+    }
+    for calendar in &state.system_calendars {
+        let hidden = state.settings.hidden.contains(&calendar.id);
+        let toggle = if hidden {
+            action("show", "Show")
+        } else {
+            action("hide", "Hide")
+        };
+        rows.push(ListRow {
+            id: format!("{SYSTEM_ROW}{}", calendar.id),
+            section: Some(calendar.account.clone()).filter(|a| !a.is_empty()),
+            title: calendar.title.clone(),
+            subtitle: hidden.then(|| "Hidden".to_owned()),
+            icon: Some(color_icon(Some(calendar.color.clone()))),
+            accessories: Vec::new(),
+            detail_markdown: None,
+            actions: vec![toggle],
         });
     }
     list(CALENDARS_VIEW, "Calendars", "Filter calendars", rows, false)

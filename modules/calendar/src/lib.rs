@@ -3,11 +3,15 @@
 //! Two modules share one [`State`]: `calendar` publishes the commands and keeps the feeds
 //! fresh (a refresh thread, a minute tick); `calendar-next` holds only the next-event items,
 //! so the daemon can pin them to the top of Suggestions and keep them out of usage.
+//!
+//! EventKit is reached only through `system`, and only from the installed app bundle.
 
 pub mod agenda;
 pub mod fetch;
 pub mod ics;
 pub mod links_config;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod meeting;
 pub mod model;
 pub mod next;
@@ -16,6 +20,7 @@ pub mod state;
 pub mod views;
 pub mod widgets;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -31,7 +36,7 @@ use tomakast_core::{
 pub use fetch::{Cache, FetchError, LinkError, fetch, link_key, normalize_link};
 pub use ics::{Feed, parse_feed};
 pub use meeting::find_meeting;
-pub use model::{CalendarRef, Occurrence, OpenWith};
+pub use model::{Access, CalendarRef, Occurrence, OpenWith, SystemCalendar};
 pub use next::next_items;
 pub use refresh::Refresher;
 pub use state::{LinkStatus, Shared, State};
@@ -45,6 +50,8 @@ pub const NEXT_PROVIDER: &str = "calendar-next";
 pub const TICK: u64 = 1;
 /// Wake-up token of a finished refresh pass.
 pub const REFRESHED: u64 = 2;
+/// Wake-up token of the calendar access check at start (asked and answered, or known).
+pub const ACCESS: u64 = 3;
 
 /// The wall clock moved this much past an expected tick: the machine slept, refresh now.
 const SLEEP_JUMP: Duration = Duration::from_secs(2 * 60);
@@ -109,6 +116,7 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         calendars_open: false,
         unsent: Vec::new(),
         tiles: widgets::Memo::default(),
+        eventkit: false,
     };
     (calendar, NextEventModule { shared })
 }
@@ -131,6 +139,8 @@ pub struct CalendarModule {
     unsent: Vec<Effect>,
     /// What the Home tiles drew and were pressed on.
     tiles: widgets::Memo,
+    /// The system's calendars are read: macOS, in the app bundle, once started.
+    eventkit: bool,
 }
 
 impl CalendarModule {
@@ -185,7 +195,107 @@ impl CalendarModule {
         }
         !added.is_empty()
     }
+
+    /// Reads the system's calendar access, calendars and events again (EventKit, when in use).
+    fn read_system(&self) {
+        if !self.eventkit {
+            return;
+        }
+        let (window, hidden, tz) = {
+            let state = state::lock(&self.shared);
+            let hidden: BTreeSet<String> = state.settings.hidden.iter().cloned().collect();
+            (state::window(&state.env), hidden, state.env.tz)
+        };
+        let (access, calendars, events) = system::read(window, &hidden, tz);
+        let mut state = state::lock(&self.shared);
+        state.access = access;
+        state.system_calendars = calendars;
+        state.system = events;
+    }
 }
+
+/// The system's calendars: EventKit on macOS, in the app bundle only (outside one the prompt
+/// would be credited to the terminal). Elsewhere nothing.
+#[cfg(target_os = "macos")]
+mod system {
+    use std::collections::BTreeSet;
+    use std::ops::Range;
+    use std::time::Duration;
+
+    use chrono::{DateTime, Utc};
+    use tomakast_core::ModuleContext;
+
+    use crate::macos;
+    use crate::model::{Access, Occurrence, SystemCalendar};
+
+    /// How long the access thread waits for the prompt's answer; a later answer shows on the
+    /// next tick.
+    const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+
+    pub fn available() -> bool {
+        macos::in_app_bundle()
+    }
+
+    /// On a thread of its own (the request runs its run loop): asks for access when it was
+    /// never asked, then wakes the module with [`crate::ACCESS`] for the first read.
+    pub fn ask(ctx: ModuleContext) {
+        let spawned = std::thread::Builder::new()
+            .name("calendar-access".into())
+            .spawn(move || {
+                if macos::access() == Access::NotDetermined {
+                    let access = macos::request_access(ASK_TIMEOUT);
+                    tracing::info!(?access, "calendar: asked for calendar access");
+                }
+                ctx.wake(crate::ACCESS);
+            });
+        if let Err(err) = spawned {
+            tracing::error!(%err, "calendar: could not start the access thread");
+        }
+    }
+
+    pub fn read(
+        window: Range<DateTime<Utc>>,
+        hidden: &BTreeSet<String>,
+        tz: chrono_tz::Tz,
+    ) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
+        match macos::access() {
+            Access::Granted => (
+                Access::Granted,
+                macos::calendars(),
+                macos::occurrences(window, hidden, tz),
+            ),
+            access => (access, Vec::new(), Vec::new()),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use std::collections::BTreeSet;
+    use std::ops::Range;
+
+    use chrono::{DateTime, Utc};
+    use tomakast_core::ModuleContext;
+
+    use crate::model::{Access, Occurrence, SystemCalendar};
+
+    pub fn available() -> bool {
+        false
+    }
+
+    pub fn ask(_ctx: ModuleContext) {}
+
+    pub fn read(
+        _window: Range<DateTime<Utc>>,
+        _hidden: &BTreeSet<String>,
+        _tz: chrono_tz::Tz,
+    ) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
+        (Access::NotDetermined, Vec::new(), Vec::new())
+    }
+}
+
+/// A config write's outcome, with the toast to show after it.
+type Written = anyhow::Result<Option<Effect>>;
 
 fn toast(kind: ToastKind, title: &str) -> Effect {
     Effect::Toast(Toast {
@@ -249,7 +359,10 @@ impl CalendarModule {
         std::mem::take(&mut self.unsent)
     }
 
+    /// The links are fetched again; the system's events are read now, and show with the
+    /// refresh pass's view update.
     fn refresh(&self) -> Vec<Effect> {
+        self.read_system();
         if let Some(refresher) = &self.refresher {
             refresher.poke();
         }
@@ -262,6 +375,17 @@ impl CalendarModule {
         }
         if row_id == views::CONNECT_ROW {
             return vec![self.push_calendars()];
+        }
+        if row_id == views::ALLOW_ROW {
+            let open = state::lock(&self.shared).env.open;
+            return match open(views::PRIVACY_CALENDARS) {
+                Ok(()) => vec![Effect::CloseWindow],
+                Err(err) => vec![Effect::Toast(Toast {
+                    kind: ToastKind::Error,
+                    title: "Cannot open System Settings".into(),
+                    message: Some(format!("{err:#}")),
+                })],
+            };
         }
         let found = {
             let state = state::lock(&self.shared);
@@ -293,39 +417,28 @@ impl CalendarModule {
             "refresh" => return self.refresh(),
             _ => {}
         }
-        let status = state::lock(&self.shared)
-            .links
-            .iter()
-            .find(|s| link_key(&s.link) == row_id)
-            .cloned();
-        let Some(status) = status else {
-            let mut effects = self
-                .open_view(views::CALENDARS_VIEW)
-                .into_iter()
-                .collect::<Vec<_>>();
-            effects.push(toast(ToastKind::Error, "This calendar is gone"));
-            return effects;
-        };
-        let file = &self.config.config_file;
-        let done = match action_id {
-            "hide" => links_config::set_hidden(file, row_id, true).map(|()| None),
-            "show" => links_config::set_hidden(file, row_id, false).map(|()| None),
-            "remove" => links_config::remove_link(file, &status.link).map(|()| {
-                self.cache.remove(&status.link);
-                let name = status
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| state::link_host(&status.link));
-                Some(toast(ToastKind::Success, &format!("Removed {name}")))
-            }),
-            other => {
-                tracing::warn!(action = other, "calendar: unknown Calendars action");
-                return Vec::new();
+        let done = if let Some(id) = row_id.strip_prefix(views::SYSTEM_ROW) {
+            match action_id {
+                "hide" | "show" => {
+                    links_config::set_hidden(&self.config.config_file, id, action_id == "hide")
+                        .map(|()| None)
+                }
+                other => {
+                    tracing::warn!(action = other, "calendar: unknown Calendars action");
+                    return Vec::new();
+                }
+            }
+        } else {
+            match self.link_action(row_id, action_id) {
+                Ok(done) => done,
+                Err(reply) => return reply,
             }
         };
         match done {
             Ok(toast) => {
                 self.reload();
+                // A calendar shown again has no events in memory yet.
+                self.read_system();
                 next::publish(&mut state::lock(&self.shared));
                 // A reply's UpdateView reaches only the view that sent the event.
                 let mut effects: Vec<Effect> =
@@ -343,6 +456,41 @@ impl CalendarModule {
                 vec![toast(ToastKind::Error, "Cannot change the calendars")]
             }
         }
+    }
+
+    /// Hide, Show or Remove on a link's row: the config write's outcome with the toast to
+    /// show, or (`Err`) the whole reply when nothing is written.
+    fn link_action(&mut self, row_id: &str, action_id: &str) -> Result<Written, Vec<Effect>> {
+        let status = state::lock(&self.shared)
+            .links
+            .iter()
+            .find(|s| link_key(&s.link) == row_id)
+            .cloned();
+        let Some(status) = status else {
+            let mut effects = self
+                .open_view(views::CALENDARS_VIEW)
+                .into_iter()
+                .collect::<Vec<_>>();
+            effects.push(toast(ToastKind::Error, "This calendar is gone"));
+            return Err(effects);
+        };
+        let file = &self.config.config_file;
+        Ok(match action_id {
+            "hide" => links_config::set_hidden(file, row_id, true).map(|()| None),
+            "show" => links_config::set_hidden(file, row_id, false).map(|()| None),
+            "remove" => links_config::remove_link(file, &status.link).map(|()| {
+                self.cache.remove(&status.link);
+                let name = status
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| state::link_host(&status.link));
+                Some(toast(ToastKind::Success, &format!("Removed {name}")))
+            }),
+            other => {
+                tracing::warn!(action = other, "calendar: unknown Calendars action");
+                return Err(Vec::new());
+            }
+        })
     }
 
     /// The add-link form's submit: checks the link, fetches it and saves it once it parses as
@@ -504,6 +652,10 @@ impl Module for CalendarModule {
             move || wake.wake(REFRESHED),
         );
         self.ctx = Some(ctx.clone());
+        if system::available() {
+            self.eventkit = true;
+            system::ask(ctx.clone());
+        }
         self.tick_stop = Some(start_tick(ctx, refresher.clone()));
         self.refresher = Some(refresher);
     }
@@ -581,13 +733,16 @@ impl Module for CalendarModule {
         }
     }
 
-    /// The minute tick and a finished refresh: `[calendar]` is read again when the config
-    /// file changed, the next-event items are published, the widgets redrawn.
+    /// The minute tick, a finished refresh and the access check: `[calendar]` is read again
+    /// when the config file changed, the system's events on the tick and the access check,
+    /// the next-event items are published, the widgets redrawn.
     // ponytail: the config file is polled each minute instead of the spec's `notify` watcher;
     // the module's own writes apply at once, hand edits within a minute; add a watcher if
     // that lag bothers anyone.
+    // ponytail: the minute tick stands in for `EKEventStoreChangedNotification`; an edit in
+    // Calendar.app shows within a minute.
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {
-        if token != TICK && token != REFRESHED {
+        if token != TICK && token != REFRESHED && token != ACCESS {
             return Ok(Vec::new());
         }
         if self.config_mtime() != self.config_mtime
@@ -595,6 +750,9 @@ impl Module for CalendarModule {
             && let Some(refresher) = &self.refresher
         {
             refresher.poke();
+        }
+        if token != REFRESHED {
+            self.read_system();
         }
         next::publish(&mut state::lock(&self.shared));
         let mut effects = self.open_views();

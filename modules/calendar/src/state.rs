@@ -14,7 +14,7 @@ use crate::Env;
 use crate::agenda::day_start;
 use crate::fetch::{Cache, link_key, normalize_link};
 use crate::ics::parse_feed;
-use crate::model::Occurrence;
+use crate::model::{Access, Occurrence, SystemCalendar};
 
 /// Days of events held in memory, from the start of today.
 const WINDOW_DAYS: i64 = 8;
@@ -61,7 +61,12 @@ pub struct State {
     pub links: Vec<LinkStatus>,
     /// The events of each link, by `link_key`.
     pub feeds: BTreeMap<String, Vec<Occurrence>>,
-    /// EventKit's events (macOS).
+    /// The system's calendar access (EventKit, macOS, in the app bundle); `NotDetermined`
+    /// wherever nothing was asked.
+    pub access: Access,
+    /// The system's calendars, by account.
+    pub system_calendars: Vec<SystemCalendar>,
+    /// The system calendars' events, the hidden ones left out.
     pub system: Vec<Occurrence>,
     pub env: Env,
     /// The `calendar-next` module's context, once that module started.
@@ -83,6 +88,8 @@ impl State {
             settings: CalendarSettings::default(),
             links: Vec::new(),
             feeds: BTreeMap::new(),
+            access: Access::NotDetermined,
+            system_calendars: Vec::new(),
             system: Vec::new(),
             env,
             next_ctx: None,
