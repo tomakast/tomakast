@@ -35,7 +35,7 @@ Run on 2026-12-07, macOS 27.2.1, signed with the Developer ID, two Google accoun
 holiday calendars in Internet Accounts.
 
 1. Yes: the first start asked (status 0 → granted, status 3 = full access).
-2. See below (asked the user).
+2. **No:** the prompt said "Spike", the bundle's file name (`Spike.app`), not `CFBundleName`. The installed `tomakast.app` should therefore show "tomakast"; checked again after `just install`.
 3. Yes for the Developer ID: a rebuild and re-sign started with status 3 and no prompt. The
    ad-hoc case was not tried (the signing decision stands without it).
 4. **No.** `ical://ekevent/<calendarItemExternalIdentifier>?method=show&options=more` only
@@ -43,6 +43,7 @@ holiday calendars in Internet Accounts.
    (`eventIdentifier` = `<calendar UUID>:<external id>`) opens Calendar.app at the event.
    `spike open-eid` tries it; `spike open-item` tries `calendarItemIdentifier`.
 
-Also seen: the same Google event can come from two calendars with the same title (the same
-Google calendar added through two accounts): two occurrences with the same external id and
-different `eventIdentifier` prefixes.
+Also seen: one event shown twice, from two calendars with the same title
+("…@gmail.com") and different calendar UUIDs. The two do NOT share an external id:
+`1qlie9dpjbjmt1brtcgi5afuuu@google.com` and `4953625i-1qlie9dpjbjmt1brtcgi5afuuu@google.com`
+(same title, start and calendar name).
