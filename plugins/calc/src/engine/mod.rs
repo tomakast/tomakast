@@ -65,7 +65,8 @@ pub enum Parts {
     /// A duration in days, hours, minutes and seconds, the parts that are not zero.
     Auto,
     /// Two or three units of one dimension, largest first (`years and months`).
-    Units([Option<Unit>; 3]),
+    /// By reference: a unit is 40 bytes, and a `Value` is on every frame of the parser.
+    Units([Option<&'static Unit>; 3]),
 }
 
 /// What an evaluation may know about the world: the current time, the user's zone and the
@@ -1865,6 +1866,20 @@ mod tests {
             ("2 m * 3 m", "6 m2"),
             ("2pi", "6.283185307"),
             ("sqrt 16 * 2", "8"),
+            // The Raycast-parity syntax, dates, units and colours.
+            ("10k * 2", "20000"),
+            ("3 x 4", "12"),
+            ("5!", "120"),
+            ("sqrt 16", "4"),
+            ("20% off 80", "64"),
+            ("1.75 as fraction", "1 3/4"),
+            ("monday", "Mon, 23 Nov 2026"),
+            ("35 days ago", "Thu, 15 Oct 2026"),
+            ("1 tb in gb", "1000 GB"),
+            ("tomato at 50%", "#ff634780"),
+            ("1 h 30 min", "1.5 h"),
+            ("6'2\"", "6.166666667 ft"),
+            ("2024-03-15T14:30:00Z", "Fri, 15 Mar 2024, 17:30 MSK"),
         ] {
             assert_eq!(answer(q).as_deref(), Some(want), "query: {q:?}");
         }
@@ -1935,8 +1950,24 @@ mod tests {
             "100$",
             "btc",
             "usd",
+            // Words and shapes the new syntax must not claim.
+            "10k",
+            "5 million",
+            "2B",
+            "next steps",
+            "mix tape",
+            "distance learning",
+            "week 1 plan",
+            "transfer money",
+            "5k run",
+            "monday report",
+            "1,000",
         ] {
             assert_eq!(answer(q), None, "query: {q:?}");
+        }
+        // Some answer, whatever the text (the value depends on the clock and the places).
+        for q in ["week 44 2026", "distance from Paris to Berlin"] {
+            assert!(answer(q).is_some(), "query: {q:?}");
         }
         // A query over 1 KiB is never evaluated.
         assert_eq!(answer(&format!("1{}", "+1".repeat(600))), None);

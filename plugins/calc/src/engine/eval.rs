@@ -576,7 +576,7 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
         },
         // `100 months in years and months`: the value in the first unit, shown in parts.
         (Target::Mixed(parts @ Parts::Units([Some(first), ..])), _) => {
-            match convert(ctx, value, Target::Unit(first))? {
+            match convert(ctx, value, Target::Unit(*first))? {
                 Value::Num {
                     number,
                     unit: Some(unit),

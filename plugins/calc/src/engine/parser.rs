@@ -1452,14 +1452,14 @@ impl Parser<'_> {
     /// After `in h`: `and min`, and maybe `and s`; the units of one dimension, largest
     /// first, that a value is shown in.
     fn parts(&mut self, first: Unit) -> Result<Target, String> {
-        let mut parts = [Some(first), None, None];
+        let mut parts = [Some(units::entry(first)), None, None];
         let mut prev = first;
         for part in &mut parts[1..] {
             if !self.words_at(0, &["and"]) {
                 break;
             }
             let unit = match self.toks.get(self.pos + 1) {
-                Some(Tok::Ident(name)) => units::lookup(name),
+                Some(Tok::Ident(name)) => units::lookup_ref(name),
                 _ => None,
             }
             .ok_or("expected a unit after 'and'")?;
@@ -1471,7 +1471,7 @@ impl Parser<'_> {
                 return Err("put the larger unit first".into());
             }
             *part = Some(unit);
-            prev = unit;
+            prev = *unit;
         }
         Ok(Target::Mixed(Parts::Units(parts)))
     }

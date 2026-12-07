@@ -386,10 +386,24 @@ const UNITS: &[Entry] = &[
 
 /// Looks a unit up by its canonical name or an alias, both case-sensitive.
 pub fn lookup(name: &str) -> Option<Unit> {
+    lookup_ref(name).copied()
+}
+
+/// [`lookup`], by reference to the table's entry.
+pub fn lookup_ref(name: &str) -> Option<&'static Unit> {
     UNITS
         .iter()
         .find(|(u, aliases)| (u.name == name && is_read(name)) || aliases.contains(&name))
-        .map(|(u, _)| *u)
+        .map(|(u, _)| u)
+}
+
+/// The table's entry of a unit taken from it.
+pub fn entry(unit: Unit) -> &'static Unit {
+    UNITS
+        .iter()
+        .map(|(u, _)| u)
+        .find(|u| u.name == unit.name && u.dim == unit.dim)
+        .expect("a unit of the table")
 }
 
 /// Whether a unit's printed name is also read back: `K` is printed for kelvin but read as a
