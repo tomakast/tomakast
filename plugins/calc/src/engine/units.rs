@@ -24,6 +24,10 @@ pub enum Dim {
     /// Pace (`5:00 min/km`): every unit is inverse, over the base of speed, metres per
     /// second, so that pace and speed convert into each other.
     Pace,
+    /// Screen size, with the pixel as its base. `rem` and `em` are 16 px here; the context's
+    /// `rem` base rescales them. A pixel has no physical size: it meets lengths only through
+    /// a resolution (`at 96 ppi`).
+    Screen,
 }
 
 /// A unit: `base = number * factor + offset`, where the base unit of each dimension is
@@ -374,6 +378,10 @@ const UNITS: &[Entry] = &[
     (inverse("min/km", Dim::Pace, 1000.0 / 60.0), &[]),
     (inverse("min/mi", Dim::Pace, 1609.344 / 60.0), &["min/mile"]),
     (inverse("s/km", Dim::Pace, 1000.0), &[]),
+    // Screen sizes, in pixels.
+    (unit("px", Dim::Screen, 1.0), &["pixel", "pixels"]),
+    (unit("rem", Dim::Screen, 16.0), &["rems"]),
+    (unit("em", Dim::Screen, 16.0), &["ems"]),
 ];
 
 /// Looks a unit up by its canonical name or an alias, both case-sensitive.

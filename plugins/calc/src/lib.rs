@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use tomakast_plugin::{
     ActionChosen, Effect, Event, Item, Plugin, ScratchpadView, SearchAnswer, TextChanged, Toast,
     View, ViewEvent, ViewTarget, WidgetAction, WidgetContext, WidgetEvent, WidgetFrame,
-    WidgetTarget, export_plugin, locale, log, timers,
+    WidgetTarget, export_plugin, locale, log, preferences, timers,
 };
 
 use engine::zones::ZoneId;
@@ -44,6 +44,8 @@ thread_local! {
     /// A zone that replaces the launcher's: native tests set it, since only the launcher can
     /// answer `local-time-zone`.
     static ZONE: Cell<Option<ZoneId>> = const { Cell::new(None) };
+    /// The same for the `rem_base` preference.
+    static REM: Cell<Option<f64>> = const { Cell::new(None) };
     /// The sheets whose pad is on screen, and the revision the launcher last sent for each:
     /// an update that no edit asked for must carry it, or the launcher drops it.
     static OPEN: RefCell<BTreeMap<String, u64>> = RefCell::default();
@@ -99,7 +101,7 @@ impl Plugin for Calc {
     fn on_event(event: Event) -> Result<Vec<Effect>, String> {
         let (view_id, event) = match event {
             Event::View(ViewTarget { view_id, event }) => (view_id, event),
-            // Calc has no preferences: this is the launcher's time zone changing.
+            // The time zone or `rem_base` changed.
             Event::PreferencesChanged => return Ok(open_pad_updates()),
             Event::TimerFired(timer) => {
                 rates::with(|feeds| feeds.timer_fired(timer, sheets::unix_now()));
@@ -316,10 +318,21 @@ fn sheet_pad(id: &str, text: &str) -> Result<ScratchpadView, String> {
 /// rates. Returns what the evaluation used. `f` must not touch [`rates::with`].
 fn with_context<R>(f: impl FnOnce(&Context) -> R) -> (R, Used) {
     rates::with(|feeds| {
-        let ctx = Context::new(sheets::unix_now(), zone(), &feeds.rates);
+        let ctx = Context::new(sheets::unix_now(), zone(), &feeds.rates).with_rem(rem_base());
         let result = f(&ctx);
         (result, ctx.used())
     })
+}
+
+/// The `rem_base` preference: a positive number of pixels, else 16.
+fn rem_base() -> f64 {
+    if let Some(px) = REM.get() {
+        return px;
+    }
+    preferences::get("rem-base")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|px| px.is_finite() && *px > 0.0)
+        .unwrap_or(16.0)
 }
 
 /// Tells the feeds which of them an evaluation needed (memory only). It runs after
@@ -349,6 +362,7 @@ mod tests {
     fn opening_a_sheet_counts_as_using_its_rates() {
         // A native test cannot ask the computer's zone (the import is the launcher's).
         ZONE.set(Some(zones::utc()));
+        REM.set(Some(16.0));
         let now = sheets::unix_now();
         // Crypto 15 minutes old: due on a tick only when an answer used it lately.
         rates::with(|feeds| {

@@ -432,6 +432,19 @@ fn home(ctx: &Context) -> ZoneId {
 
 /// `in` / `to` / `as` a target.
 fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String> {
+    if let Target::UnitAt(to, ppi) = target {
+        return match value {
+            Value::Num {
+                number,
+                unit: Some(unit),
+            } if screen_meets_length(unit, to) => {
+                let n = screen_convert(ctx, number, unit, to, Some(ppi))?;
+                with_unit(n, Some(to))
+            }
+            Value::Num { .. } => Err("a resolution only applies between px and a length".into()),
+            _ => convert(ctx, value, Target::Unit(to)),
+        };
+    }
     let quantity = value.quantity();
     let from = |to: &str| match quantity {
         Some((_, Some(unit))) => format!("cannot convert {} to {to}", unit.name),
@@ -499,6 +512,12 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
             };
             let converted = if both_currencies(unit, to) {
                 rate_convert(ctx, number, unit, to).map(Some)?
+            } else if unit.dim == Dim::Screen || to.dim == Dim::Screen {
+                if screen_meets_length(unit, to) {
+                    screen_convert(ctx, number, unit, to, None).map(Some)?
+                } else {
+                    units::convert(number, rescale(ctx, unit), rescale(ctx, to))
+                }
             } else {
                 units::convert(number, unit, to)
             };
@@ -528,6 +547,7 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
         },
         (Target::Unix, Value::Moment(m)) => plain(m.unix as f64),
         (Target::Unix, _) => Err(from("unix")),
+        (Target::UnitAt(..), _) => unreachable!("handled before the match"),
     }
 }
 
@@ -569,13 +589,60 @@ fn rate_convert(ctx: &Context, number: f64, from: Unit, to: Unit) -> Result<f64,
     Ok(number * from? / to?)
 }
 
+/// `unit`, with `rem` and `em` worth the context's base in pixels.
+fn rescale(ctx: &Context, unit: Unit) -> Unit {
+    match unit.name {
+        "rem" | "em" => Unit {
+            factor: ctx.rem,
+            ..unit
+        },
+        _ => unit,
+    }
+}
+
+/// Whether one of the units is a screen size and the other a length.
+fn screen_meets_length(a: Unit, b: Unit) -> bool {
+    matches!(
+        (a.dim, b.dim),
+        (Dim::Screen, Dim::Length) | (Dim::Length, Dim::Screen)
+    )
+}
+
+/// `number` of `from` in `to` where one is a screen size and the other a length: an inch is
+/// `ppi` pixels, and without a resolution there is no answer.
+fn screen_convert(
+    ctx: &Context,
+    number: f64,
+    from: Unit,
+    to: Unit,
+    ppi: Option<f64>,
+) -> Result<f64, String> {
+    let screen = if from.dim == Dim::Screen { from } else { to };
+    let ppi = ppi.ok_or_else(|| format!("{} needs a resolution: add 'at 96 ppi'", screen.name))?;
+    let inch = units::lookup("in").expect("`in` is a unit");
+    let px = units::lookup("px").expect("`px` is a unit");
+    let (number, from, to) = (number, rescale(ctx, from), rescale(ctx, to));
+    let n = if from.dim == Dim::Screen {
+        let inches = number * from.factor / ppi;
+        units::convert(inches, inch, to)
+    } else {
+        let pixels = units::convert(number, from, inch).map(|i| i * ppi);
+        pixels.and_then(|p| units::convert(p, px, to))
+    };
+    n.ok_or_else(|| format!("cannot convert {} to {}", from.name, to.name))
+}
+
 /// A difference or a size `number` of `from` counted in `to`, which is `None` when the
 /// dimensions differ: the conversion for `+`, `-` and `/`. Currencies go through the rates.
 fn interval(ctx: &Context, number: f64, from: Unit, to: Unit) -> Result<Option<f64>, String> {
     if both_currencies(from, to) {
         rate_convert(ctx, number, from, to).map(Some)
     } else {
-        Ok(units::convert_interval(number, from, to))
+        Ok(units::convert_interval(
+            number,
+            rescale(ctx, from),
+            rescale(ctx, to),
+        ))
     }
 }
 
@@ -795,7 +862,7 @@ fn call_n(env: &Env, ctx: &Context, func: FuncN, args: &[Expr]) -> Result<Value,
                 if both_currencies(y, x) {
                     rate_convert(ctx, n, y, x).map(Some)?
                 } else {
-                    units::convert(n, y, x)
+                    units::convert(n, rescale(ctx, y), rescale(ctx, x))
                 }
             } else {
                 interval(ctx, n, y, x)?
