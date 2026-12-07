@@ -80,11 +80,19 @@ pub(crate) enum Ask {
     Follow,
 }
 
-/// What the presenter shows: the preview of `target`, as a placeholder or not. The
-/// presenter has the preview itself.
-struct Shown {
+/// The latest answer applied: for `target`, what the presenter shows. The presenter has
+/// the preview itself.
+struct Answer {
     target: PanelTarget,
-    placeholder: bool,
+    /// `Some(placeholder)`: the preview, as a placeholder or not. `None`: the module had no
+    /// preview for it (the request failed), and the presenter is hidden.
+    shown: Option<bool>,
+}
+
+impl Answer {
+    fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
 }
 
 /// The request on its way.
@@ -101,7 +109,7 @@ pub(crate) struct PreviewState {
     target: Option<PanelTarget>,
     /// How `target` is to be asked for.
     ask: Ask,
-    shown: Option<Shown>,
+    answer: Option<Answer>,
     pending: Option<Pending>,
 }
 
@@ -111,7 +119,7 @@ impl PreviewState {
         PreviewState {
             target: Some(target),
             ask: Ask::Explicit,
-            shown: None,
+            answer: None,
             pending: None,
         }
     }
@@ -122,18 +130,20 @@ impl PreviewState {
         if target == self.target {
             return;
         }
-        if target.is_none() && self.shown.take().is_some() {
+        if target.is_none() && self.answer.take().is_some_and(|a| a.is_shown()) {
             present(cx, |p| p.hide());
         }
         self.target = target;
         self.ask = Ask::Follow;
     }
 
-    /// Whether the selection is shown as a placeholder.
-    pub(crate) fn on_placeholder(&self) -> bool {
-        self.shown
-            .as_ref()
-            .is_some_and(|shown| shown.placeholder && Some(&shown.target) == self.target.as_ref())
+    /// Whether `selection`, the one the preview is of, is shown as a placeholder.
+    pub(crate) fn on_placeholder(&self, selection: Option<&PanelTarget>) -> bool {
+        self.answer.as_ref().is_some_and(|answer| {
+            answer.shown == Some(true)
+                && Some(&answer.target) == self.target.as_ref()
+                && Some(&answer.target) == selection
+        })
     }
 
     /// The user asks for the placeholder's file: it is to be asked for explicitly.
@@ -142,16 +152,16 @@ impl PreviewState {
     }
 
     /// What to ask for now, if anything: nothing while a request is on its way, nor when
-    /// the selection is shown as it was asked.
+    /// the selection was answered as it was asked (a placeholder answers a follow only).
     pub(crate) fn to_ask(&self) -> Option<(PanelTarget, Ask)> {
         if self.pending.is_some() {
             return None;
         }
         let target = self.target.clone()?;
-        let shown = self.shown.as_ref().is_some_and(|shown| {
-            shown.target == target && (self.ask == Ask::Follow || !shown.placeholder)
+        let answered = self.answer.as_ref().is_some_and(|answer| {
+            answer.target == target && (self.ask == Ask::Follow || answer.shown != Some(true))
         });
-        (!shown).then_some((target, self.ask))
+        (!answered).then_some((target, self.ask))
     }
 
     /// `request` asks for `target`, as `ask`.
@@ -184,26 +194,33 @@ impl PreviewState {
         }
         let Some(preview) = preview else {
             tracing::debug!(ask = ?pending.ask, "preview request answered without a preview");
-            if self.shown.take().is_some() {
+            if self.answer.take().is_some_and(|a| a.is_shown()) {
                 present(cx, |p| p.hide());
             }
+            // Not asked again until the selection moves.
+            self.answer = Some(Answer {
+                target: pending.target,
+                shown: None,
+            });
             return pending.ask == Ask::Follow;
         };
         let placeholder = pending.ask == Ask::Follow && preview.dataless;
         present(cx, |p| p.show(&preview, placeholder));
-        self.shown = Some(Shown {
+        self.answer = Some(Answer {
             target: pending.target,
-            placeholder,
+            shown: Some(placeholder),
         });
         true
     }
 
-    /// The preview closes: the presenter hides what it shows. An answer still on its way
-    /// finds no preview.
-    pub(crate) fn close(self, cx: &mut App) {
-        if self.shown.is_some() {
+    /// The preview closes: the presenter hides what it shows. Returns the request still on
+    /// its way, if any: its answer finds no preview, and a preview opened again must wait
+    /// for it.
+    pub(crate) fn close(self, cx: &mut App) -> Option<RequestId> {
+        if self.answer.is_some_and(|a| a.is_shown()) {
             present(cx, |p| p.hide());
         }
+        self.pending.map(|pending| pending.request)
     }
 }
 
@@ -294,12 +311,13 @@ mod tests {
         cx.update(|cx| state.select(Some(target("cloud")), cx));
         assert_eq!(ask(&mut state, 2), Some((target("cloud"), Ask::Follow)));
         cx.update(|cx| state.answered(RequestId(2), preview("cloud", true), cx));
-        assert!(state.on_placeholder());
+        assert!(state.on_placeholder(Some(&target("cloud"))));
+        assert!(!state.on_placeholder(Some(&target("a"))));
         assert_eq!(state.to_ask(), None);
         state.fetch();
         assert_eq!(ask(&mut state, 3), Some((target("cloud"), Ask::Explicit)));
         cx.update(|cx| state.answered(RequestId(3), preview("cloud", true), cx));
-        assert!(!state.on_placeholder());
+        assert!(!state.on_placeholder(Some(&target("cloud"))));
         assert_eq!(
             *log.borrow(),
             [
@@ -356,7 +374,10 @@ mod tests {
         cx.update(|cx| state.select(Some(target("b")), cx));
         ask(&mut state, 2);
         assert!(cx.update(|cx| state.answered(RequestId(2), None, cx)));
-        cx.update(|cx| state.close(cx));
+        assert_eq!(state.to_ask(), None, "not asked again until a move");
+        cx.update(|cx| state.select(Some(target("c")), cx));
+        ask(&mut state, 3);
+        assert_eq!(cx.update(|cx| state.close(cx)), Some(RequestId(3)));
         assert_eq!(*log.borrow(), [Drawn::Show("a".into(), false), Drawn::Hide]);
     }
 

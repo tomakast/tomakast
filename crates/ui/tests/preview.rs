@@ -162,9 +162,15 @@ fn push_files() -> anyhow::Result<Vec<Effect>> {
     }))])
 }
 
-/// The preview of the chosen row: "cloud" is not downloaded. Other actions answer nothing.
+/// The preview of the chosen row: "cloud" is not downloaded, and "e" cannot be read.
+/// Other actions answer nothing.
 fn answer_rows(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
     match event {
+        ViewEvent::ActionChosen { row_id, action_id }
+            if action_id == PREVIEW_ACTION && row_id == "e" =>
+        {
+            Err(anyhow::anyhow!("unreadable"))
+        }
         ViewEvent::ActionChosen { row_id, action_id } if action_id == PREVIEW_ACTION => {
             let dataless = row_id == "cloud";
             Ok(vec![Effect::Preview(Box::new(preview(&row_id, dataless)))])
@@ -523,11 +529,75 @@ fn rapid_arrows_keep_one_request_in_flight(cx: &mut TestAppContext) {
     assert_nothing_asked(&core);
 }
 
-/// The module was asked for `expected` and nothing more: only one reply is waiting.
+/// The module was asked for `expected` and nothing more: once a reply is waiting, no
+/// other comes.
 fn assert_nothing_asked_but_one(core: &Rc<RefCell<Core>>, events: &Events, expected: &[&str]) {
+    let start = std::time::Instant::now();
+    while core.borrow().events().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no reply");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(asked(events), expected);
     assert_eq!(core.borrow().events().len(), 1, "one reply on its way");
+}
+
+#[gpui_kit::test]
+fn a_reopen_waits_for_the_request_on_its_way(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    press(cx, PREVIEW_KEY);
+    press(cx, "escape");
+    press(cx, PREVIEW_KEY);
+    assert_nothing_asked_but_one(&core, &events, &["a"]);
+    // The first answer is for the preview that closed; the open one is asked for then.
+    deliver(cx, &core);
+    assert!(log.borrow().is_empty());
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["a", "a"]);
+    assert_eq!(*log.borrow(), [show("a")]);
+}
+
+#[gpui_kit::test]
+fn a_failed_follow_hides_and_the_next_move_asks(cx: &mut TestAppContext) {
+    let (core, log, events) = list(cx);
+    down(cx, 3);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(*log.borrow(), [show("d"), Drawn::Hide]);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(asked(&events), ["d", "e", "f"]);
+    assert_eq!(*log.borrow(), [show("d"), Drawn::Hide, show("f")]);
+}
+
+/// A held Space neither closes the preview nor types.
+#[gpui_kit::test]
+fn a_held_space_does_nothing(cx: &mut TestAppContext) {
+    let (core, log, _) = list(cx);
+    press(cx, "space");
+    deliver(cx, &core);
+    let w = window(cx);
+    let typed = cx
+        .update_window(w, |_, window, cx| {
+            let key = gpui_kit::Keystroke::parse("space").unwrap();
+            let held = gpui_kit::KeyDownEvent {
+                keystroke: key.with_simulated_ime(),
+                is_held: true,
+                prefer_character_input: false,
+            };
+            let result = window.dispatch_event(gpui_kit::PlatformInput::KeyDown(held), cx);
+            // A key repeat no handler took types, as the platform does it.
+            if result.propagate {
+                window.input(" ", cx);
+            }
+            result.propagate
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!typed);
+    assert_eq!(list_query(cx), "");
+    assert_eq!(*log.borrow(), [show("a")]);
 }
 
 #[gpui_kit::test]
@@ -563,7 +633,7 @@ fn follow_onto_dataless_shows_placeholder_and_enter_fetches(cx: &mut TestAppCont
     assert!(!opened, "Enter on the placeholder opens nothing");
     // Enter on a file that is shown opens it, as always.
     press(cx, "enter");
-    std::thread::sleep(Duration::from_millis(50));
+    deliver(cx, &core);
     let opened = events
         .lock()
         .unwrap()

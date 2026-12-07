@@ -69,6 +69,8 @@ impl LauncherView {
 
     /// Space in the root or list search field while it is empty: opens the preview on
     /// the selection or closes it, and types nothing. Returns whether it did.
+    /// A held Space where a press would do so is taken too, and does nothing: it neither
+    /// toggles the preview nor types.
     pub(super) fn preview_space(
         &mut self,
         event: &KeyDownEvent,
@@ -81,6 +83,9 @@ impl LauncherView {
         }
         if !self.search_field_empty(window, cx) {
             return false;
+        }
+        if event.is_held {
+            return self.preview.is_some() || self.preview_target().is_some();
         }
         if self.preview.is_some() {
             self.close_preview(cx);
@@ -112,7 +117,14 @@ impl LauncherView {
     /// On a placeholder, asks for the file itself (Enter, the preview key). Returns
     /// whether the selection was one.
     pub(super) fn fetch_preview(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(state) = self.preview.as_mut().filter(|state| state.on_placeholder()) else {
+        // The selection as it is now: a move that did not follow (none should) never makes
+        // Enter download another file.
+        let selection = self.preview_target();
+        let Some(state) = self
+            .preview
+            .as_mut()
+            .filter(|state| state.on_placeholder(selection.as_ref()))
+        else {
             return false;
         };
         state.fetch();
@@ -139,16 +151,28 @@ impl LauncherView {
         self.ask_preview(cx);
     }
 
-    /// Closes the preview, if it is open; an answer still on its way shows nothing.
+    /// Closes the preview, if it is open; an answer still on its way shows nothing, and
+    /// the next preview waits for it.
     pub(super) fn close_preview(&mut self, cx: &mut App) {
-        if let Some(state) = self.preview.take() {
-            state.close(cx);
+        if let Some(request) = self.preview.take().and_then(|state| state.close(cx)) {
+            self.preview_orphan = Some(request);
         }
+    }
+
+    /// The window goes: the preview closes, and the answers it waits for will find no
+    /// window (the next showing asks anew).
+    pub(super) fn end_preview(&mut self, cx: &mut App) {
+        self.close_preview(cx);
+        self.preview_orphan = None;
     }
 
     /// Asks for what the open preview wants shown, if anything. A request that cannot be
     /// sent shows an error toast; an explicit one closes the preview.
     fn ask_preview(&mut self, cx: &mut Context<Self>) {
+        // One request on the module's worker at most, even across a close and an open.
+        if self.preview_orphan.is_some() {
+            return;
+        }
         let Some((target, ask)) = self.preview.as_ref().and_then(PreviewState::to_ask) else {
             return;
         };
@@ -218,6 +242,11 @@ impl LauncherView {
         preview: Option<Box<Preview>>,
         cx: &mut Context<Self>,
     ) {
+        if self.preview_orphan == Some(request) {
+            self.preview_orphan = None;
+            self.ask_preview(cx);
+            return;
+        }
         let Some(state) = &mut self.preview else {
             return;
         };

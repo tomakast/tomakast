@@ -133,6 +133,9 @@ pub struct LauncherView {
     panel: Option<ActionPanel>,
     /// The open preview of the selection.
     preview: Option<PreviewState>,
+    /// The request of a preview closed before it was answered: the next preview waits for
+    /// its answer, so the module's worker has one preview to make at most.
+    preview_orphan: Option<RequestId>,
     /// Since when the view on top has been busy, for the moving line under the header.
     busy_since: std::cell::Cell<Option<std::time::Instant>>,
     /// When the pad on top stopped being busy, and where the busy line's glow was then.
@@ -222,6 +225,7 @@ impl LauncherView {
             stack: ViewStack::default(),
             panel: None,
             preview: None,
+            preview_orphan: None,
             menu_closed_by: None,
             busy_since: Default::default(),
             busy_end: Default::default(),
@@ -281,7 +285,7 @@ impl LauncherView {
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
-        self.close_preview(cx);
+        self.end_preview(cx);
         self.recorder = None;
         self.pending = None;
         self.menu_closed_by = None;
@@ -829,7 +833,7 @@ impl LauncherView {
     /// comes after the next window searched never drops that one's tiles.
     pub(crate) fn close_all(&mut self, cx: &mut App) {
         self.panel = None;
-        self.close_preview(cx);
+        self.end_preview(cx);
         self.forget_home_edit();
         while let Some(top) = self.stack.top().map(|entry| entry.instance) {
             self.close_view(top, cx);
@@ -1747,11 +1751,11 @@ impl LauncherView {
             }
             return;
         }
-        if event.is_held || self.home_editing() {
+        if !self.home_editing() && self.preview_space(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
-        if self.preview_space(event, window, cx) {
-            cx.stop_propagation();
+        if event.is_held || self.home_editing() {
             return;
         }
         if self.panel.as_ref().is_none_or(ActionPanel::is_menu)
@@ -2220,9 +2224,15 @@ impl Render for LauncherView {
             .map(|recorder| recorder.render(unavailable, &palette, cx));
         div()
             .key_context(key_context)
-            .on_action(cx.listener(Self::strip_next))
-            .on_action(cx.listener(Self::strip_prev))
             // An open preview follows every move of the selection.
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.strip_next(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.strip_prev(action, window, cx);
+                this.follow_preview(cx);
+            }))
             .on_action(cx.listener(|this, action, window, cx| {
                 this.select_prev(action, window, cx);
                 this.follow_preview(cx);
