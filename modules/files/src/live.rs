@@ -30,7 +30,7 @@ use tomakast_core::settings::{FilesSettings, Settings};
 
 use crate::cloud::forbid_downloads_on_this_thread;
 use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
-use crate::index::{FileIndex, Upsert};
+use crate::index::{FileIndex, Kind, Upsert};
 use crate::rules::{Coverage, Rules};
 
 /// A batch is applied at the latest this long after its first event, even while events keep
@@ -248,7 +248,7 @@ impl Live {
     }
 
     /// Runs `f` on the index under the write lock, as the thread's changes do.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn write_index(&self, f: impl FnOnce(&mut FileIndex)) {
         f(&mut self.index.write().unwrap_or_else(PoisonError::into_inner));
     }
@@ -638,13 +638,23 @@ impl Worker {
             let plan = {
                 let index = self.read();
                 // A folder written to: its contents have watches of their own, and upsert
-                // would walk all of it.
-                if !structural && index.is_folder(path) {
-                    continue;
-                }
-                match index.plan(path, &self.rules) {
-                    Upsert::Remove if index.id_of(path).is_none() => continue,
-                    plan => plan,
+                // would walk all of it. Only its own modification time and cloud flag are
+                // looked at again (a package iCloud evicts or downloads is written to).
+                if !structural
+                    && index.is_folder(path)
+                    && let Some(id) = index.id_of(path)
+                    && let Some(kind) = folder_kind(path)
+                {
+                    let e = index.entry(id);
+                    if (e.mtime, e.cloud) == (kind.mtime, kind.cloud) {
+                        continue;
+                    }
+                    Upsert::Insert(vec![(path.clone(), kind)])
+                } else {
+                    match index.plan(path, &self.rules) {
+                        Upsert::Remove if index.id_of(path).is_none() => continue,
+                        plan => plan,
+                    }
                 }
             };
             match plan {
@@ -954,6 +964,15 @@ fn folder_watcher(tx: Sender<Msg>) -> Option<RecommendedWatcher> {
     }
 }
 
+/// The kind of the folder at `path` from its own metadata; `None` when it is gone or no longer
+/// a folder.
+fn folder_kind(path: &Path) -> Option<Kind> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .map(|meta| Kind::of(&meta))
+}
+
 /// Watches the config file's folder (editors replace the file by a rename) for changes of the
 /// file. Its own reads of the file are dropped.
 fn watch_config(file: &Path, tx: Sender<Msg>) -> Option<RecommendedWatcher> {
@@ -990,6 +1009,14 @@ fn watch_config(file: &Path, tx: Sender<Msg>) -> Option<RecommendedWatcher> {
 
 #[cfg(test)]
 impl Live {
+    /// Has the thread take `path` as the watcher reports a file written to: not structural.
+    fn report_written(&self, path: &Path) {
+        let _ = self.shared.tx.send(Msg::Fs {
+            paths: vec![path.to_path_buf()],
+            structural: false,
+        });
+    }
+
     /// The folders being watched now.
     fn watched(&self) -> BTreeSet<PathBuf> {
         self.seen().watched
@@ -1465,6 +1492,39 @@ mod tests {
         touch(&new);
         wait_for("new.txt from a re-walk", || has(&live, &new));
         assert!(live.watched().is_empty());
+    }
+
+    /// A folder written to (not structural) gets its own modification time and cloud flag
+    /// looked at again, and its contents are not walked: they have watches of their own.
+    #[test]
+    fn written_folder_refreshes_its_own_kind_only() {
+        let env = Env::new();
+        let folder = env.path("docs");
+        touch(&folder.join("a.txt"));
+        let opts = Options {
+            // Only the events sent below reach the thread.
+            watch_cap: 0,
+            ..test_options()
+        };
+        let live = env.start(opts);
+        wait_for("first walk", || has(&live, &folder.join("a.txt")));
+        live.write_index(|i| i.set_cloud(&folder));
+        let unseen = folder.join("b.txt");
+        touch(&unseen);
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::File::open(&folder).unwrap().set_modified(then).unwrap();
+
+        live.report_written(&folder);
+        let kind = || {
+            live.read(|i| {
+                let e = i.entry(i.id_of(&folder).unwrap());
+                (e.cloud, e.mtime)
+            })
+        };
+        wait_for("the folder's kind refreshed", || {
+            kind() == (false, 1_000_000)
+        });
+        assert!(!has(&live, &unseen), "the folder was walked");
     }
 
     #[test]

@@ -85,7 +85,7 @@ pub(crate) struct Kind {
 
 impl Kind {
     /// The kind of a path from its own metadata (a link not followed).
-    fn of(meta: &Metadata) -> Kind {
+    pub(crate) fn of(meta: &Metadata) -> Kind {
         Kind {
             is_dir: meta.is_dir(),
             mtime: mtime_secs(meta),

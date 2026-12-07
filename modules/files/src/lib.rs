@@ -33,6 +33,7 @@ use tomakast_core::{
     SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
 };
 
+use crate::index::FileIndex;
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
@@ -304,6 +305,8 @@ pub struct FilesModule {
     refresh: Arc<Refresh>,
     /// Unix seconds now (a test fixes it).
     clock: Box<dyn Fn() -> i64 + Send>,
+    /// Whether the file at a path is not downloaded now (a test fakes it).
+    dataless_at: fn(&Path) -> bool,
     /// The applications, default and launcher behind Open With….
     #[cfg(target_os = "linux")]
     open_with_backend: Box<dyn open_with::Backend>,
@@ -354,6 +357,7 @@ impl FilesModule {
             thumbs: None,
             refresh: Arc::new(Refresh::new(Box::new(|| {}))),
             clock: Box::new(unix_now),
+            dataless_at: cloud::is_dataless_at,
             #[cfg(target_os = "linux")]
             open_with_backend: Box::new(open_with::SystemBackend),
             #[cfg(target_os = "linux")]
@@ -402,13 +406,12 @@ impl FilesModule {
 
     /// How paths read: `~`, and the iCloud roots the index holds.
     fn places(&self) -> Places {
-        Places {
-            home: self.config.home.clone(),
-            cloud: self
-                .live
-                .as_ref()
-                .map(|live| live.read(|index| index.cloud().to_vec()))
-                .unwrap_or_default(),
+        match &self.live {
+            Some(live) => live.read(|index| places_in(&self.config.home, index)),
+            None => Places {
+                home: self.config.home.clone(),
+                cloud: Vec::new(),
+            },
         }
     }
 
@@ -437,56 +440,60 @@ impl FilesModule {
             return Vec::new();
         };
         self.recent.refresh();
-        let places = self.places();
-        let signals = Signals {
-            opened: &self.state.opened,
-            recent: self.recent.paths(),
-            places: &places,
-            now: (self.clock)(),
-        };
+        let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
         // Only the paths under the lock; the items are built after it.
-        let hits: Vec<(PathBuf, OsString, bool, bool)> = live.read(|index| {
-            search(index, query, ROOT_LIMIT, &signals)
-                .into_iter()
-                .map(|found| {
-                    let entry = index.entry(found.id);
-                    (
-                        index.path(found.id),
-                        entry.name.to_os_string(),
-                        entry.is_dir,
-                        entry.cloud,
-                    )
-                })
-                .collect()
+        let (places, hits) = live.read(|index| {
+            let places = places_in(&self.config.home, index);
+            let signals = Signals {
+                opened,
+                recent,
+                places: &places,
+                now,
+            };
+            let hits: Vec<(PathBuf, OsString, bool, bool)> =
+                search(index, query, ROOT_LIMIT, &signals)
+                    .into_iter()
+                    .map(|found| {
+                        let entry = index.entry(found.id);
+                        (
+                            index.path(found.id),
+                            entry.name.to_os_string(),
+                            entry.is_dir,
+                            entry.cloud,
+                        )
+                    })
+                    .collect();
+            (places, hits)
         });
         if hits.is_empty() {
             return Vec::new();
         }
         self.root_query = typed.to_string();
         let mut items = vec![more_item(typed)];
-        items.extend(hits.into_iter().map(|(path, name, is_dir, dataless)| {
-            self.path_item(path, &name, is_dir, dataless, &places)
+        items.extend(hits.into_iter().map(|(path, name, is_dir, cloud)| {
+            self.path_item(path, &name, is_dir, cloud, &places)
         }));
         items
     }
 
-    /// The item of a file or folder, `dataless` when the index found it not downloaded; its
+    /// The item of a file or folder, `cloud` when the index found it not downloaded; its
     /// path is remembered for its actions.
     fn path_item(
         &mut self,
         path: PathBuf,
         name: &OsStr,
         is_dir: bool,
-        dataless: bool,
+        cloud: bool,
         places: &Places,
     ) -> Item {
+        let dataless = self.is_dataless(&path, cloud);
         let icon = in_cloud(self.icon_of(&path, name, is_dir, dataless), dataless);
         let item = Item {
             id: item_id(&path),
             title: display_name(name),
             subtitle: Some(places.shown_parent(&path)),
             // The engine matches the full path too (`proj/read`, `icloud/work`).
-            keywords: vec![slashed(&places.shown_path(&path))],
+            keywords: vec![slashed(&places.shown_path(&path)).into_owned()],
             icon: Some(icon),
             kind: if shown_as_file(&path, is_dir, dataless) {
                 ItemKind::File
@@ -510,6 +517,14 @@ impl FilesModule {
             .keys()
             .find(|p| item_id(p) == *id)
             .cloned()
+    }
+
+    /// Whether the entry at `path` is not downloaded: as the index last found it (`cloud`), or
+    /// as its own metadata reads now. The index's flag of a folder lags (a folder written to
+    /// is not walked again), and asking the system for a dataless package's own icon would
+    /// read it on this thread, which may download.
+    fn is_dataless(&self, path: &Path, cloud: bool) -> bool {
+        cloud || (self.dataless_at)(path)
     }
 
     /// The icon of the file or folder at `path`, named `name`: on macOS the system's own (as
@@ -576,28 +591,30 @@ impl FilesModule {
             return Vec::new();
         };
         self.recent.refresh();
-        let now = (self.clock)();
-        let places = self.places();
-        let signals = Signals {
-            opened: &self.state.opened,
-            recent: self.recent.paths(),
-            places: &places,
-            now,
-        };
+        let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
         // Only the paths under the lock; the rows are built after it.
-        let hits: Vec<(PathBuf, OsString, EntryInfo)> = live.read(|index| {
-            search(index, query, screen::LIMIT, &signals)
-                .into_iter()
-                .map(|found| {
-                    let entry = index.entry(found.id);
-                    let info = EntryInfo {
-                        is_dir: entry.is_dir,
-                        mtime: entry.mtime,
-                        dataless: entry.cloud,
-                    };
-                    (index.path(found.id), entry.name.to_os_string(), info)
-                })
-                .collect()
+        let (places, hits) = live.read(|index| {
+            let places = places_in(&self.config.home, index);
+            let signals = Signals {
+                opened,
+                recent,
+                places: &places,
+                now,
+            };
+            let hits: Vec<(PathBuf, OsString, EntryInfo)> =
+                search(index, query, screen::LIMIT, &signals)
+                    .into_iter()
+                    .map(|found| {
+                        let entry = index.entry(found.id);
+                        let info = EntryInfo {
+                            is_dir: entry.is_dir,
+                            mtime: entry.mtime,
+                            cloud: entry.cloud,
+                        };
+                        (index.path(found.id), entry.name.to_os_string(), info)
+                    })
+                    .collect();
+            (places, hits)
         });
         let layout = self.state.layout;
         hits.into_iter()
@@ -605,8 +622,9 @@ impl FilesModule {
                 let EntryInfo {
                     is_dir,
                     mtime,
-                    dataless,
+                    cloud,
                 } = info;
+                let dataless = self.is_dataless(&path, cloud);
                 let id = item_id(&path);
                 let thumb = (layout == Layout::Grid && !is_dir)
                     .then(|| self.thumbnail(&path, mtime))
@@ -989,7 +1007,15 @@ struct EntryInfo {
     is_dir: bool,
     mtime: i64,
     /// Not downloaded at the index's last look.
-    dataless: bool,
+    cloud: bool,
+}
+
+/// How paths read: `~`, and the iCloud roots `index` holds.
+fn places_in(home: &Path, index: &FileIndex) -> Places {
+    Places {
+        home: home.to_path_buf(),
+        cloud: index.cloud().to_vec(),
+    }
 }
 
 /// `icon` with the cloud mark when the file is `dataless` (not downloaded).
@@ -2040,6 +2066,43 @@ mod tests {
             assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
             marked(&env, &icon_of(grid, &fire));
             assert_type_icon(&env, &icon_of(grid, &plain), "text-plain");
+        }
+
+        /// The icon and kind follow the disk, not only the index: a folder that went dataless
+        /// since the index looked (a package iCloud evicted) is a file asked by its type, which
+        /// reads nothing of it, and wears the cloud mark.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_folder_found_dataless_now_is_asked_by_type() {
+            let env = Env::new();
+            let draft = env.home.join("Draft.zzz");
+            fs::create_dir_all(&draft).unwrap();
+            let mut module = env.start(&draft);
+            module.dataless_at = |path| path.ends_with("Draft.zzz");
+            let by_type =
+                tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"))
+                    .icon(&draft, true, true, &env.home)
+                    .and_then(|png| png.file_name().map(|n| n.to_owned()));
+            let check = |kind: Option<ItemKind>, icon: &Option<Icon>| {
+                if let Some(kind) = kind {
+                    assert_eq!(kind, ItemKind::File);
+                }
+                let Some(Icon::InCloud(inner)) = icon else {
+                    panic!("no cloud mark: {icon:?}");
+                };
+                let Icon::File(png) = &**inner else {
+                    panic!("{inner:?}");
+                };
+                assert_eq!(png.file_name().map(|n| n.to_owned()), by_type);
+            };
+            let items = module.root("draft");
+            assert_eq!(items.len(), 1);
+            check(Some(items[0].kind), &items[0].icon);
+
+            module.push_screen();
+            let listed = module.type_in(1, "draft");
+            let row = listed.rows.iter().find(|r| r.id == local(&draft)).unwrap();
+            check(None, &row.icon);
         }
 
         #[test]

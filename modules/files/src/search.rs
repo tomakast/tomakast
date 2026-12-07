@@ -313,7 +313,8 @@ fn parent_score(
     id: EntryId,
     places: &Places,
 ) -> Option<u32> {
-    let text = slashed(&places.shown_parent(&index.path(id)));
+    let shown = places.shown_parent(&index.path(id));
+    let text = slashed(&shown);
     m.score_text(pattern, &text, &TextKeys::new(&text))
 }
 
@@ -598,8 +599,10 @@ mod tests {
         assert_eq!(found, vec![drive.join("Work/a.pdf")]);
         let under = paths(&idx, &search(&idx, "icloud drive/work/", 10, &sig.get()));
         assert_eq!(under, vec![drive.join("Work/a.pdf")]);
-        // The container path the file really lies under is not what is matched.
+        // The container path the file really lies under is not what is matched, nor the
+        // folder iCloud Drive really lies in.
         assert!(search(&idx, "clouddocs/work/a", 10, &sig.get()).is_empty());
+        assert!(search(&idx, "library/icloud", 10, &sig.get()).is_empty());
     }
 
     #[test]
@@ -610,6 +613,7 @@ mod tests {
             .path()
             .join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
         assert_eq!(top(&idx, "obsidian/notes", &sig), obsidian.join("Notes"));
+        assert_eq!(top(&idx, "icloud/notes", &sig), obsidian.join("Notes"));
         let found = paths(&idx, &search(&idx, "obsidian/notes/x", 10, &sig.get()));
         assert_eq!(found, vec![obsidian.join("Notes/x.md")]);
         let found = paths(
