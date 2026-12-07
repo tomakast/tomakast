@@ -369,8 +369,9 @@ impl CalendarModule {
     // follows it unannounced.
     fn refresh(&mut self) -> Vec<Effect> {
         self.read_system();
-        if let Some(refresher) = &self.refresher {
-            refresher.poke();
+        if self.refresher.as_ref().is_some_and(|r| !r.poke()) {
+            // The refresh thread could not start: no pass would end a progress toast.
+            return vec![toast(ToastKind::Error, "Could not refresh the calendars")];
         }
         self.refreshing = true;
         vec![toast(ToastKind::Progress, "Refreshing calendars")]

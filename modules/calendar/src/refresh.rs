@@ -1,5 +1,6 @@
 //! Fetching every link: on start, every 5 minutes, and when poked (wake from sleep, "Refresh").
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -33,14 +34,19 @@ pub struct Refresher {
 
 impl Refresher {
     /// Starts the `calendar-refresh` thread: a pass at once, then one every 5 minutes or on
-    /// [`poke`](Self::poke), each followed by `on_done`.
+    /// [`poke`](Self::poke), each followed by `on_done`. A pass that panics ends as a failed
+    /// one; the thread goes on.
     pub fn start(shared: Shared, cache: Cache, on_done: impl Fn() + Send + 'static) -> Refresher {
         let (tx, rx) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name("calendar-refresh".into())
             .spawn(move || {
                 loop {
-                    refresh_once(&shared, &cache);
+                    if catch_unwind(AssertUnwindSafe(|| refresh_once(&shared, &cache))).is_err() {
+                        // The panic's message may quote a link: not logged.
+                        tracing::error!("calendar: a refresh pass panicked");
+                        not_refreshed(&shared);
+                    }
                     on_done();
                     match rx.recv_timeout(INTERVAL) {
                         Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -56,9 +62,22 @@ impl Refresher {
         Refresher { tx }
     }
 
-    /// Asks for a pass now.
-    pub fn poke(&self) {
-        let _ = self.tx.send(());
+    /// Asks for a pass now; `false` when the thread is gone (it could not start), so no pass
+    /// will come.
+    pub fn poke(&self) -> bool {
+        self.tx.send(()).is_ok()
+    }
+}
+
+/// After a panicked pass: each link the pass was to fetch and did not fails, so the toast that
+/// ends "Refreshing calendars" says some did not refresh.
+fn not_refreshed(shared: &Shared) {
+    let mut state = lock(shared);
+    let now = (state.env.now)();
+    for status in &mut state.links {
+        if !fresh(status.updated, now) {
+            status.error = Some("Could not refresh the calendar".into());
+        }
     }
 }
 
@@ -153,5 +172,45 @@ mod tests {
             rx.recv_timeout(wait),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    fn panics(_: &str) -> Result<String, FetchError> {
+        panic!("fetch broke")
+    }
+
+    /// A pass that panics ends like a failed one: `on_done` ends "Refreshing calendars" with
+    /// "Some calendars did not refresh", and the thread lives on for the next pass.
+    #[test]
+    fn a_poke_with_no_thread_says_so() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        assert!(!Refresher { tx }.poke());
+    }
+
+    #[test]
+    fn a_panicking_pass_ends_and_the_next_one_runs() {
+        let env = Env {
+            fetch: panics,
+            ..Env::system()
+        };
+        let mut state = State::new(env);
+        state.apply_settings(tomakast_core::CalendarSettings {
+            links: vec!["https://example.com/cal.ics".into()],
+            ..Default::default()
+        });
+        let shared: Shared = Arc::new(Mutex::new(state));
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let refresher = Refresher::start(shared.clone(), Cache::new(dir.path()), move || {
+            let _ = tx.send(());
+        });
+        let wait = Duration::from_secs(5);
+        assert!(
+            rx.recv_timeout(wait).is_ok(),
+            "the panicked pass did not end"
+        );
+        assert!(lock(&shared).links[0].error.is_some());
+        refresher.poke();
+        assert!(rx.recv_timeout(wait).is_ok(), "no pass after the panic");
     }
 }

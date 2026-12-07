@@ -772,7 +772,7 @@ fn refresh_shows_progress_until_the_pass_ends() {
         toasts(&effects),
         [(ToastKind::Progress, "Refreshing calendars")]
     );
-    // The pass's end replaces the progress toast (it has no timeout), once.
+    // The pass's end replaces the progress toast (else it stays up to 60 s), once.
     let refreshed = tomakast_module_calendar::REFRESHED;
     let effects = s.cal.on_wake(refreshed).unwrap();
     assert_eq!(
