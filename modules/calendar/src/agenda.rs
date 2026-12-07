@@ -32,7 +32,7 @@ pub fn next_events(
         .filter(|o| qualifies(o))
         .filter(|o| now >= o.start - lead && now < (o.start + AFTER_START).min(o.end))
         .collect();
-    v.sort_by_key(|o| o.start);
+    v.sort_by(|a, b| (a.start, &a.title, &a.id).cmp(&(b.start, &b.title, &b.id)));
     v.truncate(MAX_NEXT);
     v
 }
@@ -41,8 +41,10 @@ pub fn next_events(
 pub fn widget_next(all: &[Occurrence], now: DateTime<Utc>) -> Option<&Occurrence> {
     all.iter()
         .filter(|o| qualifies(o))
-        .filter(|o| now < o.start + AFTER_START && o.start <= now + Duration::hours(24))
-        .min_by_key(|o| o.start)
+        .filter(|o| {
+            now < (o.start + AFTER_START).min(o.end) && o.start <= now + Duration::hours(24)
+        })
+        .min_by(|a, b| (a.start, &a.title, &a.id).cmp(&(b.start, &b.title, &b.id)))
 }
 
 /// One day of the schedule.
@@ -80,7 +82,9 @@ pub fn schedule(all: &[Occurrence], now: DateTime<Utc>, tz: Tz) -> Vec<Day<'_>> 
         if events.is_empty() {
             continue;
         }
-        events.sort_by_key(|o| (!o.all_day, o.start));
+        events.sort_by(|a, b| {
+            (!a.all_day, a.start, &a.title, &a.id).cmp(&(!b.all_day, b.start, &b.title, &b.id))
+        });
         let title = match i {
             0 => "Today".to_string(),
             1 => "Tomorrow".to_string(),
@@ -275,7 +279,8 @@ mod tests {
             at("2026-12-10T10:00:00Z"),
         )];
         let days = schedule(&long, at("2026-12-09T07:00:00Z"), Berlin);
-        assert_eq!(days.len(), 2);
+        let got: Vec<_> = days.iter().map(|d| d.title.as_str()).collect();
+        assert_eq!(got, ["Today", "Tomorrow"]);
     }
 
     #[test]
@@ -324,5 +329,63 @@ mod tests {
         let mut ad = o.clone();
         ad.all_day = true;
         assert_eq!(time_range(&ad, Berlin), "All day");
+    }
+
+    #[test]
+    fn widget_next_drops_ended_short_event() {
+        let short = occ("s", at("2026-12-09T10:00:00Z"), at("2026-12-09T10:05:00Z"));
+        let later = occ("l", at("2026-12-09T11:00:00Z"), at("2026-12-09T12:00:00Z"));
+        let all = [short.clone(), later];
+        let got = widget_next(&all, mins(&short, 4)).unwrap();
+        assert_eq!(got.title, "s");
+        let got = widget_next(&all, mins(&short, 5)).unwrap();
+        assert_eq!(got.title, "l");
+        assert!(widget_next(&all[..1], mins(&short, 5)).is_none());
+    }
+
+    #[test]
+    fn equal_starts_order_by_title() {
+        let (s, e) = (at("2026-12-09T10:00:00Z"), at("2026-12-09T11:00:00Z"));
+        let all = [occ("c", s, e), occ("a", s, e), occ("b", s, e)];
+        let now = at("2026-12-09T09:55:00Z");
+        assert_eq!(titles(&next_events(&all, now, Some(30))), ["a", "b", "c"]);
+        assert_eq!(widget_next(&all, now).unwrap().title, "a");
+        let days = schedule(&all, at("2026-12-09T07:00:00Z"), Berlin);
+        assert_eq!(titles(&days[0].events), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn schedule_dst_day_boundaries() {
+        // 23:30 local on the spring-forward (23 h) and fall-back (25 h) days.
+        for (now, start, end) in [
+            (
+                "2026-03-29T08:00:00Z",
+                "2026-03-29T21:30:00Z",
+                "2026-03-29T21:45:00Z",
+            ),
+            (
+                "2026-10-25T08:00:00Z",
+                "2026-10-25T22:30:00Z",
+                "2026-10-25T22:45:00Z",
+            ),
+        ] {
+            let all = [occ("late", at(start), at(end))];
+            let days = schedule(&all, at(now), Berlin);
+            assert_eq!(days.len(), 1, "{now}");
+            assert_eq!(days[0].title, "Today", "{now}");
+        }
+    }
+
+    #[test]
+    fn timed_event_ending_at_midnight_not_on_next_day() {
+        // 23:00-00:00 Berlin on 2026-12-09.
+        let all = [occ(
+            "late",
+            at("2026-12-09T22:00:00Z"),
+            at("2026-12-09T23:00:00Z"),
+        )];
+        let days = schedule(&all, at("2026-12-09T07:00:00Z"), Berlin);
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].title, "Today");
     }
 }
