@@ -764,6 +764,22 @@ fn toasts(effects: &[Effect]) -> Vec<(ToastKind, &str)> {
         .collect()
 }
 
+/// The refresh thread starting the `n`th of the `total` links of pass `id`, and the wake that
+/// follows.
+fn link_starts(cal: &mut CalendarModule, id: u64, n: usize, total: usize) -> Vec<Effect> {
+    with_state(cal, |st| {
+        st.pass.started = id;
+        st.pass.link = (n, total);
+    });
+    cal.on_wake(tomakast_module_calendar::PROGRESS).unwrap()
+}
+
+/// Pass `id` ending, and the wake that follows.
+fn pass_ends(cal: &mut CalendarModule, id: u64) -> Vec<Effect> {
+    with_state(cal, |st| st.pass.ended = id);
+    cal.on_wake(tomakast_module_calendar::REFRESHED).unwrap()
+}
+
 #[test]
 fn refresh_shows_progress_until_the_pass_ends() {
     let mut s = setup(&format!("[calendar]\nlinks = [\"{LINK}\"]\n"));
@@ -773,23 +789,25 @@ fn refresh_shows_progress_until_the_pass_ends() {
         [(ToastKind::Progress, "Refreshing calendars")]
     );
     // Each link the pass starts renews the progress toast (it stays up to 60 s), with its
-    // place among them.
-    let progress = tomakast_module_calendar::PROGRESS;
-    with_state(&s.cal, |st| st.pass = (2, 3));
+    // place among them; wakes that piled up for one link renew it once.
     assert_eq!(
-        toasts(&s.cal.on_wake(progress).unwrap()),
+        toasts(&link_starts(&mut s.cal, 1, 1, 3)),
+        [(ToastKind::Progress, "Refreshing calendars (1 of 3)")]
+    );
+    assert!(toasts(&link_starts(&mut s.cal, 1, 1, 3)).is_empty());
+    assert_eq!(
+        toasts(&link_starts(&mut s.cal, 1, 2, 3)),
         [(ToastKind::Progress, "Refreshing calendars (2 of 3)")]
     );
     // The pass's end replaces the progress toast, once.
-    let refreshed = tomakast_module_calendar::REFRESHED;
-    let effects = s.cal.on_wake(refreshed).unwrap();
     assert_eq!(
-        toasts(&effects),
+        toasts(&pass_ends(&mut s.cal, 1)),
         [(ToastKind::Success, "Calendars refreshed")]
     );
-    assert!(toasts(&s.cal.on_wake(refreshed).unwrap()).is_empty());
-    // A background pass, which nobody asked for, shows no progress.
-    assert!(toasts(&s.cal.on_wake(progress).unwrap()).is_empty());
+    assert!(toasts(&pass_ends(&mut s.cal, 1)).is_empty());
+    // A background pass, which nobody asked for, shows nothing.
+    assert!(toasts(&link_starts(&mut s.cal, 2, 1, 3)).is_empty());
+    assert!(toasts(&pass_ends(&mut s.cal, 2)).is_empty());
 
     // A link that failed: the toast says so.
     let effects = chosen(&mut s.cal, "calendar/schedule", "", "refresh");
@@ -797,9 +815,57 @@ fn refresh_shows_progress_until_the_pass_ends() {
     with_state(&s.cal, |st| {
         st.links[0].error = Some("Could not reach the calendar".into())
     });
-    let effects = s.cal.on_wake(refreshed).unwrap();
+    assert_eq!(
+        toasts(&pass_ends(&mut s.cal, 3)),
+        [(ToastKind::Error, "Some calendars did not refresh")]
+    );
+}
+
+/// "Refresh" chosen while a pass runs is answered by the next pass, which starts after it:
+/// the running one renews the plain toast and ends it not; the next one counts and ends it.
+#[test]
+fn a_refresh_chosen_mid_pass_is_answered_by_the_next_pass() {
+    let mut s = setup(&format!("[calendar]\nlinks = [\"{LINK}\"]\n"));
+    assert!(toasts(&link_starts(&mut s.cal, 1, 1, 3)).is_empty());
+    let effects = chosen(&mut s.cal, "calendar/calendars", "", "refresh");
     assert_eq!(
         toasts(&effects),
-        [(ToastKind::Error, "Some calendars did not refresh")]
+        [(ToastKind::Progress, "Refreshing calendars")]
+    );
+    assert_eq!(
+        toasts(&link_starts(&mut s.cal, 1, 2, 3)),
+        [(ToastKind::Progress, "Refreshing calendars")]
+    );
+    assert!(toasts(&pass_ends(&mut s.cal, 1)).is_empty());
+    assert_eq!(
+        toasts(&link_starts(&mut s.cal, 2, 1, 3)),
+        [(ToastKind::Progress, "Refreshing calendars (1 of 3)")]
+    );
+    assert_eq!(
+        toasts(&pass_ends(&mut s.cal, 2)),
+        [(ToastKind::Success, "Calendars refreshed")]
+    );
+}
+
+fn later() -> DateTime<Utc> {
+    now() + chrono::Duration::seconds(4)
+}
+
+/// A link added while a refresh runs: its "Added …" is not replaced by a renewal of the
+/// progress toast while the launcher shows it (3 s); a renewal after that shows.
+#[test]
+fn a_progress_renewal_waits_for_the_modules_own_toast() {
+    let mut s = setup("");
+    chosen(&mut s.cal, "calendar/calendars", "", "refresh");
+    assert!(submit(&mut s.cal, NEW_LINK).contains(&Effect::PopView));
+    assert_eq!(
+        toasts(&s.cal.take_unsent()),
+        [(ToastKind::Success, "Added Work")]
+    );
+    assert!(toasts(&link_starts(&mut s.cal, 1, 1, 2)).is_empty());
+    with_state(&s.cal, |st| st.env.now = later);
+    assert_eq!(
+        toasts(&link_starts(&mut s.cal, 1, 1, 2)),
+        [(ToastKind::Progress, "Refreshing calendars (1 of 2)")]
     );
 }

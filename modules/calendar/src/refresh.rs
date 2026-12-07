@@ -34,12 +34,13 @@ pub struct Refresher {
 
 impl Refresher {
     /// Starts the `calendar-refresh` thread: a pass at once, then one every 5 minutes or on
-    /// [`poke`](Self::poke), each followed by `on_done`; `on_link` is told as each link starts
-    /// (see [`refresh_pass`]). A pass that panics ends as a failed one; the thread goes on.
+    /// [`poke`](Self::poke), each followed by `on_done`. `State::pass` follows the passes;
+    /// `on_link` is called as each link starts. A pass that panics ends as a failed one; the
+    /// thread goes on.
     pub fn start(
         shared: Shared,
         cache: Cache,
-        on_link: impl Fn(usize, usize) + Send + 'static,
+        on_link: impl Fn() + Send + 'static,
         on_done: impl Fn() + Send + 'static,
     ) -> Refresher {
         let (tx, rx) = mpsc::channel::<()>();
@@ -47,12 +48,23 @@ impl Refresher {
             .name("calendar-refresh".into())
             .spawn(move || {
                 loop {
-                    let pass = || refresh_pass(&shared, &cache, &on_link);
+                    let id = {
+                        let mut state = lock(&shared);
+                        state.pass.started += 1;
+                        state.pass.link = (0, 0);
+                        state.pass.started
+                    };
+                    let announce = |n, total| {
+                        lock(&shared).pass.link = (n, total);
+                        on_link();
+                    };
+                    let pass = || refresh_pass(&shared, &cache, &announce);
                     if catch_unwind(AssertUnwindSafe(pass)).is_err() {
                         // The panic's message may quote a link: not logged.
                         tracing::error!("calendar: a refresh pass panicked");
                         not_refreshed(&shared);
                     }
+                    lock(&shared).pass.ended = id;
                     on_done();
                     match rx.recv_timeout(INTERVAL) {
                         Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -179,7 +191,7 @@ mod tests {
         let refresher = Refresher::start(
             shared,
             Cache::new(dir.path()),
-            |_, _| {},
+            || {},
             move || {
                 let _ = tx.send(());
             },
@@ -278,7 +290,7 @@ mod tests {
         let refresher = Refresher::start(
             shared.clone(),
             Cache::new(dir.path()),
-            |_, _| {},
+            || {},
             move || {
                 let _ = tx.send(());
             },

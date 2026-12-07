@@ -123,7 +123,9 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         unsent: Vec::new(),
         tiles: widgets::Memo::default(),
         eventkit: false,
-        refreshing: false,
+        refreshing: None,
+        renewed: None,
+        quiet_until: None,
         just_added: None,
     };
     (calendar, NextEventModule { shared })
@@ -149,8 +151,15 @@ pub struct CalendarModule {
     tiles: widgets::Memo,
     /// The system's calendars are read: macOS, in the app bundle, once started.
     eventkit: bool,
-    /// "Refresh" was chosen: the next finished pass replaces its progress toast.
-    refreshing: bool,
+    /// "Refresh" was chosen when `Pass::started` was this: the first pass started after it
+    /// counts its links in the progress toast and ends it.
+    refreshing: Option<u64>,
+    /// The pass and link the progress toast was last renewed for: wake-ups that piled up
+    /// renew it once.
+    renewed: Option<(u64, usize)>,
+    /// Until when the launcher shows the module's last success or error toast: a progress
+    /// renewal would replace it.
+    quiet_until: Option<DateTime<Utc>>,
     /// The link the add-link form saved, until a new form opens: a second submit of it,
     /// queued while the first was checked, is ignored.
     just_added: Option<String>,
@@ -354,6 +363,7 @@ impl CalendarModule {
     /// view by id, while a reply's reaches only the view that sent the event. Without a
     /// context (tests) they are kept in `unsent`.
     fn send(&mut self, effects: Vec<Effect>) {
+        self.note_toasts(&effects);
         match &self.ctx {
             Some(ctx) => ctx.emit(effects),
             None => self.unsent.extend(effects),
@@ -365,29 +375,104 @@ impl CalendarModule {
         std::mem::take(&mut self.unsent)
     }
 
+    /// Remembers until when the launcher shows the last toast in `effects`, when it is a
+    /// success or an error (3 s and 5 s, the WIT `toast` doc): no progress renewal replaces it
+    /// before.
+    fn note_toasts(&mut self, effects: &[Effect]) {
+        let last = effects.iter().rev().find_map(|e| match e {
+            Effect::Toast(t) => Some(t.kind),
+            _ => None,
+        });
+        let shown = match last {
+            Some(ToastKind::Success) => chrono::Duration::seconds(3),
+            Some(ToastKind::Error) => chrono::Duration::seconds(5),
+            Some(ToastKind::Progress) | None => return,
+        };
+        let now = (state::lock(&self.shared).env.now)();
+        self.quiet_until = Some(now + shown);
+    }
+
     /// The links are fetched again; the system's events are read now, and show with the
-    /// refresh pass's view update. The progress toast stays until that pass ends.
-    // ponytail: a pass already running when "Refresh" is chosen ends the toast; the poked one
-    // follows it unannounced.
+    /// refresh pass's view update. The progress toast stays until the first pass that starts
+    /// after this ends: one already running may not fetch a link added since.
     fn refresh(&mut self) -> Vec<Effect> {
         self.read_system();
+        // Taken before the poke: the pass it starts may start at once.
+        let started = state::lock(&self.shared).pass.started;
         if self.refresher.as_ref().is_some_and(|r| !r.poke()) {
             // The refresh thread could not start: no pass would end a progress toast.
             return vec![toast(ToastKind::Error, "Could not refresh the calendars")];
         }
-        self.refreshing = true;
+        self.refreshing = Some(started);
+        self.renewed = None;
         vec![toast(ToastKind::Progress, "Refreshing calendars")]
     }
 
-    /// The toast that replaces "Refreshing calendars" once a pass ended.
-    fn refreshed(&mut self) -> Option<Effect> {
-        if !std::mem::take(&mut self.refreshing) {
+    /// The progress toast renewed (its 60 s with it) as a pass starts a link, so a long pass
+    /// keeps it: with the counts once the pass that answers "Refresh" runs, plain while an
+    /// older one does. None for a background pass, for wake-ups that piled up, or while the
+    /// module's own last toast is shown.
+    fn renew_progress(&mut self) -> Option<Effect> {
+        let after = self.refreshing?;
+        let (pass, now) = {
+            let state = state::lock(&self.shared);
+            (state.pass, (state.env.now)())
+        };
+        let key = (pass.started, pass.link.0);
+        if self.renewed == Some(key) || self.quiet_until.is_some_and(|until| now < until) {
             return None;
         }
-        let failed = state::lock(&self.shared)
-            .links
-            .iter()
-            .any(|s| s.error.is_some());
+        self.renewed = Some(key);
+        Some(match pass.link {
+            (n, total) if pass.started > after && n > 0 => toast(
+                ToastKind::Progress,
+                &format!("Refreshing calendars ({n} of {total})"),
+            ),
+            _ => toast(ToastKind::Progress, "Refreshing calendars"),
+        })
+    }
+
+    /// A view's event; [`Module::on_view_event`] notes its toasts.
+    fn view_event(&mut self, view: &ViewId, event: ViewEvent) -> Vec<Effect> {
+        match (view.0.as_str(), event) {
+            (views::SCHEDULE_VIEW, ViewEvent::Closed) => {
+                self.schedule_open = false;
+                Vec::new()
+            }
+            (views::CALENDARS_VIEW, ViewEvent::Closed) => {
+                self.calendars_open = false;
+                Vec::new()
+            }
+            (views::SCHEDULE_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
+                self.schedule_action(&row_id, &action_id)
+            }
+            (views::CALENDARS_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
+                self.calendars_action(&row_id, &action_id)
+            }
+            (views::ADD_LINK_VIEW, ViewEvent::FormSubmitted { values }) => {
+                let text = values.into_iter().find_map(|(id, value)| match value {
+                    FieldValue::Text(text) if id == views::LINK_FIELD => Some(text),
+                    _ => None,
+                });
+                self.submit_link(&text.unwrap_or_default())
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The toast that replaces "Refreshing calendars" once the pass that answers it ended.
+    fn refreshed(&mut self) -> Option<Effect> {
+        let after = self.refreshing?;
+        let (ended, failed) = {
+            let state = state::lock(&self.shared);
+            let failed = state.links.iter().any(|s| s.error.is_some());
+            (state.pass.ended, failed)
+        };
+        if ended <= after {
+            // A pass that started before "Refresh" ended; the one after it answers.
+            return None;
+        }
+        self.refreshing = None;
         Some(if failed {
             toast(ToastKind::Error, "Some calendars did not refresh")
         } else {
@@ -712,15 +797,11 @@ impl Module for CalendarModule {
         self.load();
         ctx.replace_items(command_items());
         next::publish(&mut state::lock(&self.shared));
-        let wake = ctx.clone();
-        let (on_link, shared) = (ctx.clone(), self.shared.clone());
+        let (wake, on_link) = (ctx.clone(), ctx.clone());
         let refresher = Refresher::start(
             self.shared.clone(),
             Cache::new(&self.config.data_dir),
-            move |n, total| {
-                state::lock(&shared).pass = (n, total);
-                on_link.wake(PROGRESS);
-            },
+            move || on_link.wake(PROGRESS),
             move || wake.wake(REFRESHED),
         );
         self.ctx = Some(ctx.clone());
@@ -780,30 +861,9 @@ impl Module for CalendarModule {
     }
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
-        match (view.0.as_str(), event) {
-            (views::SCHEDULE_VIEW, ViewEvent::Closed) => {
-                self.schedule_open = false;
-                Ok(Vec::new())
-            }
-            (views::CALENDARS_VIEW, ViewEvent::Closed) => {
-                self.calendars_open = false;
-                Ok(Vec::new())
-            }
-            (views::SCHEDULE_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
-                Ok(self.schedule_action(&row_id, &action_id))
-            }
-            (views::CALENDARS_VIEW, ViewEvent::ActionChosen { row_id, action_id }) => {
-                Ok(self.calendars_action(&row_id, &action_id))
-            }
-            (views::ADD_LINK_VIEW, ViewEvent::FormSubmitted { values }) => {
-                let text = values.into_iter().find_map(|(id, value)| match value {
-                    FieldValue::Text(text) if id == views::LINK_FIELD => Some(text),
-                    _ => None,
-                });
-                Ok(self.submit_link(&text.unwrap_or_default()))
-            }
-            _ => Ok(Vec::new()),
-        }
+        let effects = self.view_event(view, event);
+        self.note_toasts(&effects);
+        Ok(effects)
     }
 
     /// The minute tick, a finished refresh and the access check: the system's zone is taken
@@ -816,15 +876,8 @@ impl Module for CalendarModule {
     // ponytail: the minute tick stands in for `EKEventStoreChangedNotification`; an edit in
     // Calendar.app shows within a minute.
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {
-        // An asked-for refresh: the progress toast is renewed (its 60 s with it) as each link
-        // starts, so a long pass keeps it. A background pass shows none.
         if token == PROGRESS {
-            let (n, total) = state::lock(&self.shared).pass;
-            let title = format!("Refreshing calendars ({n} of {total})");
-            return Ok(match self.refreshing {
-                true => vec![toast(ToastKind::Progress, &title)],
-                false => Vec::new(),
-            });
+            return Ok(self.renew_progress().into_iter().collect());
         }
         if token != TICK && token != REFRESHED && token != ACCESS {
             return Ok(Vec::new());
