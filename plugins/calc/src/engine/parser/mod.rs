@@ -1085,7 +1085,8 @@ impl Parser<'_> {
     /// 10. What no reading claimed: a reserved unit name is that error (`'<name>' is a unit;
     ///     put a number before it`), `of`/`mod`/`to`/`until` are `unexpected '<word>'`, and
     ///     anything else, soft unit names included, is a name the evaluator reads as a
-    ///     variable, else (a soft unit name) says it is a unit.
+    ///     variable; failing that, `eval::name_value` reads a colour or time word as its
+    ///     value, says a unit or currency needs a number before it, or says `unknown name`.
     ///
     /// A later word (`to`, `by`, `and`, `on`, `at`) counts only at the depth of parentheses
     /// the phrase starts at, before the `)` that closes it.
