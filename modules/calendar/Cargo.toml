@@ -34,3 +34,7 @@ objc2-event-kit = { version = "0.3", default-features = false, features = ["std"
 # The calendars' colours, matched to sRGB.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGColorSpace"] }
 block2 = "0.6"
+
+[dev-dependencies]
+# The log tests (tests/logs.rs).
+tracing-subscriber.workspace = true

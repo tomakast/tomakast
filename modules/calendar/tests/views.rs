@@ -727,3 +727,43 @@ fn hiding_a_system_calendar_hides_its_events() {
     );
     with_state(&s.cal, |st| assert_eq!(st.occurrences().len(), 1));
 }
+
+fn toasts(effects: &[Effect]) -> Vec<(ToastKind, &str)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Toast(t) => Some((t.kind, t.title.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn refresh_shows_progress_until_the_pass_ends() {
+    let mut s = setup(&format!("[calendar]\nlinks = [\"{LINK}\"]\n"));
+    let effects = chosen(&mut s.cal, "calendar/calendars", "", "refresh");
+    assert_eq!(
+        toasts(&effects),
+        [(ToastKind::Progress, "Refreshing calendars")]
+    );
+    // The pass's end replaces the progress toast (it has no timeout), once.
+    let refreshed = tomakast_module_calendar::REFRESHED;
+    let effects = s.cal.on_wake(refreshed).unwrap();
+    assert_eq!(
+        toasts(&effects),
+        [(ToastKind::Success, "Calendars refreshed")]
+    );
+    assert!(toasts(&s.cal.on_wake(refreshed).unwrap()).is_empty());
+
+    // A link that failed: the toast says so.
+    let effects = chosen(&mut s.cal, "calendar/schedule", "", "refresh");
+    assert_eq!(toasts(&effects)[0].0, ToastKind::Progress);
+    with_state(&s.cal, |st| {
+        st.links[0].error = Some("Could not reach the calendar".into())
+    });
+    let effects = s.cal.on_wake(refreshed).unwrap();
+    assert_eq!(
+        toasts(&effects),
+        [(ToastKind::Error, "Some calendars did not refresh")]
+    );
+}

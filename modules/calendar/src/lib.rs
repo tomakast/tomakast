@@ -125,6 +125,7 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         unsent: Vec::new(),
         tiles: widgets::Memo::default(),
         eventkit: false,
+        refreshing: false,
     };
     (calendar, NextEventModule { shared })
 }
@@ -149,6 +150,8 @@ pub struct CalendarModule {
     tiles: widgets::Memo,
     /// The system's calendars are read: macOS, in the app bundle, once started.
     eventkit: bool,
+    /// "Refresh" was chosen: the next finished pass replaces its progress toast.
+    refreshing: bool,
 }
 
 impl CalendarModule {
@@ -361,13 +364,32 @@ impl CalendarModule {
     }
 
     /// The links are fetched again; the system's events are read now, and show with the
-    /// refresh pass's view update.
-    fn refresh(&self) -> Vec<Effect> {
+    /// refresh pass's view update. The progress toast stays until that pass ends.
+    // ponytail: a pass already running when "Refresh" is chosen ends the toast; the poked one
+    // follows it unannounced.
+    fn refresh(&mut self) -> Vec<Effect> {
         self.read_system();
         if let Some(refresher) = &self.refresher {
             refresher.poke();
         }
-        vec![toast(ToastKind::Success, "Refreshing calendars")]
+        self.refreshing = true;
+        vec![toast(ToastKind::Progress, "Refreshing calendars")]
+    }
+
+    /// The toast that replaces "Refreshing calendars" once a pass ended.
+    fn refreshed(&mut self) -> Option<Effect> {
+        if !std::mem::take(&mut self.refreshing) {
+            return None;
+        }
+        let failed = state::lock(&self.shared)
+            .links
+            .iter()
+            .any(|s| s.error.is_some());
+        Some(if failed {
+            toast(ToastKind::Error, "Some calendars did not refresh")
+        } else {
+            toast(ToastKind::Success, "Calendars refreshed")
+        })
     }
 
     fn schedule_action(&mut self, row_id: &str, action_id: &str) -> Vec<Effect> {
@@ -778,6 +800,9 @@ impl Module for CalendarModule {
         next::publish(&mut state::lock(&self.shared));
         let mut effects = self.open_views();
         effects.extend(redraw());
+        if token == REFRESHED {
+            effects.extend(self.refreshed());
+        }
         Ok(effects)
     }
 }

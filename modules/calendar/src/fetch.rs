@@ -68,23 +68,16 @@ pub fn fetch(link: &str) -> Result<String, FetchError> {
     match normalize_link(link) {
         Ok(url) => fetch_url(&url, true),
         Err(_) => {
-            tracing::warn!(calendar = &link_key(link)[..8], "calendar link refused");
+            // The refresh pass warns when the link starts failing.
+            tracing::debug!(calendar = &link_key(link)[..8], "calendar link refused");
             Err(FetchError::Unreachable)
         }
     }
 }
 
-/// `fetch` without the https check (tests talk to a local plain-http server). Never logs the URL
-/// or a `ureq` error's text, which may contain it.
+/// `fetch` without the https check (tests talk to a local plain-http server). Logs nothing: the
+/// refresh pass names a failing calendar, never by its URL or a `ureq` error's text.
 fn fetch_url(url: &str, https_only: bool) -> Result<String, FetchError> {
-    let result = download(url, https_only);
-    if let Err(err) = &result {
-        tracing::warn!(calendar = &link_key(url)[..8], kind = ?err, "calendar fetch failed");
-    }
-    result
-}
-
-fn download(url: &str, https_only: bool) -> Result<String, FetchError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .max_redirects(5)

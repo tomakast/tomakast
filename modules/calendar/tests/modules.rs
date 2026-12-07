@@ -2,7 +2,7 @@
 //! injected into the shared state (no thread, no network).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -393,4 +393,63 @@ fn offline_for_days_the_cached_feed_follows_the_window() {
     );
     let status = with_state(&s.cal, |s| s.links[0].error.clone());
     assert_eq!(status.as_deref(), Some("Could not reach the calendar"));
+}
+
+fn feed_fetch(_: &str) -> Result<String, FetchError> {
+    Ok(FEED.to_owned())
+}
+
+#[test]
+fn refresh_stores_a_fetched_feed() {
+    let mut s = setup_with(
+        &config_with("30m"),
+        Env {
+            fetch: feed_fetch,
+            ..env()
+        },
+    );
+    s.cal.load();
+    with_state(&s.cal, |s| {
+        s.links[0].error = Some("Could not reach the calendar".into())
+    });
+
+    refresh_once(&s.cal.shared(), &Cache::new(&s.data_dir));
+
+    let occurrences = with_state(&s.cal, |s| s.occurrences());
+    assert_eq!(occurrences.len(), 1);
+    assert_eq!(occurrences[0].title, "Standup");
+    let status = with_state(&s.cal, |s| s.links[0].clone());
+    assert_eq!(status.updated, Some(now()));
+    assert_eq!(status.error, None);
+    assert_eq!(status.name.as_deref(), Some("calendar.example.com"));
+    assert_eq!(Cache::new(&s.data_dir).load(LINK).as_deref(), Some(FEED));
+}
+
+static FETCHES: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_fetch(_: &str) -> Result<String, FetchError> {
+    FETCHES.fetch_add(1, Ordering::SeqCst);
+    Ok(FEED.to_owned())
+}
+
+#[test]
+fn a_link_fetched_a_moment_ago_is_not_fetched_again() {
+    let mut s = setup_with(
+        &config_with("30m"),
+        Env {
+            fetch: counting_fetch,
+            ..env()
+        },
+    );
+    s.cal.load();
+    let refresh_after = |s: &Setup, updated: DateTime<Utc>| {
+        with_state(&s.cal, |s| s.links[0].updated = Some(updated));
+        refresh_once(&s.cal.shared(), &Cache::new(&s.data_dir));
+        FETCHES.load(Ordering::SeqCst)
+    };
+    // Just added (or fetched by the pass before the poke): skipped.
+    assert_eq!(refresh_after(&s, now() - chrono::Duration::seconds(30)), 0);
+    assert_eq!(refresh_after(&s, now() - chrono::Duration::minutes(2)), 1);
+    // A time ahead of the clock (a cache file's, the clock set back) is not fresh.
+    assert_eq!(refresh_after(&s, now() + chrono::Duration::days(1)), 2);
 }

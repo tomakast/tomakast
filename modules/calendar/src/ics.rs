@@ -33,6 +33,7 @@ use chrono::{
     DateTime, Datelike, Days, LocalResult, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Timelike,
     Utc,
 };
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -83,7 +84,7 @@ pub fn parse_feed(
         .as_deref()
         .unwrap_or_else(|| calendar_key.get(..8).unwrap_or(calendar_key));
     let resolver = ical.build_owned_tz_resolver().with_default(local);
-    warn_unknown_zones(&ical, &resolver, log_name);
+    let unknown_zones = unknown_zones(&ical, &resolver);
 
     // Events by UID, in feed order.
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
@@ -111,11 +112,12 @@ pub fn parse_feed(
         resolver: &resolver,
         local,
         window: &window,
-        log_name,
+        out_of_range: Cell::new(0),
     };
     let mut occurrences = Vec::new();
     let mut budget = FEED_EXPANSION_BUDGET;
-    let mut budget_spent_warned = false;
+    // What the feed's one warning counts: events skipped or cut short.
+    let (mut invalid, mut capped, mut budget_spent) = (0, 0, false);
     for (uid, indices) in groups {
         let mut components: Vec<ICalendarComponent> = indices
             .into_iter()
@@ -139,28 +141,12 @@ pub fn parse_feed(
         budget = budget.saturating_sub(expanded.events.len());
         if recurring && expanded.events.len() >= limit {
             if limit < EXPANSION_LIMIT {
-                if !budget_spent_warned {
-                    budget_spent_warned = true;
-                    tracing::warn!(
-                        calendar = log_name,
-                        "too many recurring instances in the feed; later series are skipped"
-                    );
-                }
+                budget_spent = true;
             } else {
-                tracing::warn!(
-                    calendar = log_name,
-                    limit,
-                    "a recurring event has too many instances; later ones are skipped"
-                );
+                capped += 1;
             }
         }
-        if !expanded.errors.is_empty() {
-            tracing::warn!(
-                calendar = log_name,
-                errors = expanded.errors.len(),
-                "events skipped: invalid dates or rules"
-            );
-        }
+        invalid += expanded.errors.len();
         let removed = ctx.removed_instances(&single.components);
         for event in expanded.events {
             let comp = &single.components[event.comp_id as usize];
@@ -175,6 +161,22 @@ pub fn parse_feed(
                 occurrences.push(occurrence);
             }
         }
+    }
+    let out_of_range = ctx.out_of_range.get();
+    if !unknown_zones.is_empty() || invalid + out_of_range + capped > 0 || budget_spent {
+        // One line per feed read, not one per event: a feed is read every 5 minutes. Unknown
+        // zones are read as local time; invalid and out-of-range events are skipped; a capped
+        // series loses its instances past EXPANSION_LIMIT; with the budget spent, the later
+        // series are skipped.
+        tracing::warn!(
+            calendar = log_name,
+            ?unknown_zones,
+            invalid,
+            out_of_range,
+            capped,
+            budget_spent,
+            "calendar: the feed is read in part"
+        );
     }
     occurrences.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
     // An RDATE equal to DTSTART or to an RRULE instance is the same occurrence.
@@ -193,8 +195,8 @@ struct Context<'a> {
     resolver: &'a TzResolver<String>,
     local: chrono_tz::Tz,
     window: &'a Range<DateTime<Utc>>,
-    /// The calendar in logs: its name, else the first 8 digits of its key.
-    log_name: &'a str,
+    /// Events skipped for an end out of range; the feed's warning counts them.
+    out_of_range: Cell<usize>,
 }
 
 impl Context<'_> {
@@ -439,10 +441,7 @@ impl Context<'_> {
             .map(|end_utc| (start_utc, end_utc.max(start_utc)))
         };
         let Some((start_utc, end_utc)) = span else {
-            tracing::warn!(
-                calendar = self.log_name,
-                "an event's end is out of range; skipped"
-            );
+            self.out_of_range.set(self.out_of_range.get() + 1);
             return None;
         };
         let overlaps = start_utc < self.window.end
@@ -632,22 +631,14 @@ fn normalize_color(value: &str) -> Option<String> {
     Some(format!("#{}", hex[..6].to_ascii_lowercase()))
 }
 
-/// Warns once per `TZID` that no zone name or `VTIMEZONE` alias resolves; such times are
-/// read as local time.
-fn warn_unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>, log_name: &str) {
-    let unknown: BTreeSet<&str> = ical
-        .components
+/// The `TZID`s no zone name or `VTIMEZONE` alias resolves; such times are read as local time.
+fn unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>) -> BTreeSet<String> {
+    ical.components
         .iter()
         .filter(|comp| comp.component_type == ICalendarComponentType::VEvent)
         .flat_map(|comp| comp.entries.iter())
         .filter_map(|entry| entry.tz_id())
         .filter(|tzid| resolver.resolve(tzid).is_none())
-        .collect();
-    for tzid in unknown {
-        tracing::warn!(
-            calendar = log_name,
-            tzid,
-            "unknown time zone, reading its times as local time"
-        );
-    }
+        .map(str::to_owned)
+        .collect()
 }

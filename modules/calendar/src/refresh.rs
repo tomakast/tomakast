@@ -3,12 +3,27 @@
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+
 use crate::FetchError;
 use crate::fetch::{Cache, link_key};
 use crate::state::{Shared, lock, read_feed};
 
 /// How often every link is fetched.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// A link fetched less than this ago is not fetched again: the pass right after it was added,
+/// a poke right after a pass.
+const FRESH: chrono::Duration = chrono::Duration::minutes(1);
+
+/// Whether a link last fetched at `updated` was fetched less than [`FRESH`] before `now`. A
+/// time ahead of `now` (the clock set back) is not fresh.
+fn fresh(updated: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    updated.is_some_and(|updated| {
+        let age = now - updated;
+        age >= chrono::Duration::zero() && age < FRESH
+    })
+}
 
 /// The refresh thread's handle; the thread ends once every handle is dropped.
 #[derive(Clone)]
@@ -47,12 +62,21 @@ impl Refresher {
     }
 }
 
-/// Fetches every link once, without holding the lock while fetching. A fetched feed replaces
-/// the link's events and its cache; a failure only sets the link's error, its last events stay.
+/// Fetches every link not [fresh](FRESH) once, without holding the lock while fetching. A
+/// fetched feed replaces the link's events and its cache; a failure only sets the link's error,
+/// its last events stay. A failure is a warning when it is news (the link worked, or failed
+/// another way), else debug: offline, every pass fails the same way.
 pub fn refresh_once(shared: &Shared, cache: &Cache) {
     let (links, env) = {
         let state = lock(shared);
-        (state.settings.links.clone(), state.env)
+        let now = (state.env.now)();
+        let links: Vec<String> = state
+            .links
+            .iter()
+            .filter(|s| !fresh(s.updated, now))
+            .map(|s| s.link.clone())
+            .collect();
+        (links, state.env)
     };
     for link in links {
         let result = (env.fetch)(&link).and_then(|body| {
@@ -83,8 +107,13 @@ pub fn refresh_once(shared: &Shared, cache: &Cache) {
                         .name
                         .clone()
                         .unwrap_or_else(|| link_key(&link)[..8].to_owned());
-                    tracing::debug!(calendar = %name, %err, "calendar: refresh failed");
-                    status.error = Some(err.to_string());
+                    let error = err.to_string();
+                    if status.error.as_ref() == Some(&error) {
+                        tracing::debug!(calendar = %name, %err, "calendar: refresh failed again");
+                    } else {
+                        tracing::warn!(calendar = %name, %err, "calendar: refresh failed");
+                    }
+                    status.error = Some(error);
                 }
             }
         }
