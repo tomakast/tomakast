@@ -107,6 +107,14 @@ fn main() {
                     hosts(location.as_deref()),
                     hosts(notes.as_deref()),
                 ));
+                // Whether the notes are HTML: the tags only, never the text.
+                if let Some(n) = notes.as_deref() {
+                    let tags: Vec<&str> = ["<a ", "<br", "<p>", "<b>", "<u>", "<i>", "&nbsp;", "&amp;"]
+                        .into_iter()
+                        .filter(|t| n.contains(t))
+                        .collect();
+                    log(format!("  notes markup: {tags:?}"));
+                }
             }
         }
     }

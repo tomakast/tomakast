@@ -30,7 +30,8 @@ pub fn find_meeting(fields: &[&str]) -> Option<String> {
         .flat_map(|field| finder.links(field))
         .map(|link| link.as_str())
         .find(|link| is_meeting(link))
-        .map(str::to_owned)
+        // A link out of an HTML description's `href` keeps its `&amp;`; no URL means it.
+        .map(|link| link.replace("&amp;", "&"))
 }
 
 fn is_meeting(link: &str) -> bool {
@@ -101,6 +102,10 @@ mod tests {
         assert!(find_meeting(&["https://telemost.yandex.ru/j/1"]).is_some());
         assert!(find_meeting(&["https://telemost.360.yandex.ru/j/1"]).is_some());
         assert_eq!(find_meeting(&["https://yandex.ru/maps/x"]), None);
+        assert_eq!(
+            find_meeting(&[r#"<a href="https://acme.zoom.us/j/1?pwd=x&amp;uname=y">Join</a>"#]),
+            Some("https://acme.zoom.us/j/1?pwd=x&uname=y".into())
+        );
         // Google's own extra links in a Meet invite are not meetings.
         assert_eq!(
             find_meeting(&["https://tel.meet/abc https://support.google.com/a/x"]),
