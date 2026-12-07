@@ -108,7 +108,7 @@ skipped).
 | A3 | No prompt or settings screen on every start or rebuild | Manual (M1-M3) |
 | A4 | The root list gets no slower | By construction (see N9); manual feel check |
 | A5 | Cancelled and declined events are never "next" | Automated (N4) |
-| A6 | One event from several calendars shows once, only when UID and start match; never by title or time | Automated: `the_same_uid_and_start_in_two_eventkit_calendars_is_one`, `the_same_uid_at_another_start_is_two`, `another_uid_with_the_same_title_and_start_is_two`, `the_copy_with_a_meeting_link_is_kept_then_eventkit_then_the_first`, `hiding_the_kept_copys_calendar_shows_the_other` |
+| A6 | One event from several calendars shows once, only when UID and start match; never by title or time | Automated: `the_same_uid_and_start_in_two_eventkit_calendars_is_one`, `the_same_uid_at_another_start_is_two`, `another_uid_with_the_same_title_and_start_is_two`, `eventkit_is_kept_then_the_first_and_a_link_decides_nothing`, `hiding_the_kept_copys_calendar_shows_the_other` |
 
 ## Not built, on the backlog
 

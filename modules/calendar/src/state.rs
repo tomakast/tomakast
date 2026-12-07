@@ -110,9 +110,10 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, State> {
 
 /// Collapses the copies of one event, the same UID and start instant, into one: the user's
 /// decision of 2026-12-07. Never matched on title or time alone. The kept copy is the first
-/// with a meeting link, else the first from EventKit (it opens in Calendar.app), else the
-/// first; it keeps its own fields and place in the order. Items are `(occurrence, from
-/// EventKit)`.
+/// from EventKit (the system's own account, and it opens in Calendar.app), else the first in
+/// order; it keeps its own fields and place in the order. Nothing the copies carry decides
+/// which wins: a feed can claim any UID, so its content (a meeting link, say) must never
+/// displace the copy the user already trusts. Items are `(occurrence, from EventKit)`.
 fn merge_copies<'a>(items: impl Iterator<Item = (&'a Occurrence, bool)>) -> Vec<Occurrence> {
     let mut kept: Vec<(&Occurrence, bool)> = Vec::new();
     let mut seen: HashMap<(&str, DateTime<Utc>), usize> = HashMap::new();
@@ -128,8 +129,7 @@ fn merge_copies<'a>(items: impl Iterator<Item = (&'a Occurrence, bool)>) -> Vec<
             }
             Entry::Occupied(e) => {
                 let slot = &mut kept[*e.get()];
-                let rank = |(o, system): (&Occurrence, bool)| (o.meeting.is_some(), system);
-                if rank((o, system)) > rank(*slot) {
+                if system && !slot.1 {
                     *slot = (o, system);
                 }
             }
@@ -463,31 +463,35 @@ mod merge_tests {
     }
 
     #[test]
-    fn the_copy_with_a_meeting_link_is_kept_then_eventkit_then_the_first() {
+    fn eventkit_is_kept_then_the_first_and_a_link_decides_nothing() {
+        // Two EventKit copies: the first, even when the second has a link.
         let mut with_link = occ("b", "u1", "Sync", T);
         with_link.meeting = Some("https://meet.example/x".into());
         let s = state(vec![occ("a", "u1", "Sync", T), with_link]);
-        assert_eq!(s.occurrences()[0].calendar.key, "b");
+        assert_eq!(s.occurrences()[0].calendar.key, "a");
 
-        // A feed's copy and EventKit's, none with a link: EventKit's.
+        // A feed's copy and EventKit's: EventKit's.
         let mut s = state(vec![occ("sys", "u1", "Sync", T)]);
         s.feeds
             .insert("feed".into(), vec![occ("feed", "u1", "Sync", T)]);
         let all = s.occurrences();
         assert_eq!((all.len(), all[0].calendar.key.as_str()), (1, "sys"));
 
-        // A feed's copy with a link beats EventKit's without.
-        let mut linked = occ("feed", "u1", "Sync", T);
-        linked.meeting = Some("https://meet.example/x".into());
-        s.feeds.insert("feed".into(), vec![linked]);
-        assert_eq!(s.occurrences()[0].calendar.key, "feed");
+        // A feed claiming the UID with its own link never displaces EventKit's copy.
+        let mut spoof = occ("feed", "u1", "Sync", T);
+        spoof.meeting = Some("https://evil.example/join".into());
+        s.feeds.insert("feed".into(), vec![spoof]);
+        let all = s.occurrences();
+        assert_eq!(all[0].calendar.key, "sys");
+        assert_eq!(all[0].meeting, None);
 
-        // Two feeds, no links: the first in order.
+        // Two feeds: the first in order, whatever the second carries.
         let mut s = state(Vec::new());
         s.feeds
             .insert("f1".into(), vec![occ("f1", "u1", "Sync", T)]);
-        s.feeds
-            .insert("f2".into(), vec![occ("f2", "u1", "Sync", T)]);
+        let mut linked = occ("f2", "u1", "Sync", T);
+        linked.meeting = Some("https://meet.example/x".into());
+        s.feeds.insert("f2".into(), vec![linked]);
         assert_eq!(s.occurrences()[0].calendar.key, "f1");
     }
 

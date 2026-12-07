@@ -78,8 +78,9 @@ on the user's Mac. An event that comes from more than one calendar (two
 EventKit calendars, two links, or a link and EventKit) is shown once, but only when the copies
 share the iCalendar UID (a feed's `VEVENT` `UID`; EventKit's `calendarItemExternalIdentifier`)
 and the same start instant, which covers each instance of a recurring event. Never match on
-title or time alone. The kept copy is the first with a meeting link, else an EventKit one (it
-opens in Calendar.app), else the first in order; it keeps its own fields, declined state
+title or time alone. The kept copy is the first EventKit one (the system's own account; it
+opens in Calendar.app), else the first in order. What a copy carries never decides: a feed can
+claim any UID, so its meeting link must not displace a trusted copy. It keeps its own fields, declined state
 included, and nothing is merged across copies. The merge runs in `State::occurrences`, after
 the hidden-calendar filter, so a hidden calendar's copy never wins and hiding one copy shows
 the other. User's decision of 2026-12-07.
