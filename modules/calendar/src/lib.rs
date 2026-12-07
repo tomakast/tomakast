@@ -1,5 +1,6 @@
 //! The calendar module: events from ICS links (and, on macOS, EventKit).
 
+pub mod agenda;
 pub mod fetch;
 pub mod ics;
 pub mod meeting;
