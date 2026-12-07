@@ -2,16 +2,18 @@
 //!
 //! Binding powers, loosest first: `in`/`to`/`as` and `is` (1), `+ -` (2), `* / mod of`, an
 //! implied `*` and the percentage phrases (`20% off 80`, `100 split 4`, `$1000 at 5% for …`)
-//! (4), unary minus (6), a function's argument written without parentheses (7), `^` and the
-//! words `power` and `to the power of` (8, right-associative). A postfix `%` or `!`, a unit
-//! and a multiplier directly after a number literal bind tighter than any operator, and so do
-//! the words of a date (`31 dec 2026`) or a clock time (`5pm London`). `days until <expr>`
-//! and `days since <expr>` take the sum after it (`+ -` and tighter), and so do `in` before a
-//! duration (`monday in 3 weeks` adds it) and `to` between two clock times (`10pm to 2am`);
-//! `from` after a duration takes what binds tighter than `+ -` (`3 days from now`). The
-//! phrase and date words are soft: they are a phrase only where the words around them make
-//! one, and a variable of the same name everywhere else. A number with a unit directly
-//! followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one value.
+//! (4), unary minus (6), a function's argument written without parentheses, each operand of
+//! a colour verb (`invert X`, `mix X and Y`) and `at` before a percentage (`tomato at 50%`)
+//! (7), `^` and the words `power` and `to the power of` (8, right-associative). A postfix
+//! `%` or `!`, a unit and a multiplier directly after a number literal bind tighter than any
+//! operator, and so do the words of a date (`31 dec 2026`) or a clock time (`5pm London`).
+//! `days until <expr>` and `days since <expr>` take the sum after it (`+ -` and tighter), and
+//! so do `in` before a duration (`monday in 3 weeks` adds it) and `to` between two clock
+//! times (`10pm to 2am`); `from` after a duration takes what binds tighter than `+ -` (`3
+//! days from now`). The phrase, date and colour words are soft: they are a phrase only where
+//! the words around them make one, and a variable of the same name everywhere else. A number
+//! with a unit directly followed by another is their sum (`1 h 30 min`, `6 ft 2 in`), one
+//! value.
 
 use super::color::{self, Form};
 use super::currency;
@@ -232,12 +234,64 @@ pub enum Expr {
         seconds: i64,
         local: bool,
     },
-    /// `rgb(255, 136, 0)`, `hsl(32 100% 50% / 0.5)`: three values and an optional alpha.
+    /// `rgb(255, 136, 0)`, `hsl(32 100% 50% / 0.5)`: three values (four for `cmyk`) and an
+    /// optional alpha.
     ColorCall {
         func: ColorFn,
         args: Vec<Expr>,
         alpha: Option<Box<Expr>>,
     },
+    /// An operation on colours and its operands, in the order written (see [`ColorOp`]).
+    ColorOp(ColorOp, Vec<Expr>),
+}
+
+/// An operation on colours; each variant names its operands in [`Expr::ColorOp`], in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorOp {
+    /// `tomato at 50%`: colour, percentage (the alpha).
+    At,
+    /// `lighten #12f999 by 10%`: colour, percentage (added to the HSL lightness).
+    Lighten,
+    /// `darken … by …`: colour, percentage.
+    Darken,
+    /// `saturate … by …`: colour, percentage (added to the HSL saturation).
+    Saturate,
+    /// `desaturate … by …`: colour, percentage.
+    Desaturate,
+    /// `invert #12f999`: colour.
+    Invert,
+    /// `complementary rebeccapurple`: colour.
+    Complement,
+    /// `mix [30%] red and blue`: the optional share of the first colour, colour, colour.
+    Mix,
+    /// `contrast #fff on black`: colour, colour.
+    Contrast,
+    /// `hue of …`, `saturation of …`, `lightness of …`, `alpha of …`: colour.
+    Hue,
+    Saturation,
+    Lightness,
+    Alpha,
+}
+
+impl ColorOp {
+    /// The operation's word, for messages and for the variable a component word may name.
+    pub fn word(self) -> &'static str {
+        match self {
+            ColorOp::At => "'at'",
+            ColorOp::Lighten => "lighten",
+            ColorOp::Darken => "darken",
+            ColorOp::Saturate => "saturate",
+            ColorOp::Desaturate => "desaturate",
+            ColorOp::Invert => "invert",
+            ColorOp::Complement => "complementary",
+            ColorOp::Mix => "mix",
+            ColorOp::Contrast => "contrast",
+            ColorOp::Hue => "hue",
+            ColorOp::Saturation => "saturation",
+            ColorOp::Lightness => "lightness",
+            ColorOp::Alpha => "alpha",
+        }
+    }
 }
 
 /// A percentage phrase; each variant names its operands in [`Expr::Phrase`], in order.
@@ -338,7 +392,12 @@ const PERCENT_PHRASES: [(&[&str], Phrase); 6] = [
 pub enum ColorFn {
     Rgb,
     Hsl,
+    Hwb,
+    Lab,
+    Lch,
+    Oklab,
     Oklch,
+    Cmyk,
 }
 
 impl ColorFn {
@@ -346,7 +405,12 @@ impl ColorFn {
         Some(match name {
             "rgb" | "rgba" => ColorFn::Rgb,
             "hsl" | "hsla" => ColorFn::Hsl,
+            "hwb" => ColorFn::Hwb,
+            "lab" => ColorFn::Lab,
+            "lch" => ColorFn::Lch,
+            "oklab" => ColorFn::Oklab,
             "oklch" => ColorFn::Oklch,
+            "cmyk" => ColorFn::Cmyk,
             _ => return None,
         })
     }
@@ -355,8 +419,18 @@ impl ColorFn {
         match self {
             ColorFn::Rgb => "rgb",
             ColorFn::Hsl => "hsl",
+            ColorFn::Hwb => "hwb",
+            ColorFn::Lab => "lab",
+            ColorFn::Lch => "lch",
+            ColorFn::Oklab => "oklab",
             ColorFn::Oklch => "oklch",
+            ColorFn::Cmyk => "cmyk",
         }
+    }
+
+    /// The values before the alpha: four for `cmyk`, three for the others.
+    pub fn arity(self) -> usize {
+        if self == ColorFn::Cmyk { 4 } else { 3 }
     }
 }
 
@@ -417,7 +491,7 @@ pub enum Target {
 }
 
 /// The targets named by a keyword, which come before units and zones.
-const TARGET_WORDS: [(&str, Target); 18] = [
+const TARGET_WORDS: [(&str, Target); 23] = [
     ("hex", Target::Base(Some(Base::HEX))),
     ("bin", Target::Base(Some(Base::BIN))),
     ("oct", Target::Base(Some(Base::OCT))),
@@ -429,7 +503,12 @@ const TARGET_WORDS: [(&str, Target); 18] = [
     ("unix", Target::Unix),
     ("rgb", Target::Color(Form::Rgb)),
     ("hsl", Target::Color(Form::Hsl)),
+    ("hwb", Target::Color(Form::Hwb)),
+    ("lab", Target::Color(Form::Lab)),
+    ("lch", Target::Color(Form::Lch)),
+    ("oklab", Target::Color(Form::Oklab)),
     ("oklch", Target::Color(Form::Oklch)),
+    ("cmyk", Target::Color(Form::Cmyk)),
     ("fraction", Target::Fraction { improper: false }),
     ("mixed", Target::Mixed(Parts::Auto)),
     ("timespan", Target::Mixed(Parts::Auto)),
@@ -438,13 +517,18 @@ const TARGET_WORDS: [(&str, Target); 18] = [
     ("scientific", Target::Sci),
 ];
 
-/// The keyword of a colour form, for messages: `hex`, `rgb`, `hsl` or `oklch`.
+/// The keyword of a colour form, for messages: `hex`, `rgb`, `hsl`, `oklch`, ….
 pub fn form_word(form: Form) -> &'static str {
     match form {
         Form::Hex => "hex",
         Form::Rgb => "rgb",
         Form::Hsl => "hsl",
+        Form::Hwb => "hwb",
+        Form::Lab => "lab",
+        Form::Lch => "lch",
+        Form::Oklab => "oklab",
         Form::Oklch => "oklch",
+        Form::Cmyk => "cmyk",
     }
 }
 
@@ -752,6 +836,13 @@ impl Parser<'_> {
                 }
                 // `$1000 at 5% for 10 years compounded annually`.
                 "at" if self.word_later("compounded", "") => Some((4, 5, Infix::At, 1)),
+                // `tomato at 50%`: binds as tightly as a function's bare argument, so that
+                // `alpha of tomato at 50%` reads the translucent colour.
+                "at" if matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..)))
+                    && self.toks.get(self.pos + 2) == Some(&Tok::Percent) =>
+                {
+                    Some((7, 8, Infix::Opacity, 1))
+                }
                 // `3 x 4`: `x` multiplies only between two numbers.
                 "x" if matches!(self.prev(), Some(Tok::Num(..)))
                     && matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..))) =>
@@ -833,6 +924,11 @@ impl Parser<'_> {
                     let (e, d) = self.compound(lhs)?;
                     depth = up(depth.max(d))?;
                     e
+                }
+                Infix::Opacity => {
+                    let (alpha, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::ColorOp(ColorOp::At, vec![lhs, alpha])
                 }
                 Infix::Juxtaposed => {
                     let (factor, d) = self.postfix(Expr::Juxtaposed(word), 1)?;
@@ -1073,6 +1169,71 @@ impl Parser<'_> {
             return Ok(Some((e, up(a.max(b))?)));
         }
         Ok(None)
+    }
+
+    /// The colour operations that start with a word (`name`, just read): `lighten X by P`,
+    /// `darken`, `saturate`, `desaturate`, `invert X`, `complementary X`, `mix [P] X and Y`,
+    /// `contrast X on Y`, `hue of X` (and `saturation`, `lightness`, `alpha`). Each operand
+    /// binds as a function's bare argument does. The words are soft: a word is a verb only
+    /// when a value (and its other words) follows.
+    fn color_verb(&mut self, name: &str) -> Result<Option<(Expr, usize)>, String> {
+        let op = match name {
+            "lighten" => ColorOp::Lighten,
+            "darken" => ColorOp::Darken,
+            "saturate" => ColorOp::Saturate,
+            "desaturate" => ColorOp::Desaturate,
+            "invert" => ColorOp::Invert,
+            "complementary" => ColorOp::Complement,
+            "mix" => ColorOp::Mix,
+            "contrast" => ColorOp::Contrast,
+            "hue" => ColorOp::Hue,
+            "saturation" => ColorOp::Saturation,
+            "lightness" => ColorOp::Lightness,
+            "alpha" => ColorOp::Alpha,
+            _ => return Ok(None),
+        };
+        let applies = match op {
+            ColorOp::Lighten | ColorOp::Darken | ColorOp::Saturate | ColorOp::Desaturate => {
+                self.value_at(0) && self.word_later("by", "")
+            }
+            ColorOp::Mix => self.value_at(0) && self.word_later("and", ""),
+            ColorOp::Contrast => self.value_at(0) && self.word_later("on", ""),
+            ColorOp::Hue | ColorOp::Saturation | ColorOp::Lightness | ColorOp::Alpha => {
+                self.words_at(0, &["of"]) && self.value_at(1)
+            }
+            _ => self.value_at(0),
+        };
+        if !applies {
+            return Ok(None);
+        }
+        if self.words_at(0, &["of"]) {
+            self.pos += 1;
+        }
+        let (first, mut depth) = self.call_arg()?;
+        let mut args = vec![first];
+        let second = match op {
+            ColorOp::Lighten | ColorOp::Darken | ColorOp::Saturate | ColorOp::Desaturate => {
+                Some("by")
+            }
+            ColorOp::Contrast => Some("on"),
+            ColorOp::Mix => {
+                // `mix 30% red and blue`: what came first was the share.
+                if !self.words_at(0, &["and"]) {
+                    let (x, d) = self.call_arg()?;
+                    depth = depth.max(d);
+                    args.push(x);
+                }
+                Some("and")
+            }
+            _ => None,
+        };
+        if let Some(word) = second {
+            self.expect_word(word)?;
+            let (y, d) = self.call_arg()?;
+            depth = depth.max(d);
+            args.push(y);
+        }
+        Ok(Some((Expr::ColorOp(op, args), up(depth)?)))
     }
 
     /// Consumes `word`, or fails naming it.
@@ -1458,6 +1619,9 @@ impl Parser<'_> {
         if let Some(found) = self.date_words(&name)? {
             return Ok(found);
         }
+        if let Some(found) = self.color_verb(&name)? {
+            return Ok(found);
+        }
         // `transfer 1 TB at 100 Mbps`: the time it takes, in parts.
         if name == "transfer" && self.value_at(0) && self.word_later("at", "") {
             let (data, a) = self.nested(|p| p.expr(2))?;
@@ -1542,12 +1706,13 @@ impl Parser<'_> {
         }
     }
 
-    /// After `rgb(`: three values and an optional alpha, then `)`. With a comma after the
-    /// first value, values are comma-separated expressions and a fourth is the alpha;
-    /// otherwise they are separated by spaces, bind tighter than `+ - * /` (so
+    /// After `rgb(`: three values (four for `cmyk`) and an optional alpha, then `)`. With a
+    /// comma after the first value, values are comma-separated expressions and one more is
+    /// the alpha; otherwise they are separated by spaces, bind tighter than `+ - * /` (so
     /// `rgb(255 -1 0)` is three values), and `/` comes before the alpha.
     fn color_call(&mut self, func: ColorFn) -> Result<(Expr, usize), String> {
-        let wrong = || format!("{} needs 3 or 4 values", func.name());
+        let n = func.arity();
+        let wrong = || format!("{} needs {n} or {} values", func.name(), n + 1);
         let commas = self.comma_before_close();
         let mut args = Vec::new();
         let mut alpha = None;
@@ -1559,7 +1724,7 @@ impl Parser<'_> {
                     break;
                 }
                 None => return Err("expected ')'".into()),
-                Some(Tok::Slash) if !commas && args.len() == 3 && alpha.is_none() => {
+                Some(Tok::Slash) if !commas && args.len() == n && alpha.is_none() => {
                     self.pos += 1;
                     let (a, d) = self.expr(6)?;
                     depth = depth.max(d);
@@ -1578,10 +1743,10 @@ impl Parser<'_> {
             depth = depth.max(d);
             args.push(arg);
         }
-        if commas && args.len() == 4 {
+        if commas && args.len() == n + 1 {
             alpha = args.pop().map(Box::new);
         }
-        if args.len() != 3 {
+        if args.len() != n {
             return Err(wrong());
         }
         Ok((Expr::ColorCall { func, args, alpha }, up(depth)?))
@@ -1663,7 +1828,11 @@ fn juxtaposable(word: &str) -> bool {
     units::lookup(word).is_none()
         && currency::lookup(word).is_none()
         && !Func::reserved(word)
-        && ColorFn::lookup(word).is_none()
+        // The colour functions added later are soft: `lab = 3` then `2 lab` is 6.
+        && !matches!(
+            ColorFn::lookup(word),
+            Some(ColorFn::Rgb | ColorFn::Hsl | ColorFn::Oklch)
+        )
         && multiplier_word(word).is_none()
         && time::month(word).is_none()
         && !matches!(
@@ -1700,6 +1869,8 @@ enum Infix {
     Is,
     /// `at … for … compounded …`.
     At,
+    /// `<colour> at <percentage>`.
+    Opacity,
     /// A name that multiplies the factor before it (`2x`).
     Juxtaposed,
 }

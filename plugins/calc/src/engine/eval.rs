@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::color::{self, Color, Form};
 use super::currency;
 use super::format;
-use super::parser::{self, ColorFn, Expr, Func, FuncN, Op, Phrase, Target};
+use super::parser::{self, ColorFn, ColorOp, Expr, Func, FuncN, Op, Phrase, Target};
 use super::time::{self, Moment};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
@@ -152,6 +152,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
         Expr::Convert(inner, target) => convert(ctx, eval(env, ctx, inner)?, *target),
         Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
+        Expr::ColorOp(op, args) => color_op(env, ctx, *op, args),
         Expr::Clock { hour, minute, zone } => {
             let zone = zone.unwrap_or_else(|| home(ctx));
             Ok(Value::Moment(time::at_clock(ctx, *hour, *minute, zone)?))
@@ -402,26 +403,118 @@ fn color_call(
         Some(e) => read(e, false)?.0,
         None => 1.0,
     };
-    let (x, xp) = read(&args[0], func == ColorFn::Hsl)?;
+    let hue_first = matches!(func, ColorFn::Hsl | ColorFn::Hwb);
+    let hue_last = matches!(func, ColorFn::Lch | ColorFn::Oklch);
+    let (x, xp) = read(&args[0], hue_first)?;
     let (y, yp) = read(&args[1], false)?;
-    let (z, zp) = read(&args[2], func == ColorFn::Oklch)?;
+    let (z, zp) = read(&args[2], hue_last)?;
+    // A percentage stands for a share of `full`; a plain number is itself.
+    let scaled = |n: f64, p: bool, full: f64| if p { n * full } else { n };
+    // A plain number is a percentage too (as in `hsl(32, 100, 50)`).
+    let share = |n: f64, p: bool| if p { n } else { n / 100.0 };
     let color = match func {
-        // A percentage of a channel is a share of 255.
-        ColorFn::Rgb => {
-            let ch = |n: f64, p: bool| if p { n * 255.0 } else { n };
-            color::from_rgb(ch(x, xp), ch(y, yp), ch(z, zp), a)
-        }
-        // Saturation and lightness written as plain numbers are percentages too.
-        ColorFn::Hsl => {
-            let share = |n: f64, p: bool| if p { n } else { n / 100.0 };
-            color::from_hsl(x, share(y, yp), share(z, zp), a)
-        }
+        ColorFn::Rgb => color::from_rgb(
+            scaled(x, xp, 255.0),
+            scaled(y, yp, 255.0),
+            scaled(z, zp, 255.0),
+            a,
+        ),
+        ColorFn::Hsl => color::from_hsl(x, share(y, yp), share(z, zp), a),
+        ColorFn::Hwb => color::from_hwb(x, share(y, yp), share(z, zp), a),
+        // CSS Color 4's ranges: 100% is L 100 and a, b 125 (Lab), C 150 (LCH).
+        ColorFn::Lab => color::from_lab(
+            scaled(x, xp, 100.0),
+            scaled(y, yp, 125.0),
+            scaled(z, zp, 125.0),
+            a,
+        ),
+        ColorFn::Lch => color::from_lch(scaled(x, xp, 100.0), scaled(y, yp, 150.0), z, a),
+        // 100% is L 1 and a, b 0.4.
+        ColorFn::Oklab => color::from_oklab(x, scaled(y, yp, 0.4), scaled(z, zp, 0.4), a),
         ColorFn::Oklch => color::from_oklch(x, y, z, a),
+        ColorFn::Cmyk => {
+            let (k, kp) = read(&args[3], false)?;
+            color::from_cmyk(share(x, xp), share(y, yp), share(z, zp), share(k, kp), a)
+        }
     };
     Ok(Value::Color(Color {
         form: Form::Hex,
         ..color
     }))
+}
+
+/// An operation on colours. A colour written in hex keeps that form (alone it shows as
+/// `rgb()`); any other keeps its own.
+fn color_op(env: &Env, ctx: &Context, op: ColorOp, args: &[Expr]) -> Result<Value, String> {
+    let word = op.word();
+    // `hue = 20%` then `hue of 80`: a variable of the component's name wins.
+    if matches!(
+        op,
+        ColorOp::Hue | ColorOp::Saturation | ColorOp::Lightness | ColorOp::Alpha
+    ) && env.vars.contains_key(word)
+    {
+        let of = Expr::Of(Box::new(Expr::Name(word.into())), Box::new(args[0].clone()));
+        return eval(env, ctx, &of);
+    }
+    let colour = |e: &Expr| -> Result<Option<Color>, String> {
+        Ok(match (e, eval(env, ctx, e)?) {
+            (Expr::Lit(_), Value::Color(c)) => Some(Color {
+                form: Form::Hex,
+                ..c
+            }),
+            (_, Value::Color(c)) => Some(c),
+            _ => None,
+        })
+    };
+    let one = |e: &Expr| colour(e)?.ok_or_else(|| format!("{word} needs a color"));
+    // The share a percentage operand stands for.
+    let share = |e: &Expr| -> Result<f64, String> {
+        match eval(env, ctx, e)?.quantity() {
+            Some((n, None)) if is_percent(env, e) => Ok(n),
+            _ => Err(format!("{word} needs a percentage")),
+        }
+    };
+    let color = |c: Color| Ok(Value::Color(c));
+    match (op, args) {
+        (ColorOp::At, [c, p]) => {
+            let c = one(c)?;
+            color(Color {
+                a: share(p)?.clamp(0.0, 1.0),
+                ..c
+            })
+        }
+        (ColorOp::Lighten | ColorOp::Darken, [c, p]) => {
+            let sign = if op == ColorOp::Darken { -1.0 } else { 1.0 };
+            color(color::lighten(&one(c)?, sign * share(p)?))
+        }
+        (ColorOp::Saturate | ColorOp::Desaturate, [c, p]) => {
+            let sign = if op == ColorOp::Desaturate { -1.0 } else { 1.0 };
+            color(color::saturate(&one(c)?, sign * share(p)?))
+        }
+        (ColorOp::Invert, [c]) => color(color::invert(&one(c)?)),
+        (ColorOp::Complement, [c]) => color(color::complement(&one(c)?)),
+        (ColorOp::Mix | ColorOp::Contrast, [.., x, y]) => {
+            let (Some(x), Some(y)) = (colour(x)?, colour(y)?) else {
+                return Err(format!("{word} needs two colors"));
+            };
+            if op == ColorOp::Contrast {
+                return Ok(Value::Contrast(color::contrast(&x, &y)));
+            }
+            let p = match args {
+                [p, _, _] => share(p)?,
+                _ => 0.5,
+            };
+            color(color::mix(&x, &y, p))
+        }
+        (ColorOp::Hue, [c]) => {
+            let deg = units::lookup("deg").expect("`deg` is in the table");
+            with_unit(color::hsl(&one(c)?).0, Some(deg))
+        }
+        (ColorOp::Saturation, [c]) => percent(color::hsl(&one(c)?).1),
+        (ColorOp::Lightness, [c]) => percent(color::hsl(&one(c)?).2),
+        (ColorOp::Alpha, [c]) => plain(one(c)?.a),
+        _ => unreachable!("the parser gives each colour operation its operands"),
+    }
 }
 
 /// The user's zone, noted as used.
