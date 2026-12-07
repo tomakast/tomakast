@@ -571,6 +571,10 @@ fn apply_effects(
                 crate::open_settings(page, cx);
                 launcher.hide_window(cx);
             }
+            // Not shown yet: the launcher has no preview presenter.
+            Effect::Preview(_) => {
+                tracing::debug!(effect = "Preview", "no preview presenter yet; ignored");
+            }
             Effect::Toast(toast) => {
                 let target = if daemon { launcher.window() } else { window };
                 match target {
@@ -606,7 +610,8 @@ fn apply_effects(
 /// open, hide or pop: `UpdateView` updates the topmost view with that id that
 /// this instance pushed; `PushView` needs the window open with one of this
 /// instance's views on top; `Toast` needs the window open; `CopyText` always
-/// applies; `PopView`, `CloseWindow`, `SetRootQuery`, `EditHome` and `OpenSettings` are ignored.
+/// applies; `PopView`, `CloseWindow`, `SetRootQuery`, `EditHome`, `OpenSettings` and `Preview`
+/// are ignored.
 fn apply_unsolicited(
     launcher: &mut impl Launcher,
     owner: (&str, u64),
@@ -645,7 +650,8 @@ fn apply_unsolicited(
             | Effect::CloseWindow
             | Effect::SetRootQuery(_)
             | Effect::EditHome
-            | Effect::OpenSettings(_) => {
+            | Effect::OpenSettings(_)
+            | Effect::Preview(_) => {
                 tracing::debug!(effect = name(&effect), "unsolicited effect ignored");
             }
             Effect::ReplaceItems(_) => {
@@ -705,5 +711,6 @@ fn name(effect: &Effect) -> &'static str {
         Effect::RedrawWidget(_) => "RedrawWidget",
         Effect::SetWidgetImage(_) => "SetWidgetImage",
         Effect::PreferenceDefault { .. } => "PreferenceDefault",
+        Effect::Preview(_) => "Preview",
     }
 }

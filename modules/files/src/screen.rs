@@ -222,7 +222,11 @@ mod tests {
         ] {
             let actions = row_actions(layout);
             let ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
-            let mut expected = vec!["open", "reveal", "copy-path"];
+            let mut expected = vec!["open"];
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                expected.push(tomakast_core::PREVIEW_ACTION);
+            }
+            expected.extend(["reveal", "copy-path"]);
             if cfg!(target_os = "linux") {
                 expected.push("open-with");
             }

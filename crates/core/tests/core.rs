@@ -2,7 +2,8 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, CoreUpdate, Effect, Item, ItemId, ItemKind, LocalNow, RankWeights, ViewEvent, ViewId,
+    Core, CoreUpdate, Effect, Item, ItemId, ItemKind, LocalNow, PREVIEW_ACTION, Preview,
+    PreviewBody, RankWeights, ViewEvent, ViewId,
 };
 
 const NOW_UNIX: i64 = 1_700_000_000;
@@ -128,6 +129,56 @@ fn failed_action_does_not_record_usage() {
         CoreUpdate::ActionFailed { .. }
     ));
     assert!(store.load_usage(0).unwrap().is_empty());
+}
+
+fn preview() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::Preview(Box::new(Preview {
+        path: "/home/u/notes.txt".into(),
+        title: "notes.txt".into(),
+        size: Some(3),
+        modified: NOW_UNIX,
+        created: None,
+        dataless: false,
+        body: PreviewBody::System,
+    }))])
+}
+
+/// Requests `action` on `item` and applies its reply.
+fn execute_action(core: &mut Core, item: &ItemId, action: &str, query: &str) -> CoreUpdate {
+    core.request_action(item, action, query).unwrap();
+    let ev = wait_event(&core.events());
+    core.apply(ev, now())
+}
+
+/// A preview is not an open: its reply reaches the UI, but neither usage nor the query
+/// history counts it.
+#[test]
+fn preview_action_records_no_usage_or_history() {
+    let (mut core, store, _d) = core_with(two_items(), preview);
+    drain(&mut core);
+    let beta = ItemId::new("fake", "b");
+    match execute_action(&mut core, &beta, PREVIEW_ACTION, "beta") {
+        CoreUpdate::ActionDone { effects, .. } => assert_eq!(effects, preview().unwrap()),
+        other => panic!("expected ActionDone, got {other:?}"),
+    }
+    assert!(store.load_usage(0).unwrap().is_empty());
+    assert_eq!(hits(&mut core, "")[0], "Alpha");
+    assert_eq!(core.history().len(), 0);
+}
+
+/// Every other action, whatever it answers, still counts.
+#[test]
+fn other_actions_still_record_usage() {
+    let (mut core, store, _d) = core_with(two_items(), preview);
+    drain(&mut core);
+    let beta = ItemId::new("fake", "b");
+    assert!(matches!(
+        execute_action(&mut core, &beta, "open", "beta"),
+        CoreUpdate::ActionDone { .. }
+    ));
+    assert_eq!(store.load_usage(0).unwrap().len(), 1);
+    assert_eq!(hits(&mut core, "")[0], "Beta");
+    assert_eq!(core.history().nth_query(0), Some("beta".into()));
 }
 
 #[test]

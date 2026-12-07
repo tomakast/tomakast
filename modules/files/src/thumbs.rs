@@ -40,11 +40,15 @@ const CACHE_CAP: u64 = 300 * 1024 * 1024;
 /// while the daemon runs (each is tens of KB).
 const PRUNE_EVERY: usize = 500;
 
-/// Decodes an image file's bytes into the pixels of its thumbnail, at most [`SIZE`] on a
-/// side (Linux; macOS asks the system).
+/// Decodes an image file's bytes into the pixels of its thumbnail, at most `max_side` on a
+/// side (Linux; macOS asks the system): [`SIZE`] for the grid, larger for the preview.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) trait Decode: Send {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String>;
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String>;
 }
 
 /// In the `tomakast-raster` helper next to the executable, started on the first thumbnail.
@@ -52,11 +56,12 @@ pub(crate) trait Decode: Send {
 struct InHelper(tomakast_raster::Client);
 
 impl Decode for InHelper {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
-        let job = tomakast_raster::Job::Thumbnail {
-            bytes,
-            max_side: SIZE,
-        };
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String> {
+        let job = tomakast_raster::Job::Thumbnail { bytes, max_side };
         self.0.run(&job, JOB_LIMIT, |_| {})
     }
 }
@@ -67,16 +72,17 @@ pub(crate) struct InProcess;
 
 #[cfg(test)]
 impl Decode for InProcess {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
-        tomakast_raster::run(&tomakast_raster::Job::Thumbnail {
-            bytes,
-            max_side: SIZE,
-        })
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String> {
+        tomakast_raster::run(&tomakast_raster::Job::Thumbnail { bytes, max_side })
     }
 }
 
 /// The helper process; in unit tests, this process.
-fn default_decoder() -> Box<dyn Decode> {
+pub(crate) fn default_decoder() -> Box<dyn Decode> {
     #[cfg(test)]
     {
         Box::new(InProcess)
@@ -100,7 +106,7 @@ pub fn thumbnail_name(path: &Path) -> String {
 
 /// The name of `path`'s thumbnail in the module's own cache (macOS): the MD5 of the path's
 /// bytes in hex, `-`, its modification time, `.png`.
-fn cache_name(path: &Path, mtime: i64) -> String {
+pub(crate) fn cache_name(path: &Path, mtime: i64) -> String {
     use md5::{Digest, Md5};
     format!(
         "{:x}-{mtime}.png",
@@ -120,9 +126,9 @@ fn is_cache_name(name: &str) -> bool {
 }
 
 /// Deletes the oldest thumbnails (by modification time, when they were made) in the module's
-/// own cache `dir` until the rest take at most `cap` bytes. Other files are left alone.
-/// Whether any was deleted.
-fn prune(dir: &Path, cap: u64) -> bool {
+/// own cache `dir` (or the preview's renditions) until the rest take at most `cap` bytes.
+/// Other files are left alone. Whether any was deleted.
+pub(crate) fn prune(dir: &Path, cap: u64) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -157,12 +163,16 @@ fn prune(dir: &Path, cap: u64) -> bool {
 
 /// A file the module makes thumbnails of. On macOS any regular file (the system knows the
 /// types); the check reads only the file's metadata, which downloads nothing from iCloud.
-/// On Linux an image type, by the name's extension: PNG, JPEG, WebP, GIF; others (videos,
-/// PDFs) only get one another app made.
+/// On Linux a [`decodable`] image; others (videos, PDFs) only get one another app made.
 fn supported(path: &Path) -> bool {
     if cfg!(target_os = "macos") {
         return std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     }
+    decodable(path)
+}
+
+/// An image the raster helper decodes, by the name's extension: PNG, JPEG, WebP, GIF.
+pub(crate) fn decodable(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -242,6 +252,14 @@ impl Thumbs {
     /// matches.
     pub fn cached(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
         cached_in(&self.root, path, mtime)
+    }
+
+    /// The valid freedesktop `large` thumbnail of `path` another app or the grid made, for
+    /// the preview (Linux). `mtime` 0 (unknown) never matches.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn cached_large(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
+        let thumb = self.root.join("large").join(thumbnail_name(path));
+        (mtime != 0 && stored_mtime(&thumb) == Some(mtime)).then_some(thumb)
     }
 
     /// Queues generation for a supported file without one; `done` runs on the queue thread
@@ -536,14 +554,26 @@ pub(crate) fn generate(
     out: &Path,
     decoder: &mut dyn Decode,
 ) -> anyhow::Result<()> {
+    render(path, mtime, out, decoder, SIZE)
+}
+
+/// [`generate`] with the edge of the result given: at most `max_side` pixels on a side.
+#[cfg(target_os = "linux")]
+pub(crate) fn render(
+    path: &Path,
+    mtime: i64,
+    out: &Path,
+    decoder: &mut dyn Decode,
+    max_side: u32,
+) -> anyhow::Result<()> {
     let bytes = read_image_file(path, mtime)?;
     let pixels = decoder
-        .thumbnail(bytes.into())
+        .thumbnail(bytes.into(), max_side)
         .map_err(anyhow::Error::msg)?;
     let (w, h) = (pixels.width, pixels.height);
     anyhow::ensure!(
-        (1..=SIZE).contains(&w)
-            && (1..=SIZE).contains(&h)
+        (1..=max_side).contains(&w)
+            && (1..=max_side).contains(&h)
             && pixels.rgba.len() as u64 == u64::from(w) * u64::from(h) * 4,
         "the decoder answered {w}x{h} pixels in {} bytes",
         pixels.rgba.len()
@@ -559,14 +589,8 @@ pub(crate) fn generate(
 fn read_image_file(path: &Path, mtime: i64) -> anyhow::Result<Vec<u8>> {
     use anyhow::ensure;
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    ensure!(meta.is_file(), "not a regular file");
+    let (file, meta) = open_regular(path)?;
     ensure!(meta.len() <= MAX_BYTES, "over 50 MB");
     ensure!(
         crate::index::mtime_secs(&meta) == mtime,
@@ -576,6 +600,23 @@ fn read_image_file(path: &Path, mtime: i64) -> anyhow::Result<Vec<u8>> {
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= MAX_BYTES, "over 50 MB");
     Ok(bytes)
+}
+
+/// The file at `path` and its metadata, opened for reading: not through a link, without
+/// waiting (a pipe would hold the thread), and only if it is a regular file (no FIFO, no
+/// device).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn open_regular(path: &Path) -> anyhow::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "not a regular file");
+    Ok((file, meta))
 }
 
 /// `width` x `height` straight RGBA pixels as a PNG with the spec's text chunks.
@@ -1020,7 +1061,11 @@ mod tests {
         // The helper refused, stopped or ran out of time: the file is not asked for again.
         struct Failing(Arc<Mutex<usize>>);
         impl Decode for Failing {
-            fn thumbnail(&mut self, _: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
+            fn thumbnail(
+                &mut self,
+                _: Arc<[u8]>,
+                _: u32,
+            ) -> Result<tomakast_raster::Pixels, String> {
                 *self.0.lock().unwrap() += 1;
                 Err("the raster helper stopped".into())
             }

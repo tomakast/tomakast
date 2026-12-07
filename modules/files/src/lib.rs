@@ -14,6 +14,8 @@ pub mod mime;
 pub mod names;
 #[cfg(target_os = "linux")]
 pub mod open_with;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod preview;
 pub mod recent;
 pub mod rules;
 pub mod screen;
@@ -29,8 +31,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
-    Action, Effect, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext, QueryReading,
-    SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
+    Action, Effect, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext, PREVIEW_ACTION,
+    QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
 };
 
 use crate::index::FileIndex;
@@ -58,6 +60,9 @@ const MORE: &str = "more";
 const INDEX_FILE: &str = "index.bin";
 /// The folder of `data_dir` the system's file icons are rendered into (macOS).
 const ICONS_DIR: &str = "icons";
+/// The folder of `data_dir` the preview's image renditions are kept in (Linux).
+#[cfg(target_os = "linux")]
+const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
 
@@ -318,6 +323,10 @@ pub struct FilesModule {
     /// The open "Open With" list: its file, where it came from and its applications.
     #[cfg(target_os = "linux")]
     open_with: Option<open_with::Pending>,
+    /// Shrinks images for the preview, made on the first one (a raster helper of its own:
+    /// the thumbnails' is busy on their thread).
+    #[cfg(target_os = "linux")]
+    preview_decoder: Option<Box<dyn thumbs::Decode>>,
 }
 
 /// What the open "Search Files" screen holds: the typed text and its revision.
@@ -367,6 +376,8 @@ impl FilesModule {
             open_with_backend: Box::new(open_with::SystemBackend),
             #[cfg(target_os = "linux")]
             open_with: None,
+            #[cfg(target_os = "linux")]
+            preview_decoder: None,
         }
     }
 
@@ -663,6 +674,73 @@ impl FilesModule {
         cached
     }
 
+    /// The preview of the file or folder at `path`, whose own metadata (a link not followed)
+    /// is `meta`, titled as its row (a root by its title). It is not downloaded (`dataless`)
+    /// as the index found it or as the disk says now; such a file is never read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn preview(&mut self, path: PathBuf, meta: &std::fs::Metadata) -> tomakast_core::Preview {
+        let indexed = self.live.as_ref().and_then(|live| {
+            live.read(|index| {
+                let entry = index.entry(index.id_of(&path)?);
+                Some((display_name(entry.name), entry.cloud))
+            })
+        });
+        let (title, cloud) = indexed.unwrap_or_else(|| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            (display_name(name), false)
+        });
+        let dataless = self.is_dataless(&path, cloud);
+        let unix = |time: std::io::Result<SystemTime>| {
+            let since = time.ok()?.duration_since(UNIX_EPOCH).ok()?;
+            i64::try_from(since.as_secs()).ok()
+        };
+        tomakast_core::Preview {
+            title,
+            size: (!meta.is_dir()).then_some(meta.len()),
+            modified: index::mtime_secs(meta),
+            created: unix(meta.created()),
+            dataless,
+            body: self.preview_body(&path, meta, dataless),
+            path,
+        }
+    }
+
+    /// Quick Look draws the file: nothing of it is read here.
+    #[cfg(target_os = "macos")]
+    fn preview_body(
+        &mut self,
+        _: &Path,
+        _: &std::fs::Metadata,
+        _: bool,
+    ) -> tomakast_core::PreviewBody {
+        tomakast_core::PreviewBody::System
+    }
+
+    /// The launcher's own preview: see [`preview::body`].
+    #[cfg(target_os = "linux")]
+    fn preview_body(
+        &mut self,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
+    ) -> tomakast_core::PreviewBody {
+        let mime = self.mime.get_or_insert_with(MimeDb::system);
+        let decoder = self
+            .preview_decoder
+            .get_or_insert_with(thumbs::default_decoder);
+        preview::body(
+            path,
+            meta,
+            dataless,
+            &mut preview::Sources {
+                mime,
+                thumbs: self.thumbs.as_ref(),
+                renditions: &self.config.data_dir.join(PREVIEWS_DIR),
+                decoder: decoder.as_mut(),
+            },
+        )
+    }
+
     /// Runs `action_id` on the file or folder `id`, from the root list or the screen.
     /// `screen_query` is the Search Files screen's field when the action comes from it.
     fn path_action(
@@ -674,6 +752,8 @@ impl FilesModule {
         let _ = screen_query;
         match action_id {
             "open" | "reveal" | "copy-path" => {}
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            PREVIEW_ACTION => {}
             #[cfg(target_os = "linux")]
             "open-with" => {}
             _ => anyhow::bail!("files: unknown action {action_id:?}"),
@@ -682,12 +762,13 @@ impl FilesModule {
             .path_of(id)
             .ok_or_else(|| anyhow::anyhow!("files: unknown item {}", id.as_str()))?;
         // Not `exists`: that follows symbolic links, and the index holds the links themselves.
-        if std::fs::symlink_metadata(&path).is_err() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             if let Some(live) = &self.live {
                 live.recheck(&path);
             }
             anyhow::bail!("File not found: {}", self.places().shown_path(&path));
-        }
+        };
+        let _ = &meta;
         match action_id {
             "open" => {
                 self.opener.open(&path)?;
@@ -698,6 +779,9 @@ impl FilesModule {
                 self.opener.reveal(&path)?;
                 Ok(vec![Effect::CloseWindow])
             }
+            // The window stays: the preview is shown over the results.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            PREVIEW_ACTION => Ok(vec![Effect::Preview(Box::new(self.preview(path, &meta)))]),
             #[cfg(target_os = "linux")]
             "open-with" => Ok(self.open_with_list(path, screen_query)),
             _ => Ok(vec![
@@ -806,11 +890,17 @@ pub(crate) fn path_actions() -> Vec<Action> {
         title: title.to_string(),
         shortcut: shortcut.map(str::to_string),
     };
-    let mut actions = vec![
-        action("open", "Open", None),
+    let mut actions = vec![action("open", "Open", None)];
+    // No key of its own: the launcher binds the preview key itself (`mod+y`, Space).
+    if cfg!(target_os = "macos") {
+        actions.push(action(PREVIEW_ACTION, "Quick Look", None));
+    } else if cfg!(target_os = "linux") {
+        actions.push(action(PREVIEW_ACTION, "Preview", None));
+    }
+    actions.extend([
         action("reveal", "Show in File Manager", Some("ctrl+shift+f")),
         action("copy-path", "Copy Path", Some("ctrl+shift+c")),
-    ];
+    ]);
     if cfg!(target_os = "linux") {
         actions.push(action("open-with", "Open With…", Some("ctrl+o")));
     }
@@ -1287,19 +1377,30 @@ mod tests {
         assert_eq!(item.subtitle.as_deref(), Some("~/docs"));
         assert_eq!(item.keywords, ["~/docs/fire.txt"]);
         assert_type_icon(&env, &item.icon, "text-plain");
-        let mut expected = vec!["open", "reveal", "copy-path"];
+        let mut expected = vec!["open"];
+        let mut keys = vec![None];
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            expected.push(PREVIEW_ACTION);
+            keys.push(None);
+        }
+        expected.extend(["reveal", "copy-path"]);
         if cfg!(target_os = "linux") {
             expected.push("open-with");
         }
         assert_eq!(action_ids(item), expected);
         let shortcuts: Vec<Option<&str>> =
             item.actions.iter().map(|a| a.shortcut.as_deref()).collect();
-        let mut keys = vec![None, Some("ctrl+shift+f"), Some("ctrl+shift+c")];
+        keys.extend([Some("ctrl+shift+f"), Some("ctrl+shift+c")]);
         if cfg!(target_os = "linux") {
             keys.push(Some("ctrl+o"));
         }
         assert_eq!(shortcuts, keys);
-        let titles: Vec<&str> = item.actions.iter().map(|a| a.title.as_str()).collect();
+        let titles: Vec<&str> = item
+            .actions
+            .iter()
+            .map(|a| a.title.as_str())
+            .filter(|t| !["Quick Look", "Preview"].contains(t))
+            .collect();
         assert_eq!(titles[..3], ["Open", "Show in File Manager", "Copy Path"]);
     }
 
@@ -1353,6 +1454,131 @@ mod tests {
         assert_eq!(folder.kind, ItemKind::Folder);
         assert_type_icon(&env, &folder.icon, "folder");
         assert_eq!(folder.subtitle.as_deref(), Some("~/projects"));
+    }
+
+    /// Files and folders, in the root list and on the screen, can be previewed: the action
+    /// right after Open, named as the system names it, with no key of its own (the launcher
+    /// binds the preview key itself).
+    #[test]
+    fn file_rows_have_preview_after_open() {
+        let env = Env::new();
+        let fire = env.touch("firebird/fire.txt");
+        let mut module = env.start(&fire);
+        let items = module.root("fire");
+        assert_eq!(items.len(), 2, "the folder and the file");
+        let rows = [
+            items[0].actions.clone(),
+            items[1].actions.clone(),
+            screen::row_actions(Layout::List),
+        ];
+        for actions in rows {
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                let title = if cfg!(target_os = "macos") {
+                    "Quick Look"
+                } else {
+                    "Preview"
+                };
+                assert_eq!(
+                    actions[1],
+                    Action {
+                        id: PREVIEW_ACTION.into(),
+                        title: title.into(),
+                        shortcut: None,
+                    }
+                );
+            } else {
+                assert!(actions.iter().all(|a| a.id != PREVIEW_ACTION));
+            }
+        }
+    }
+
+    /// The preview of `item`, from the root list.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn preview_of(module: &mut FilesModule, item: &Item) -> tomakast_core::Preview {
+        let effects = module.run_action(item, PREVIEW_ACTION).unwrap();
+        let [Effect::Preview(preview)] = &effects[..] else {
+            panic!("not a lone preview: {effects:?}");
+        };
+        (**preview).clone()
+    }
+
+    /// Not downloaded, as the index found it or as the disk says now: the preview says so,
+    /// and on Linux shows the type icon without reading the file.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn preview_reports_dataless() {
+        let env = Env::new();
+        let walked = env.touch("docs/fire-walked.txt");
+        let now = env.touch("docs/fire-now.txt");
+        let plain = env.touch("docs/fire-plain.txt");
+        let mut module = env.start(&walked);
+        wait_for("all three", || {
+            module.indexed(&now) && module.indexed(&plain)
+        });
+        module
+            .live
+            .as_ref()
+            .unwrap()
+            .write_index(|i| i.set_cloud(&walked));
+        module.dataless_at = |path| path.ends_with("fire-now.txt");
+        let items = module.root("fire");
+        let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+        for (path, dataless) in [(&walked, true), (&now, true), (&plain, false)] {
+            let preview = preview_of(&mut module, item(path));
+            assert_eq!(preview.dataless, dataless, "{}", path.display());
+            if cfg!(target_os = "macos") {
+                assert_eq!(preview.body, tomakast_core::PreviewBody::System);
+            } else if dataless {
+                assert!(
+                    matches!(preview.body, tomakast_core::PreviewBody::Info(_)),
+                    "{:?}",
+                    preview.body
+                );
+            } else {
+                assert_eq!(preview.body, tomakast_core::PreviewBody::Text("x".into()));
+            }
+        }
+    }
+
+    /// On macOS Quick Look draws the file: the module reads only its metadata.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_on_macos_is_system() {
+        use std::os::unix::fs::PermissionsExt;
+        let env = Env::new();
+        let fire = env.touch("docs/fire.txt");
+        let dir = env.home.join("docs/firebird");
+        fs::create_dir_all(&dir).unwrap();
+        let mut module = env.start(&fire);
+        wait_for("the folder", || module.indexed(&dir));
+        // Unreadable: a preview that opened it would fail.
+        fs::set_permissions(&fire, fs::Permissions::from_mode(0o000)).unwrap();
+        let items = module.root("fire");
+        let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+        let file = preview_of(&mut module, item(&fire));
+        let meta = fs::symlink_metadata(&fire).unwrap();
+        assert_eq!(
+            file,
+            tomakast_core::Preview {
+                path: fire.clone(),
+                title: "fire.txt".into(),
+                size: Some(1),
+                modified: index::mtime_secs(&meta),
+                created: Some(
+                    meta.created()
+                        .unwrap()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs() as i64
+                ),
+                dataless: false,
+                body: tomakast_core::PreviewBody::System,
+            }
+        );
+        let folder = preview_of(&mut module, item(&dir));
+        assert_eq!(folder.size, None);
+        assert_eq!(folder.title, "firebird");
+        assert_eq!(folder.body, tomakast_core::PreviewBody::System);
     }
 
     #[test]
@@ -1409,7 +1635,7 @@ mod tests {
         let mut module = env.start_with(&fire, no_watcher);
         let item = module.root("fire").remove(0);
         fs::remove_file(&fire).unwrap();
-        for action in ["open", "reveal", "copy-path"] {
+        for action in item.actions.iter().map(|a| a.id.as_str()) {
             let err = module.run_action(&item, action).unwrap_err().to_string();
             assert_eq!(err, "File not found: ~/docs/fire.txt", "{action}");
         }
@@ -1856,6 +2082,38 @@ mod tests {
             let err = module.choose(&row, "open").unwrap_err().to_string();
             assert_eq!(err, "File not found: ~/docs/fire.txt");
             assert!(env.recorder.opened.lock().unwrap().is_empty());
+        }
+
+        /// A preview, from the root list or the screen, keeps the window open and is not an
+        /// open: nothing is launched, counted or ranked.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn preview_never_closes_the_window() {
+            let env = Env::new();
+            let fire = env.touch("docs/fire.txt");
+            let mut module = env.start(&fire);
+            let item = module.root("fire").remove(0);
+            let preview = preview_of(&mut module, &item);
+            assert_eq!(preview.path, fire);
+            assert_eq!(preview.title, "fire.txt");
+            assert_eq!(preview.size, Some(1));
+            assert!(!preview.dataless);
+            let body = if cfg!(target_os = "macos") {
+                tomakast_core::PreviewBody::System
+            } else {
+                tomakast_core::PreviewBody::Text("x".into())
+            };
+            assert_eq!(preview.body, body);
+
+            module.push_screen();
+            module.type_in(1, "fire");
+            let effects = module.choose(&local(&fire), PREVIEW_ACTION).unwrap();
+            assert!(
+                matches!(&effects[..], [Effect::Preview(p)] if **p == preview),
+                "{effects:?}"
+            );
+            assert!(env.recorder.opened.lock().unwrap().is_empty());
+            assert!(module.state.opened.is_empty());
         }
 
         #[test]

@@ -148,8 +148,9 @@ const TYPES: &[(&str, Shape)] = &[
     ),
     ("toast-kind", Enum(&["success", "error", "progress"])),
     ("toast", Record(&["kind", "title", "message"])),
-    // core Effect::SetRootQuery, Effect::EditHome, Effect::RecordUsage and
-    // Effect::SearchAgain are internal (built-in modules) and have no WIT case.
+    // core Effect::SetRootQuery, Effect::EditHome, Effect::RecordUsage,
+    // Effect::SearchAgain and Effect::Preview are internal (built-in modules) and have no
+    // WIT case.
     (
         "effect",
         Variant(&[

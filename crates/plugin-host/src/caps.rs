@@ -569,6 +569,7 @@ pub fn check_effects(
             Effect::OpenSettings(_) => Some("open-settings is not a plugin effect"),
             Effect::RecordUsage { .. } => Some("record-usage is not a plugin effect"),
             Effect::SearchAgain => Some("search-again is not a plugin effect"),
+            Effect::Preview(_) => Some("preview is not a plugin effect"),
             Effect::PushView(_) if widget_event => {
                 Some("push-view needs a user action (an action, a key or a completed click)")
             }
@@ -683,7 +684,8 @@ pub(crate) fn for_each_icon(effect: &mut Effect, f: &mut impl FnMut(&mut Option<
         | Effect::SearchAgain
         | Effect::RedrawWidget(_)
         | Effect::SetWidgetImage(_)
-        | Effect::PreferenceDefault { .. } => {}
+        | Effect::PreferenceDefault { .. }
+        | Effect::Preview(_) => {}
     }
 }
 
@@ -1508,6 +1510,28 @@ mod tests {
         );
         assert_eq!(checked.effects, [toast()]);
         assert_eq!(checked.denied, ["set-root-query is not a plugin effect"]);
+    }
+
+    #[test]
+    fn preview_is_never_a_plugin_effect() {
+        let preview = Effect::Preview(Box::new(tomakast_core::Preview {
+            path: "/tmp/x".into(),
+            title: "x".into(),
+            size: None,
+            modified: 0,
+            created: None,
+            dataless: false,
+            body: tomakast_core::PreviewBody::System,
+        }));
+        let checked = gate(
+            &all(),
+            &mut Rates::default(),
+            Origin::Answer,
+            Instant::now(),
+            vec![preview, toast()],
+        );
+        assert_eq!(checked.effects, [toast()]);
+        assert_eq!(checked.denied, ["preview is not a plugin effect"]);
     }
 
     #[test]

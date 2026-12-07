@@ -26,6 +26,8 @@ pub enum CoreEvent {
     ActionFinished {
         request: RequestId,
         item: ItemId,
+        /// The id of the action that ran.
+        action: String,
         /// The query typed when the action was requested.
         query: String,
         result: Result<Vec<Effect>, String>,

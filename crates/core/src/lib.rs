@@ -32,7 +32,7 @@ pub mod view;
 pub mod widget;
 
 pub use core::{Core, CoreUpdate, RELOADED, SearchSnapshot};
-pub use effect::{Effect, Toast, ToastKind};
+pub use effect::{Effect, PREVIEW_ACTION, Preview, PreviewBody, Toast, ToastKind};
 pub use engine::{DYNAMIC_MATCH_SCORE, Hit, PATH_TIE_PENALTY, PINNED_SCORE, SearchEngine};
 pub use history::{HISTORY_CAP, HistoryEntry, MIN_QUERY_CHARS, QueryHistory};
 pub use home_file::{
