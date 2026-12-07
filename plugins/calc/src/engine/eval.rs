@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::color::{self, Color, Form};
 use super::currency;
-use super::parser::{self, ColorFn, Expr, Func, FuncN, Op, Target};
+use super::format;
+use super::parser::{self, ColorFn, Expr, Func, FuncN, Op, Phrase, Target};
 use super::time::{self, Moment};
 use super::units::{self, Dim, Unit};
 use super::zones::{self, ZoneId};
@@ -41,6 +42,12 @@ fn with_unit(number: f64, unit: Option<Unit>) -> Result<Value, String> {
     Ok(Value::with_unit(fin(number)?, unit))
 }
 
+/// A share shown as a percentage; its hundredfold must be a number too.
+fn percent(share: f64) -> Result<Value, String> {
+    fin(share * 100.0)?;
+    Ok(Value::Percent(share))
+}
+
 /// The number and unit an operand stands for; `moment` is the message for a date.
 fn quantity(v: &Value, moment: &str) -> Result<(f64, Option<Unit>), String> {
     v.quantity().ok_or_else(|| moment.to_string())
@@ -53,11 +60,16 @@ fn unit_name(unit: Option<Unit>) -> &'static str {
     unit.map_or("a number", |u| u.name)
 }
 
-/// `15%` and `-15%`, or a variable or `prev` that holds one: the left side of `of`, and the
-/// one case where `+`/`-` of a percentage does not mean "a share of the left side".
+/// `15%` and `-15%`, a value shown as a percentage (`0.35 as %`, `1/8 is what %`), or a
+/// variable or `prev` that holds one: the left side of `of`, and the one case where `+`/`-`
+/// of a percentage does not mean "a share of the left side".
 pub fn is_percent(env: &Env, e: &Expr) -> bool {
     match e {
-        Expr::Percent(_) => true,
+        Expr::Percent(_) | Expr::Convert(_, Target::Percent) => true,
+        Expr::Phrase(phrase, _) => matches!(
+            phrase,
+            Phrase::AsPercentOf | Phrase::WhatPercentOf | Phrase::WhatPercent
+        ),
         Expr::Neg(inner) => is_percent(env, inner),
         Expr::Name(name) if env.vars.contains_key(name) => env.percents.contains(name),
         Expr::Name(name) if matches!(name.as_str(), "prev" | "ans") => env.prev_percent,
@@ -135,6 +147,7 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
             Ok(Value::Moment(time::day_in(ctx, offset, *zone)?))
         }
         Expr::Convert(inner, target) => convert(ctx, eval(env, ctx, inner)?, *target),
+        Expr::Phrase(phrase, args) => self::phrase(env, ctx, *phrase, args),
         Expr::ColorCall { func, args, alpha } => color_call(env, ctx, *func, args, alpha),
         Expr::Clock { hour, minute, zone } => {
             let zone = zone.unwrap_or_else(|| home(ctx));
@@ -155,6 +168,103 @@ pub fn eval(env: &Env, ctx: &Context, e: &Expr) -> Result<Value, String> {
 }
 
 const PERCENT_PLAIN: &str = "a percentage needs a plain number";
+
+/// A percentage phrase. Units and currencies flow through: `15% tip on $80` is in USD.
+fn phrase(env: &Env, ctx: &Context, phrase: Phrase, args: &[Expr]) -> Result<Value, String> {
+    let word = phrase.word();
+    let operand = |e: &Expr| -> Result<Quantity, String> {
+        eval(env, ctx, e)?
+            .quantity()
+            .ok_or_else(|| format!("'{word}' needs numbers"))
+    };
+    // The share a percentage operand stands for.
+    let share = |e: &Expr| -> Result<f64, String> {
+        if !is_percent(env, e) {
+            return Err(format!("'{word}' needs a percentage"));
+        }
+        Ok(operand(e)?.0)
+    };
+    match (phrase, args) {
+        (Phrase::Off | Phrase::On | Phrase::Tip | Phrase::Decrease | Phrase::Increase, [p, b]) => {
+            let p = share(p)?;
+            let (n, unit) = operand(b)?;
+            let sign = if matches!(phrase, Phrase::Off | Phrase::Decrease) {
+                -1.0
+            } else {
+                1.0
+            };
+            with_unit(n * (1.0 + sign * p), unit)
+        }
+        // The tax contained in a gross amount.
+        (Phrase::Vat, [p, gross]) => {
+            let p = share(p)?;
+            let (g, unit) = operand(gross)?;
+            with_unit(g - g / (1.0 + p), unit)
+        }
+        (Phrase::AsPercentOf | Phrase::WhatPercentOf, [part, whole]) => {
+            percent(ratio(ctx, operand(part)?, operand(whole)?)?)
+        }
+        (Phrase::WhatPercent, [part]) => match operand(part)? {
+            (n, None) => percent(n),
+            _ => Err(PERCENT_PLAIN.into()),
+        },
+        (Phrase::OfWhat, [part, p]) => {
+            let (n, unit) = operand(part)?;
+            let p = share(p)?;
+            if p == 0.0 {
+                return Err("division by zero".into());
+            }
+            with_unit(n / p, unit)
+        }
+        (Phrase::Split, [whole, parts]) => {
+            let (n, unit) = operand(whole)?;
+            match operand(parts)? {
+                (0.0, None) => Err("division by zero".into()),
+                (parts, None) => with_unit(n / parts, unit),
+                _ => Err("split needs a plain number of parts".into()),
+            }
+        }
+        (Phrase::Compound(period), [principal, rate, duration]) => {
+            let (n, unit) = operand(principal)?;
+            let rate = share(rate)?;
+            let year = units::lookup("year").expect("`year` is a unit");
+            let years = match operand(duration)? {
+                (years, None) => years,
+                (d, Some(u)) if u.dim == Dim::Time => {
+                    units::convert(d, u, year).ok_or_else(|| "not a number".to_string())?
+                }
+                _ => return Err("'for' needs a duration".into()),
+            };
+            let k = period.per_year();
+            with_unit(n * (1.0 + rate / k).powf(k * years), unit)
+        }
+        _ => unreachable!("the parser gives each phrase its operands"),
+    }
+}
+
+/// `part` as a share of `whole`, which is counted in `part`'s unit (`750 m` of `3 km`).
+fn ratio(
+    ctx: &Context,
+    (part, part_unit): Quantity,
+    (whole, whole_unit): Quantity,
+) -> Result<f64, String> {
+    let whole = match (part_unit, whole_unit) {
+        (None, None) => Some(whole),
+        (Some(x), Some(y)) => interval(ctx, whole, y, x)?,
+        _ => None,
+    }
+    .ok_or_else(|| {
+        format!(
+            "cannot divide {} by {}",
+            unit_name(part_unit),
+            unit_name(whole_unit)
+        )
+    })?;
+    if whole == 0.0 {
+        return Err("division by zero".into());
+    }
+    Ok(part / whole)
+}
 
 fn is_color(v: &Value) -> bool {
     matches!(v, Value::Color(_))
@@ -230,7 +340,7 @@ fn home(ctx: &Context) -> ZoneId {
     ctx.zone
 }
 
-/// `in` / `to` a target.
+/// `in` / `to` / `as` a target.
 fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String> {
     let quantity = value.quantity();
     let from = |to: &str| match quantity {
@@ -241,6 +351,21 @@ fn convert(ctx: &Context, value: Value, target: Target) -> Result<Value, String>
     match (target, value) {
         (Target::Color(form), Value::Color(c)) => Ok(Value::Color(Color { form, ..c })),
         (Target::Color(form), _) => Err(format!("{} needs a color", parser::form_word(form))),
+        (Target::Percent, _) => match quantity {
+            Some((n, None)) => percent(n),
+            _ => Err(PERCENT_PLAIN.into()),
+        },
+        (Target::Fraction { improper }, _) => match quantity {
+            Some((number, None)) => {
+                format::fraction(number, improper).map_err(|()| "no simple fraction")?;
+                Ok(Value::Fraction { number, improper })
+            }
+            _ => Err("a fraction needs a plain number".into()),
+        },
+        (Target::Sci, _) => match quantity {
+            Some((n, None)) => Ok(Value::Sci(n)),
+            _ => Err("scientific notation needs a plain number".into()),
+        },
         (Target::Base(Some(Base::HEX)), Value::Color(c)) => Ok(Value::Color(Color {
             form: Form::Hex,
             ..c

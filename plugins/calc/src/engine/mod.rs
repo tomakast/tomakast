@@ -33,6 +33,13 @@ pub enum Value {
     Moment(Moment),
     /// A colour, with the form it is shown in.
     Color(Color),
+    /// A share shown as a percentage (`0.35 as %` is 0.35, printed `35%`); a plain number in
+    /// arithmetic, and a percentage wherever it is kept (`prev of 80`).
+    Percent(f64),
+    /// A plain number shown as a fraction: `1 3/4`, or `7/4` when `improper`.
+    Fraction { number: f64, improper: bool },
+    /// A plain number shown in scientific notation (`1.5e6`).
+    Sci(f64),
 }
 
 /// What an evaluation may know about the world: the current time, the user's zone and the
@@ -115,12 +122,15 @@ impl Value {
         Value::Num { number, unit }
     }
 
-    /// The number and unit an arithmetic operand stands for (`Based` is a plain number); a
-    /// moment is none.
+    /// The number and unit an arithmetic operand stands for (`Based`, `Percent`, `Fraction`
+    /// and `Sci` are plain numbers); a moment or a colour is none.
     pub fn quantity(&self) -> Option<(f64, Option<Unit>)> {
         match *self {
             Value::Num { number, unit } => Some((number, unit)),
-            Value::Based { number, .. } => Some((number, None)),
+            Value::Based { number, .. }
+            | Value::Percent(number)
+            | Value::Fraction { number, .. }
+            | Value::Sci(number) => Some((number, None)),
             Value::Moment(_) | Value::Color(_) => None,
         }
     }
@@ -201,7 +211,7 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
         Ok(v) => v,
         Err(e) => return LineResult::Error(e),
     };
-    let percent = eval::is_percent(env, &e);
+    let percent = eval::is_percent(env, &e) || matches!(v, Value::Percent(_));
     env.prev = Some(v);
     env.prev_percent = percent;
     let Some(name) = name else {
@@ -217,8 +227,9 @@ fn eval_toks(env: &mut Env, ctx: &Context, toks: Result<Vec<lexer::Tok>, String>
 }
 
 /// Evaluates a search query, or returns `None` unless it is clearly math: it parses
-/// completely, evaluates without error, and contains an operator, a function, a percentage,
-/// a unit conversion, `until`, the constant `pi` or a time word (`now`, `today`). A number
+/// completely, evaluates without error, and contains an operator, a function, a percentage
+/// or a percentage phrase, a conversion (`in`/`to`/`as`), `until`, the constant `pi` or a
+/// time word (`now`, `today`). A number
 /// alone (`42`), a date (`2026-11-19`, `31 dec`), a clock time (`5pm`), a bare unit value
 /// (`10 km`), anything with a `#` and anything that errors give `None`; search never shows
 /// an error row. Variables and `prev` do not exist here, so `now` is always the moment.
@@ -267,7 +278,8 @@ fn is_mathy(e: &Expr) -> bool {
         | Expr::Call(..)
         | Expr::CallN(..)
         | Expr::Nearest(..)
-        | Expr::Convert(..) => true,
+        | Expr::Convert(..)
+        | Expr::Phrase(..) => true,
     }
 }
 
@@ -466,6 +478,141 @@ mod tests {
             run("sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)"),
             ["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"]
         );
+    }
+
+    #[test]
+    fn percentage_phrases() {
+        table(&[
+            ("20% off 80", "64"),
+            ("10% on 200", "220"),
+            ("15% tip on $80", "92.00 USD"),
+            ("750 m as % of 3 km", "25%"),
+            ("50 as % of 200", "25%"),
+            ("50 is what % of 200", "25%"),
+            ("1/8 is what %", "12.5%"),
+            ("20 is 10% of what", "200"),
+            ("20% vat in 120", "20"),
+            ("15% decrease from 813", "691.05"),
+            ("15% increase from 813", "934.95"),
+            ("25% off $60 split 3", "15.00 USD"),
+            ("100 split 4", "25"),
+            (
+                "$1000 at 5% for 10 years compounded annually",
+                "1 628.89 USD",
+            ),
+            (
+                "$1000 at 5% for 10 years compounded monthly",
+                "1 647.01 USD",
+            ),
+            ("0.35 as %", "35%"),
+            ("15%", "0.15"),
+            ("10% + 5%", "0.15"),
+            ("255 as hex", "0xff"),
+            ("#f80 as hsl", "hsl(32, 100%, 50%)"),
+            ("50 as % of 0", "error: division by zero"),
+            ("5 km as % of 3 kg", "error: cannot divide km by kg"),
+        ]);
+        assert_eq!(run("50 as % of 200\nprev of 80"), ["25%", "20"]);
+        assert_eq!(run("split = 3\nsplit * 2"), ["split = 3", "6"]);
+    }
+
+    #[test]
+    fn percentage_phrase_words_are_soft() {
+        assert_eq!(
+            run(
+                "on = 2\noff = 3\ntip = 4\nvat = 5\nis = 6\nat = 7\non + off + tip + vat + is + at"
+            ),
+            [
+                "on = 2", "off = 3", "tip = 4", "vat = 5", "is = 6", "at = 7", "27"
+            ]
+        );
+        assert_eq!(run("off = 3\n2 off"), ["off = 3", "6"]);
+        assert_eq!(run("split = 3 m\n2 split in cm"), ["split = 3 m", "600 cm"]);
+        assert_eq!(run("at = 2\n3 at"), ["at = 2", "6"]);
+        // A variable holding a percentage starts a phrase, as `15%` does.
+        assert_eq!(
+            run("discount = 20%\ndiscount off 80\nn = 4\n100 split n"),
+            ["discount = 0.2", "64", "n = 4", "25"]
+        );
+        assert_eq!(run("x = 0.35 as %\n80 + x"), ["x = 35%", "108"]);
+        // `x` is an operand like any variable.
+        assert_eq!(run("x = 4\n100 split x"), ["x = 4", "25"]);
+        assert_eq!(run("x = 80\n20% off x"), ["x = 80", "64"]);
+        assert_eq!(run("x = 80\n15% tip on x"), ["x = 80", "92"]);
+    }
+
+    #[test]
+    fn percentage_phrase_details() {
+        table(&[
+            ("0.35 to %", "35%"),
+            ("0.35 in %", "35%"),
+            ("(50 as % of 200) of 80", "20"),
+            ("100 + 20% off 80", "164"),
+            ("20 off 80", "error: unexpected '80'"),
+            ("5 km is what %", "error: a percentage needs a plain number"),
+            ("20 is 0% of what", "error: division by zero"),
+            ("100 split 0", "error: division by zero"),
+            (
+                "100 split 2 km",
+                "error: split needs a plain number of parts",
+            ),
+            ("10 km split 4", "2.5 km"),
+            ("50 km is what % of 200 km", "25%"),
+            (
+                "$1000 at 5 for 10 years compounded annually",
+                "error: 'at' needs a percentage",
+            ),
+            (
+                "$1000 at 5% for 10 km compounded annually",
+                "error: 'for' needs a duration",
+            ),
+            (
+                "$1000 at 5% for 120 months compounded monthly",
+                "1 647.01 USD",
+            ),
+            (
+                "$1000 at 5% for 10 years compounded quarterly",
+                "1 643.62 USD",
+            ),
+            ("$1000 at 5% for 10 years compounded weekly", "1 648.33 USD"),
+            ("$1000 at 5% for 10 years compounded daily", "1 648.66 USD"),
+            (
+                "$1000 at 5% for 10 years compounded hourly",
+                "error: expected 'annually', 'quarterly', 'monthly', 'weekly' or 'daily'",
+            ),
+            ("1000 at 5% for 10 compounded annually", "1628.894627"),
+            ("20% off 1 dec", "error: 'off' needs numbers"),
+            ("0.35 as % as sci", "3.5e-1"),
+            ("2 km as %", "error: a percentage needs a plain number"),
+            (
+                "1500000 m as sci",
+                "error: scientific notation needs a plain number",
+            ),
+            (
+                "tomorrow as fraction",
+                "error: a fraction needs a plain number",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn output_forms() {
+        table(&[
+            ("1.75 as fraction", "1 3/4"),
+            ("1.75 as mixed", "1 3/4"),
+            ("1.75 as improper", "7/4"),
+            ("7/4 as mixed", "1 3/4"),
+            ("0.5 as fraction", "1/2"),
+            ("2 as fraction", "2"),
+            ("-1.75 as fraction", "-1 3/4"),
+            ("1/3 as fraction", "1/3"),
+            ("pi as fraction", "error: no simple fraction"),
+            ("5 km as fraction", "error: a fraction needs a plain number"),
+            ("1500000 as sci", "1.5e6"),
+            ("1500000 in scientific", "1.5e6"),
+            ("0.00012 as sci", "1.2e-4"),
+            ("1.75 as fraction + 1", "2.75"),
+        ]);
     }
 
     #[test]

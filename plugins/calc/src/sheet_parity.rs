@@ -305,6 +305,23 @@ const ROWS: &[(&str, &str, &str, Search)] = &[
     ("15%\n80 + prev", "80 + 15%", "92", Same),
     ("x = 5 km\nx", "5 km", "5 km", Hidden),
     ("t = 2 h", "2 h", "2 h", Hidden),
+    // Percentage phrases and output forms.
+    ("15% tip on $80", "", "92.00 USD", Same),
+    (
+        "50 as % of 200\nprev of 80",
+        "(50 as % of 200) of 80",
+        "20",
+        Same,
+    ),
+    (
+        "share = 1/8 is what %\n80 + share",
+        "80 + (1/8 is what %)",
+        "90",
+        Same,
+    ),
+    ("split = 3\n6 split", "6 * 3", "18", Same),
+    ("1.75 as fraction", "", "1 3/4", Same),
+    ("1500000 in scientific", "", "1.5e6", Same),
 ];
 
 /// What a sheet of `text` shows on each line: its value, `error: …`, or `None` for an empty

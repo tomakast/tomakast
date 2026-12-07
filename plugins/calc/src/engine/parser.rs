@@ -1,11 +1,13 @@
 //! Pratt parser: tokens to an expression tree.
 //!
-//! Binding powers, loosest first: `in`/`to` (1), `+ -` (2), `* / mod of` and an implied `*`
+//! Binding powers, loosest first: `in`/`to`/`as` and `is` (1), `+ -` (2), `* / mod of`, an
+//! implied `*` and the percentage phrases (`20% off 80`, `100 split 4`, `$1000 at 5% for …`)
 //! (4), unary minus (6), a function's argument written without parentheses (7), `^` and the
 //! words `power` and `to the power of` (8, right-associative). A postfix `%` or `!`, a unit
 //! and a multiplier directly after a number literal bind tighter than any operator, and so do
 //! the words of a date (`31 dec 2026`) or a clock time (`5pm London`). `days until <expr>`
-//! takes the sum after it (`+ -` and tighter).
+//! takes the sum after it (`+ -` and tighter). The phrase words are soft: they are a phrase
+//! only where the words around them make one, and a variable of the same name everywhere else.
 
 use super::color::{self, Form};
 use super::currency;
@@ -173,6 +175,8 @@ pub enum Expr {
     CallN(FuncN, Vec<Expr>),
     /// `3.3 to nearest quarter`: the value rounded to a multiple of the step.
     Nearest(Box<Expr>, f64),
+    /// A percentage phrase and its operands, in the order written (see [`Phrase`]).
+    Phrase(Phrase, Vec<Expr>),
     /// A literal written `0xff`, `0b1010` or `0o17`.
     Radix(f64),
     /// `5 km in mi`, `255 in hex`.
@@ -198,6 +202,99 @@ pub enum Expr {
         alpha: Option<Box<Expr>>,
     },
 }
+
+/// A percentage phrase; each variant names its operands in [`Expr::Phrase`], in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phrase {
+    /// `20% off 80`: percentage, value.
+    Off,
+    /// `10% on 200`: percentage, value.
+    On,
+    /// `15% tip on $80`: percentage, value.
+    Tip,
+    /// `750 m as % of 3 km`: value, whole.
+    AsPercentOf,
+    /// `50 is what % of 200`: value, whole.
+    WhatPercentOf,
+    /// `1/8 is what %`: value.
+    WhatPercent,
+    /// `20 is 10% of what`: value, percentage.
+    OfWhat,
+    /// `20% vat in 120`: percentage, gross amount.
+    Vat,
+    /// `15% decrease from 813`: percentage, value.
+    Decrease,
+    /// `15% increase from 813`: percentage, value.
+    Increase,
+    /// `100 split 4`: value, number of parts.
+    Split,
+    /// `$1000 at 5% for 10 years compounded annually`: principal, rate, duration.
+    Compound(Period),
+}
+
+impl Phrase {
+    /// The phrase's words, for messages.
+    pub fn word(self) -> &'static str {
+        match self {
+            Phrase::Off => "off",
+            Phrase::On => "on",
+            Phrase::Tip => "tip on",
+            Phrase::AsPercentOf => "as % of",
+            Phrase::WhatPercentOf => "is what % of",
+            Phrase::WhatPercent => "is what %",
+            Phrase::OfWhat => "of what",
+            Phrase::Vat => "vat in",
+            Phrase::Decrease => "decrease from",
+            Phrase::Increase => "increase from",
+            Phrase::Split => "split",
+            Phrase::Compound(_) => "at",
+        }
+    }
+}
+
+/// How often interest is compounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Annually,
+    Quarterly,
+    Monthly,
+    Weekly,
+    Daily,
+}
+
+impl Period {
+    fn lookup(word: &str) -> Option<Period> {
+        Some(match word {
+            "annually" => Period::Annually,
+            "quarterly" => Period::Quarterly,
+            "monthly" => Period::Monthly,
+            "weekly" => Period::Weekly,
+            "daily" => Period::Daily,
+            _ => return None,
+        })
+    }
+
+    /// How many times a year.
+    pub fn per_year(self) -> f64 {
+        match self {
+            Period::Annually => 1.0,
+            Period::Quarterly => 4.0,
+            Period::Monthly => 12.0,
+            Period::Weekly => 52.0,
+            Period::Daily => 365.0,
+        }
+    }
+}
+
+/// The phrases of a percentage and a value joined by words (`20% off 80`), with their words.
+const PERCENT_PHRASES: [(&[&str], Phrase); 6] = [
+    (&["off"], Phrase::Off),
+    (&["on"], Phrase::On),
+    (&["tip", "on"], Phrase::Tip),
+    (&["vat", "in"], Phrase::Vat),
+    (&["decrease", "from"], Phrase::Decrease),
+    (&["increase", "from"], Phrase::Increase),
+];
 
 /// A colour function; `rgba` and `hsla` are `rgb` and `hsl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,7 +349,7 @@ fn multiplier_word(word: &str) -> Option<f64> {
         .map(|(_, factor)| *factor)
 }
 
-/// What `in` / `to` converts to.
+/// What `in` / `to` / `as` converts to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
     Unit(Unit),
@@ -267,10 +364,18 @@ pub enum Target {
     /// A colour written in another form (`hex` is [`Target::Base`], which a colour reads
     /// as its hex form).
     Color(Form),
+    /// `as %`: a plain number shown as a percentage.
+    Percent,
+    /// `as fraction` / `as mixed` (`1 3/4`), `as improper` (`7/4`).
+    Fraction {
+        improper: bool,
+    },
+    /// `as sci`, `in scientific`.
+    Sci,
 }
 
 /// The targets named by a keyword, which come before units and zones.
-const TARGET_WORDS: [(&str, Target); 12] = [
+const TARGET_WORDS: [(&str, Target); 17] = [
     ("hex", Target::Base(Some(Base::HEX))),
     ("bin", Target::Base(Some(Base::BIN))),
     ("oct", Target::Base(Some(Base::OCT))),
@@ -283,6 +388,11 @@ const TARGET_WORDS: [(&str, Target); 12] = [
     ("rgb", Target::Color(Form::Rgb)),
     ("hsl", Target::Color(Form::Hsl)),
     ("oklch", Target::Color(Form::Oklch)),
+    ("fraction", Target::Fraction { improper: false }),
+    ("mixed", Target::Fraction { improper: false }),
+    ("improper", Target::Fraction { improper: true }),
+    ("sci", Target::Sci),
+    ("scientific", Target::Sci),
 ];
 
 /// The keyword of a colour form, for messages: `hex`, `rgb`, `hsl` or `oklch`.
@@ -525,10 +635,13 @@ impl Parser<'_> {
         self.operators(lhs, depth, min_bp)
     }
 
-    /// The operator at the cursor: its binding powers, what it is, and how many tokens it
-    /// takes (none for an implied `*` before a `(`).
-    fn infix(&self) -> Option<(u8, u8, Infix, usize)> {
+    /// The operator at the cursor after `lhs`: its binding powers, what it is, and how many
+    /// tokens it takes (none for an implied `*` before a `(`).
+    fn infix(&self, lhs: &Expr) -> Option<(u8, u8, Infix, usize)> {
         let op = |lbp, rbp, op| Some((lbp, rbp, Infix::Op(op), 1));
+        if let Some((phrase, len)) = self.percent_phrase(lhs) {
+            return Some((4, 5, Infix::Phrase(phrase), len));
+        }
         match self.peek()? {
             Tok::Plus => op(2, 3, Op::Add),
             Tok::Minus => op(2, 3, Op::Sub),
@@ -544,7 +657,17 @@ impl Parser<'_> {
                 "to" if self.words_at(1, &["the", "power", "of"]) => {
                     Some((8, 8, Infix::Op(Op::Pow), 4))
                 }
-                "in" | "to" => Some((1, 2, Infix::Convert, 1)),
+                "in" | "to" | "as" => Some((1, 2, Infix::Convert, 1)),
+                "split" if self.value_at(1) => Some((4, 5, Infix::Phrase(Phrase::Split), 1)),
+                // `50 is what % of 200`, `1/8 is what %`, `20 is 10% of what`.
+                "is" if (self.words_at(1, &["what"])
+                    && self.toks.get(self.pos + 2) == Some(&Tok::Percent))
+                    || self.word_later("what", "of") =>
+                {
+                    Some((1, 2, Infix::Is, 1))
+                }
+                // `$1000 at 5% for 10 years compounded annually`.
+                "at" if self.word_later("compounded", "") => Some((4, 5, Infix::At, 1)),
                 // `3 x 4`: `x` multiplies only between two numbers.
                 "x" if matches!(self.prev(), Some(Tok::Num(..)))
                     && matches!(self.toks.get(self.pos + 1), Some(Tok::Num(..))) =>
@@ -565,13 +688,29 @@ impl Parser<'_> {
         mut depth: usize,
         min_bp: u8,
     ) -> Result<(Expr, usize), String> {
-        while let Some((lbp, rbp, op, len)) = self.infix() {
+        while let Some((lbp, rbp, op, len)) = self.infix(&lhs) {
             if lbp < min_bp {
                 break;
             }
             let word = self.peek().map(Tok::describe).unwrap_or_default();
             self.pos += len;
             lhs = match op {
+                // `750 m as % of 3 km`.
+                Infix::Convert
+                    if word == "as"
+                        && self.peek() == Some(&Tok::Percent)
+                        && self.words_at(1, &["of"]) =>
+                {
+                    self.pos += 2;
+                    let (whole, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Phrase(Phrase::AsPercentOf, vec![lhs, whole])
+                }
+                Infix::Convert if self.peek() == Some(&Tok::Percent) => {
+                    self.pos += 1;
+                    depth = up(depth)?;
+                    Expr::Convert(Box::new(lhs), Target::Percent)
+                }
                 Infix::Convert if self.peek() == Some(&Tok::Ident("nearest".into())) => {
                     self.pos += 1;
                     depth = up(depth)?;
@@ -580,6 +719,21 @@ impl Parser<'_> {
                 Infix::Convert => {
                     depth = up(depth)?;
                     Expr::Convert(Box::new(lhs), self.target_after(&word)?)
+                }
+                Infix::Phrase(phrase) => {
+                    let (rhs, d) = self.nested(|p| p.expr(rbp))?;
+                    depth = up(depth.max(d))?;
+                    Expr::Phrase(phrase, vec![lhs, rhs])
+                }
+                Infix::Is => {
+                    let (e, d) = self.is_phrase(lhs, rbp)?;
+                    depth = up(depth.max(d))?;
+                    e
+                }
+                Infix::At => {
+                    let (e, d) = self.compound(lhs)?;
+                    depth = up(depth.max(d))?;
+                    e
                 }
                 Infix::Juxtaposed => {
                     let (factor, d) = self.postfix(Expr::Juxtaposed(word), 1)?;
@@ -603,6 +757,88 @@ impl Parser<'_> {
             };
         }
         Ok((lhs, depth))
+    }
+
+    /// A phrase of a percentage and a value at the cursor (`off`, `tip on`, …) and how many
+    /// words it takes: only after what may be a percentage and before what may start a value,
+    /// so that a variable named `off` still multiplies (`2 off`).
+    fn percent_phrase(&self, lhs: &Expr) -> Option<(Phrase, usize)> {
+        if !may_be_percent(lhs) {
+            return None;
+        }
+        PERCENT_PHRASES
+            .iter()
+            .find(|(words, _)| self.words_at(0, words) && self.value_at(words.len()))
+            .map(|&(words, phrase)| (phrase, words.len()))
+    }
+
+    /// Whether the token `offset` after the cursor may start a value: a number, `(`, a
+    /// colour or a clock, or a word that is no operator.
+    fn value_at(&self, offset: usize) -> bool {
+        match self.toks.get(self.pos + offset) {
+            Some(Tok::Num(..) | Tok::LParen | Tok::Hex(_) | Tok::Clock(..)) => true,
+            Some(Tok::Ident(w)) => !matches!(
+                w.as_str(),
+                "in" | "to" | "as" | "of" | "mod" | "power" | "until" | "is"
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the word `word` comes later on the line (after the cursor), right after the
+    /// word `before` when that is not empty.
+    fn word_later(&self, word: &str, before: &str) -> bool {
+        let is = |tok: &Tok, w: &str| matches!(tok, Tok::Ident(t) if t == w);
+        self.toks[self.pos..].iter().enumerate().any(|(i, tok)| {
+            is(tok, word)
+                && (before.is_empty() || i > 0 && is(&self.toks[self.pos + i - 1], before))
+        })
+    }
+
+    /// After `is`: `what %`, `what % of <whole>` or `<percentage> of what`.
+    fn is_phrase(&mut self, lhs: Expr, rbp: u8) -> Result<(Expr, usize), String> {
+        if self.words_at(0, &["what"]) && self.toks.get(self.pos + 1) == Some(&Tok::Percent) {
+            self.pos += 2;
+            if !self.words_at(0, &["of"]) {
+                return Ok((Expr::Phrase(Phrase::WhatPercent, vec![lhs]), 0));
+            }
+            self.pos += 1;
+            let (whole, d) = self.nested(|p| p.expr(rbp))?;
+            return Ok((Expr::Phrase(Phrase::WhatPercentOf, vec![lhs, whole]), d));
+        }
+        // Tighter than `of`, so that the share stops before `of what`.
+        let (share, d) = self.nested(|p| p.expr(5))?;
+        if !self.words_at(0, &["of", "what"]) {
+            return Err("expected 'of what'".into());
+        }
+        self.pos += 2;
+        Ok((Expr::Phrase(Phrase::OfWhat, vec![lhs, share]), d))
+    }
+
+    /// After `at`: `<rate> for <duration> compounded <period>`.
+    fn compound(&mut self, principal: Expr) -> Result<(Expr, usize), String> {
+        let (rate, rate_depth) = self.nested(|p| p.expr(5))?;
+        self.expect_word("for")?;
+        let (years, years_depth) = self.nested(|p| p.expr(5))?;
+        self.expect_word("compounded")?;
+        let period = match self.bump() {
+            Some(Tok::Ident(word)) => Period::lookup(&word),
+            _ => None,
+        }
+        .ok_or("expected 'annually', 'quarterly', 'monthly', 'weekly' or 'daily'")?;
+        Ok((
+            Expr::Phrase(Phrase::Compound(period), vec![principal, rate, years]),
+            rate_depth.max(years_depth),
+        ))
+    }
+
+    /// Consumes `word`, or fails naming it.
+    fn expect_word(&mut self, word: &str) -> Result<(), String> {
+        if !self.words_at(0, &[word]) {
+            return Err(format!("expected '{word}'"));
+        }
+        self.pos += 1;
+        Ok(())
     }
 
     /// The token before the cursor.
@@ -646,11 +882,12 @@ impl Parser<'_> {
     }
 
     /// Whether the next token is `in` and the words after it name a target that is not a
-    /// physical unit, so that `255 in hex`, `12 in Tokyo` and `12 in usd` are conversions and
-    /// not inches.
+    /// physical unit, so that `255 in hex`, `12 in Tokyo`, `12 in usd` and `0.35 in %` are
+    /// conversions and not inches.
     fn conversion_follows(&self) -> bool {
         matches!(self.peek(), Some(Tok::Ident(w)) if w == "in")
             && (base_target(&self.toks[self.pos + 1..]).is_some()
+                || self.toks.get(self.pos + 1) == Some(&Tok::Percent)
                 || match target_at(&self.toks[self.pos + 1..]) {
                     Some((Target::Unit(unit), _)) => unit.dim == Dim::Currency,
                     Some(_) => true,
@@ -1017,6 +1254,20 @@ fn target_at(toks: &[Tok]) -> Option<(Target, usize)> {
     zone.map(|(zone, len)| (Target::Zone(zone), len))
 }
 
+/// Whether a value may be a percentage, so that a phrase word after it (`off`) starts a
+/// phrase: `15%`, a name (a variable may hold one), or a value shown as a percentage.
+fn may_be_percent(e: &Expr) -> bool {
+    match e {
+        Expr::Percent(_) | Expr::Name(_) | Expr::Convert(_, Target::Percent) => true,
+        Expr::Phrase(phrase, _) => matches!(
+            phrase,
+            Phrase::AsPercentOf | Phrase::WhatPercentOf | Phrase::WhatPercent
+        ),
+        Expr::Neg(inner) => may_be_percent(inner),
+        _ => false,
+    }
+}
+
 /// Whether a word right after a number or `)` may be a factor (`2x`, `2pi`): not a word that
 /// already means something there (a unit, a currency, a function, a multiplier, a month,
 /// `am`/`pm`, an operator word).
@@ -1055,6 +1306,12 @@ enum Infix {
     Op(Op),
     Of,
     Convert,
+    /// A phrase of a left and a right operand (`20% off 80`, `100 split 4`).
+    Phrase(Phrase),
+    /// `is what %`, `is what % of`, `is … of what`.
+    Is,
+    /// `at … for … compounded …`.
+    At,
     /// A name that multiplies the factor before it (`2x`).
     Juxtaposed,
 }
