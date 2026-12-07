@@ -482,9 +482,10 @@ interface types {
   }
 
   /// A short notice at the bottom of the launcher. A `success` toast stays
-  /// 3 s, an `error` toast 5 s, and a `progress` toast until another toast
-  /// replaces it, up to 60 s. A toast is shown only while the launcher window
-  /// is open.
+  /// 3 s and an `error` toast 5 s. A `progress` toast stays under them: it
+  /// shows whenever no other toast does, until a `success` or `error` toast of
+  /// the same plugin ends it, a newer `progress` toast replaces it, or 60 s
+  /// pass. A toast is shown only while the launcher window is open.
   /// A plugin may show at most 10 toasts per 10 s; the rest are dropped.
   /// (The host's own denial and error toasts about a plugin do not count.)
   /// `message` is at most 4 KiB. The title is shown as written. When a plugin
