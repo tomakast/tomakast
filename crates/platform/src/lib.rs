@@ -2,6 +2,7 @@
 //! title-bar buttons, the desktop's fonts and its reduced-motion setting.
 
 pub mod autostart;
+pub mod bundle_info;
 pub mod file_icons;
 pub mod hotkeys;
 pub mod icon_theme;

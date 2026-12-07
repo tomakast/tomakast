@@ -7,6 +7,7 @@
 //! short lock and never waits for a walk.
 
 mod cloud;
+pub mod icloud;
 pub mod index;
 pub mod live;
 pub mod mime;
