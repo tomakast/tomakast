@@ -259,9 +259,13 @@ fn is_mathy(e: &Expr) -> bool {
         Expr::Radix(_) | Expr::Until(..) | Expr::ColorCall { .. } => true,
         Expr::Name(name) => name == "pi" || eval::time_word(name).is_some(),
         Expr::Neg(inner) => is_mathy(inner),
-        Expr::Bin(..) | Expr::Percent(_) | Expr::Of(..) | Expr::Call(..) | Expr::Convert(..) => {
-            true
-        }
+        Expr::Bin(..)
+        | Expr::Percent(_)
+        | Expr::Factorial(_)
+        | Expr::Juxtaposed(_)
+        | Expr::Of(..)
+        | Expr::Call(..)
+        | Expr::Convert(..) => true,
     }
 }
 
@@ -616,15 +620,90 @@ mod tests {
             ("100 °C to °F", "212 °F"),
             ("100 F to C", "37.77777778 °C"),
             ("-40 C in F", "-40 °F"),
-            ("300 K in C", "26.85 °C"),
-            ("0 K in F", "-459.67 °F"),
+            ("300 kelvin in C", "26.85 °C"),
+            ("0 kelvin in F", "-459.67 °F"),
             ("20 C + 5 C", "25 °C"),
             ("20 C + 9 F", "25 °C"),
-            ("20 C - 5 K", "15 °C"),
+            ("20 C - 5 kelvin", "15 °C"),
             ("100 f to c", "37.77777778 °C"),
             ("20 celsius in fahrenheit", "68 °F"),
             ("5 C in km", "error: cannot convert °C to km"),
         ]);
+    }
+
+    #[test]
+    fn syntax_conveniences() {
+        table(&[
+            ("10k", "10000"),
+            ("10K", "10000"),
+            ("2.5k", "2500"),
+            ("5M", "5000000"),
+            ("5 million", "5000000"),
+            ("2bn", "2000000000"),
+            ("2 billion", "2000000000"),
+            ("1T", "1000000000000"),
+            ("1 trillion", "1000000000000"),
+            ("3 thousand", "3000"),
+            ("10k * 2", "20000"),
+            ("2B", "2 B"),
+            ("5m", "5 m"),
+            ("3 x 4", "12"),
+            ("3x4", "12"),
+            ("3 x 4 m", "12 m"),
+            ("3 × 4", "12"),
+            ("6 ÷ 2", "3"),
+            ("1,000 + 1", "1001"),
+            ("1,234,567.5", "1234567.5"),
+            ("1,00", "error: unexpected ','"),
+            ("2(3+4)", "14"),
+            ("(1+2)(3+4)", "21"),
+            ("2pi", "6.283185307"),
+            ("5!", "120"),
+            ("0!", "1"),
+            ("2^3!", "64"),
+            (
+                "171!",
+                "error: factorial needs a whole number from 0 to 170",
+            ),
+            (
+                "2.5!",
+                "error: factorial needs a whole number from 0 to 170",
+            ),
+            ("sqrt 16", "4"),
+            ("sqrt 16 * 2", "8"),
+            ("sqrt 2^2", "2"),
+            ("square root of 625", "25"),
+            ("cube root of 27", "3"),
+            ("2 power 10", "1024"),
+            ("2 to the power of 10", "1024"),
+            ("300 kelvin in C", "26.85 °C"),
+        ]);
+        assert_eq!(run("x = 5\nx * 2\n3 x 4\n2x"), ["x = 5", "10", "12", "10"]);
+        assert_eq!(run("k = 2\nk * 3"), ["k = 2", "6"]);
+        // The edges of each rule.
+        table(&[
+            // Inside parentheses a comma still separates arguments.
+            ("rgb(1,000,0)", "#010000"),
+            ("3x4.5", "13.5"),
+            ("cube root of -27", "-3"),
+            (
+                "5 km!",
+                "error: factorial needs a whole number from 0 to 170",
+            ),
+            // A function that is also a colour takes a number after it.
+            ("tan 0", "0"),
+            ("tan in hex", "#d2b48c"),
+            ("1e308T", "error: too large"),
+        ]);
+        assert_eq!(run("x = 3\n2x^2\n2x!"), ["x = 3", "18", "12"]);
+        // Every new node counts towards the depth limit.
+        for deep in [
+            format!("5{}", "!".repeat(100)),
+            "(1)".repeat(200),
+            format!("{}4", "sqrt ".repeat(100)),
+        ] {
+            assert_eq!(one(&deep), "error: too deeply nested");
+        }
     }
 
     #[test]
@@ -732,9 +811,11 @@ mod tests {
             ("(1 + 2", "error: expected ')'"),
             ("1 + 2)", "error: unexpected ')'"),
             ("1 2", "error: unexpected '2'"),
-            ("2pi", "error: unexpected 'pi'"),
-            ("2 pi", "error: unexpected 'pi'"),
-            ("sqrt 4", "error: 'sqrt' needs parentheses"),
+            // `2pi` and `sqrt 4` are values now (`syntax_conveniences`); these stay errors.
+            ("2e", "error: unexpected 'e'"),
+            ("5 M", "error: unexpected 'M'"),
+            ("(1,000)", "error: expected ')'"),
+            ("sqrt", "error: expected a value at the end of the line"),
             ("sqrt()", "error: unexpected ')'"),
             ("1.2.3", "error: unexpected '.3'"),
             ("3 @ 4", "error: unexpected character '@'"),
@@ -1245,6 +1326,8 @@ mod tests {
             ("10 km / 2 h", "5 km/h"),
             ("90 km/h * 2 h in km", "180 km"),
             ("2 m * 3 m", "6 m2"),
+            ("2pi", "6.283185307"),
+            ("sqrt 16 * 2", "8"),
         ] {
             assert_eq!(answer(q).as_deref(), Some(want), "query: {q:?}");
         }
@@ -1287,7 +1370,6 @@ mod tests {
             "sqrt(-1)",
             "9^9^9^9",
             "5 km + 3 kg",
-            "2pi",
             "# 2+2",
             "2+2 # four",
             "C++ 2",

@@ -85,7 +85,7 @@ const ROWS: &[(&str, &str, &str, Search)] = &[
     // Temperature.
     ("0 C in F", "", "32 °F", Same),
     ("100 °F to °C", "", "37.77777778 °C", Same),
-    ("300 K in C", "", "26.85 °C", Same),
+    ("300 kelvin in C", "", "26.85 °C", Same),
     ("20 celsius in fahrenheit", "", "68 °F", Same),
     // Area and volume.
     ("1 ha in m2", "", "10000 m2", Same),

@@ -348,8 +348,14 @@ const UNITS: &[Entry] = &[
 pub fn lookup(name: &str) -> Option<Unit> {
     UNITS
         .iter()
-        .find(|(u, aliases)| u.name == name || aliases.contains(&name))
+        .find(|(u, aliases)| (u.name == name && is_read(name)) || aliases.contains(&name))
         .map(|(u, _)| *u)
+}
+
+/// Whether a unit's printed name is also read back: `K` is printed for kelvin but read as a
+/// thousand (`10K`), so kelvin is written `kelvin`.
+fn is_read(name: &str) -> bool {
+    name != "K"
 }
 
 /// Every unit name and alias.
@@ -358,6 +364,7 @@ pub fn all_names() -> Vec<&'static str> {
     UNITS
         .iter()
         .flat_map(|(u, aliases)| std::iter::once(u.name).chain(aliases.iter().copied()))
+        .filter(|name| is_read(name))
         .collect()
 }
 
@@ -519,6 +526,9 @@ mod tests {
         assert!(lookup("parsec").is_none());
         assert_eq!(lookup("kilometers").map(|u| u.name), Some("km"));
         assert!(lookup("Kilometers").is_none());
+        // `K` is a thousand; kelvin is still printed `K`.
+        assert!(lookup("K").is_none());
+        assert_eq!(lookup("kelvin").map(|u| u.name), Some("K"));
     }
 
     #[test]
