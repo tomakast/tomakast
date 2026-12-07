@@ -3,7 +3,7 @@
 //!
 //! As in `stack.rs`, module calls run on real worker threads and the test thread hands
 //! each reply to the controller, as the daemon does. A recording presenter stands in for
-//! Quick Look and the Linux overlay.
+//! Quick Look and the Linux overlay; the overlay's own tests, at the end, draw it.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -953,9 +953,9 @@ fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) 
 // The overlay: the launcher's own preview over the results (Linux's presenter), installed
 // here on every system.
 
-/// The rows of the overlay's file list: a text file, a folder, a song, a file in iCloud
-/// only, and a photo.
-const OVERLAY_ROWS: [&str; 5] = ["notes.txt", "folder", "song.mp3", "cloud.zip", "photo.png"];
+/// The rows of the overlay's file list: a text file, a folder, a song, a text file in
+/// iCloud only, and a photo.
+const OVERLAY_ROWS: [&str; 5] = ["notes.txt", "folder", "song.mp3", "cloud.txt", "photo.png"];
 
 /// A line of the text file, found nowhere else in the launcher.
 const TEXT_LINE: &str = "let overlay_text = 42;";
@@ -1016,10 +1016,11 @@ fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
             body: PreviewBody::Image(PathBuf::from("/previews/photo.png")),
             ..file
         },
+        // A placeholder shows none of its body.
         _ => Preview {
             size: Some(12_000_000_000),
             dataless: true,
-            body: PreviewBody::Info(Icon::Named("file-archive".into())),
+            body: PreviewBody::Text("in the cloud".into()),
             ..file
         },
     };
@@ -1125,17 +1126,19 @@ fn overlay_placeholder_says_not_downloaded(cx: &mut TestAppContext) {
     open(cx, &core);
     press(cx, "down");
     deliver(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.zip"));
+    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.txt"));
     assert_eq!(
         label_of(cx, "preview-status").as_deref(),
         Some("In iCloud, not downloaded")
     );
     assert_eq!(label_of(cx, "preview-size").as_deref(), Some("Size: 12 GB"));
+    assert_eq!(label_of(cx, "preview-text"), None, "its text is not shown");
     // Asked for, it is the file itself.
     press(cx, "enter");
     deliver(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.zip"));
+    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.txt"));
     assert_eq!(label_of(cx, "preview-status"), None);
+    assert_eq!(label_of(cx, "preview-text").as_deref(), Some("cloud.txt"));
 }
 
 #[gpui_kit::test]
@@ -1148,12 +1151,27 @@ fn overlay_image_fills_below_its_name(cx: &mut TestAppContext) {
     assert_eq!(label_of(cx, "preview-image").as_deref(), Some("photo.png"));
 }
 
-/// The overlay keeps no keyboard: arrows move the selection and it follows, Esc closes it,
-/// typing goes to the field and closes it; and the launcher redraws as it shows and hides.
+/// The overlay keeps no keyboard, even clicked: arrows move the selection and it follows,
+/// Esc closes it, typing goes to the field and closes it; and the launcher redraws as it
+/// shows and hides.
 #[gpui_kit::test]
 fn overlay_leaves_the_keyboard_to_the_field(cx: &mut TestAppContext) {
     let core = overlay(cx);
     open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("notes.txt"));
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("folder"));
+    // A click on it leaves the keyboard where it was.
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("preview-overlay", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    press(cx, "up");
+    deliver(cx, &core);
     assert_eq!(overlay_title(cx).as_deref(), Some("notes.txt"));
     press(cx, "down");
     deliver(cx, &core);

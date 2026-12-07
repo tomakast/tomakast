@@ -34,6 +34,9 @@ const LARGE_ICON_SIZE: f32 = 96.;
 /// The width of the labels of the size and the dates, right-aligned against their values.
 const FACT_LABEL_WIDTH: f32 = 80.;
 
+/// The most characters of a line of text drawn: far wider than the overlay.
+const MAX_LINE_CHARS: usize = 1000;
+
 /// A tab, in the text of a file: four spaces.
 const TAB: &str = "    ";
 
@@ -184,7 +187,8 @@ fn image(p: &Preview, path: &Path, palette: &Palette) -> AnyElement {
 }
 
 /// The text of a file, in the monospace font, a line each (only those in view are laid
-/// out), unwrapped: a line wider than the overlay is cut at its edge.
+/// out), unwrapped: a line wider than the overlay is cut at its edge, and after
+/// [`MAX_LINE_CHARS`] characters.
 fn text_body(p: &Preview, text: &str, cx: &App) -> AnyElement {
     let lines: Rc<[SharedString]> = text
         .lines()
@@ -192,7 +196,11 @@ fn text_body(p: &Preview, text: &str, cx: &App) -> AnyElement {
         // each.
         .map(|line| match line {
             "" => SharedString::from(" "),
-            line => SharedString::from(line.replace('\t', TAB)),
+            line => {
+                // Cut long before the edge: a minified file is one line, shaped whole.
+                let line: String = line.chars().take(MAX_LINE_CHARS).collect();
+                SharedString::from(line.replace('\t', TAB))
+            }
         })
         .collect();
     let count = lines.len();
