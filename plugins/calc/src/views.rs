@@ -120,7 +120,7 @@ fn parts(query: &str, ctx: &Context, search: bool) -> Option<Answer> {
     if let Value::Route(route) = value {
         return Some(route_parts(route, input, search));
     }
-    let input_caption = note(&value, ctx).unwrap_or_else(|| computed(&input).into());
+    let input_caption = note(&value, ctx).unwrap_or_else(|| computed(&input, &value).into());
     let (result_caption, swatch) = match &value {
         Value::Color(c) => {
             let caption = match color::name_of(c) {
@@ -204,9 +204,12 @@ pub fn color_copy(input: &str, form: Form, ctx: &Context) -> Option<String> {
     }
 }
 
-/// What `input` computes: "Conversion" when it holds ` to `, ` in ` or ` as ` (in any case),
-/// else "Expression".
-fn computed(input: &str) -> &'static str {
+/// What `input`, which gave `value`, computes: "Distance" for a city distance, "Conversion"
+/// when it holds ` to `, ` in ` or ` as ` (in any case), else "Expression".
+fn computed(input: &str, value: &Value) -> &'static str {
+    if let Value::Distance { .. } = value {
+        return "Distance";
+    }
     let lower = input.to_ascii_lowercase();
     if [" to ", " in ", " as "]
         .iter()
@@ -249,7 +252,8 @@ fn result_caption(value: &Value) -> &'static str {
         Value::Num {
             unit: Some(unit), ..
         }
-        | Value::Mixed { unit, .. } => dim_words(unit.dim),
+        | Value::Mixed { unit, .. }
+        | Value::Distance { unit, .. } => dim_words(unit.dim),
         Value::Moment(_) => "Date and time",
         Value::Span(..) => "Week",
         Value::Color(_) => "Color",
@@ -367,6 +371,9 @@ pub fn answer_tile(wctx: &WidgetContext, ctx: &Context) -> Result<WidgetFrame, S
 }
 
 /// The frame of the answer tile showing `result` and `input`, with the captions of `parts`.
+/// The input gives way to the result: its half has no width of its own and takes the room
+/// the result's half leaves, which is as wide as its texts (and the swatch). So a long input
+/// is cut before the result, and only a result wider than the whole tile is cut.
 fn draw_answer(result: &str, input: &str, parts: Answer) -> Result<WidgetFrame, String> {
     let half = |align| {
         Node::column(
@@ -374,20 +381,19 @@ fn draw_answer(result: &str, input: &str, parts: Answer) -> Result<WidgetFrame, 
                 .justify(Justify::SpaceBetween)
                 .align(align),
         )
-        .grow(1.)
     };
     let caption =
         |text: String| Node::text(text, TextStyle::Caption).color(Color::token(ColorToken::Muted));
     let frame = WidgetFrame::new(Node::row(Layout::default().padding(16.).gap(16.)));
     let root = frame.root();
-    let (frame, left) = frame.child(root, half(Align::Start));
+    let (frame, left) = frame.child(root, half(Align::Start).grow(1.).width(0.));
     // A colour: the result half is the texts and, at its right edge, the swatch.
     let (frame, right) = match parts.swatch {
         None => frame.child(root, half(Align::End)),
         Some(rgba) => {
             let (frame, side) = frame.child(
                 root,
-                Node::row(Layout::default().gap(14.).align(Align::Center)).grow(1.),
+                Node::row(Layout::default().gap(14.).align(Align::Center)),
             );
             let (frame, texts) = frame.child(side, half(Align::End));
             let (frame, _) = frame.child(
@@ -798,9 +804,10 @@ mod tests {
         // Either word, in any case, makes a conversion; a date or time has its own caption.
         assert_eq!(parts("255 in hex", &ctx()).2, "Conversion");
         assert_eq!(parts("255 in hex", &ctx()).3, "Number");
-        assert_eq!(computed("5 km TO m"), "Conversion");
-        assert_eq!(computed("now In Tokyo"), "Conversion");
-        assert_eq!(computed("tokyo"), "Expression");
+        let any = Value::plain(1.0);
+        assert_eq!(computed("5 km TO m", &any), "Conversion");
+        assert_eq!(computed("now In Tokyo", &any), "Conversion");
+        assert_eq!(computed("tokyo", &any), "Expression");
         assert_eq!(parts("0.35 as %", &ctx()).2, "Conversion");
         assert_eq!(parts("0.35 as %", &ctx()).3, "Percentage");
         assert_eq!(parts("50 is what % of 200", &ctx()).3, "Percentage");
@@ -922,9 +929,13 @@ mod tests {
             let NodeKind::Column(column) = &half.kind else {
                 panic!("a half is a column: {half:?}");
             };
-            assert_eq!((half.parent, half.grow), (Some(0), 1.));
+            assert_eq!(half.parent, Some(0));
             assert_eq!(column.justify, Justify::SpaceBetween);
         }
+        // The input gives way first: its half has no width of its own and takes what the
+        // result's half, as wide as its texts, leaves.
+        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
+        assert_eq!((n[2].grow, n[2].width), (0., None));
         let NodeKind::Column(right) = &n[2].kind else {
             unreachable!()
         };
@@ -1299,6 +1310,43 @@ mod tests {
             canvas(&tile("2+2", &ctx())).is_none(),
             "a number has no swatch"
         );
+    }
+
+    /// A city distance shows rounded, named a distance, in km or once converted; Copy Raw
+    /// Result copies every digit. Its input, longer than the tile has room for beside the
+    /// result, is the half that gives way.
+    #[test]
+    fn a_distance_is_rounded_and_its_input_gives_way() {
+        let query = "distance from Berlin to Barcelona";
+        let frame = tile(query, &ctx());
+        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
+        assert_eq!(shown, [query, "Distance", "1 500 km", "Length"]);
+        assert_eq!(
+            raw_for(query, &ctx()).as_deref(),
+            Some("1500.31871321263 km")
+        );
+        let answer = answer(query, &ctx()).unwrap().unwrap();
+        assert_eq!(tile_params(&answer.params), Some(("1 500 km", query)));
+        let long = "distance from St. Petersburg, US to Tampa in mi";
+        let frame = tile(long, &ctx());
+        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
+        assert_eq!(shown, [long, "Distance", "18 mi", "Length"]);
+        let n = &frame.nodes;
+        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
+        assert_eq!((n[2].grow, n[2].width), (0., None));
+    }
+
+    /// A colour's result half (its texts and the swatch) is as wide as it needs, as a
+    /// number's is: the input half takes the rest.
+    #[test]
+    fn a_colour_result_keeps_its_width() {
+        let frame = tile("#ff8800 in hsl", &ctx());
+        let n = &frame.nodes;
+        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
+        let NodeKind::Row(_) = &n[2].kind else {
+            panic!("the result side is a row: {:?}", n[2]);
+        };
+        assert_eq!((n[2].grow, n[2].width), (0., None));
     }
 
     #[test]

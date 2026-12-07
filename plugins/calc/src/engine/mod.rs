@@ -18,7 +18,7 @@ use parser::{Expr, Stmt};
 
 pub use color::{Color, Form};
 pub use currency::{Rates, Table};
-pub use format::{format, group, raw};
+pub use format::{format, group, raw, rounded_distance};
 pub use places::{Mode, Route};
 pub use time::Moment;
 pub use units::{Dim, Unit};
@@ -57,6 +57,15 @@ pub enum Value {
     /// A trip whose travel time search fetches (`time from Paris to Berlin by car`); in a
     /// sheet the line says it works in search only.
     Route(Route),
+    /// A city distance (`distance from Paris to Berlin`), in a length unit: shown rounded as
+    /// a travel time's road distance is (`878 km`, `4.2 km`), also once converted to another
+    /// length (`in mi`); its number and unit in arithmetic, which drops the rounding.
+    Distance { number: f64, unit: Unit },
+}
+
+/// The kilometre, the unit a city distance is computed in.
+pub fn km_unit() -> Unit {
+    units::lookup("km").expect("`km` is a unit")
 }
 
 /// The units a [`Value::Mixed`] is shown in.
@@ -163,7 +172,9 @@ impl Value {
     pub fn quantity(&self) -> Option<(f64, Option<Unit>)> {
         match *self {
             Value::Num { number, unit } => Some((number, unit)),
-            Value::Mixed { number, unit, .. } => Some((number, Some(unit))),
+            Value::Mixed { number, unit, .. } | Value::Distance { number, unit } => {
+                Some((number, Some(unit)))
+            }
             Value::Based { number, .. }
             | Value::Percent(number)
             | Value::Fraction { number, .. }
@@ -506,6 +517,22 @@ mod tests {
         run(line).remove(0)
     }
 
+    /// The value of every line of `text` as Copy Raw Result copies it, or its error.
+    fn run_raw(text: &str) -> Vec<String> {
+        Sheet::eval(text, &ctx())
+            .iter()
+            .map(|r| match r {
+                LineResult::Value(v) | LineResult::Assign(_, v) => raw(v),
+                r => show(r),
+            })
+            .collect()
+    }
+
+    /// [`one`], unrounded.
+    fn one_raw(line: &str) -> String {
+        run_raw(line).remove(0)
+    }
+
     fn table(cases: &[(&str, &str)]) {
         for (input, want) in cases {
             assert_eq!(one(input), *want, "input: {input:?}");
@@ -514,7 +541,7 @@ mod tests {
 
     #[test]
     fn distances() {
-        let km = |q: &str| one(q).trim_end_matches(" km").parse::<f64>().unwrap();
+        let km = |q: &str| one_raw(q).trim_end_matches(" km").parse::<f64>().unwrap();
         assert!((870.0..885.0).contains(&km("distance from Paris to Berlin")));
         assert!((870.0..885.0).contains(&km("distance between Paris and Berlin")));
         assert!((630.0..640.0).contains(&km("distance from Москва to Санкт-Петербург")));
@@ -2991,7 +3018,7 @@ mod tests {
     #[test]
     fn city_names_and_cut_phrases() {
         let km = |q: &str| {
-            let shown = one(q);
+            let shown = one_raw(q);
             shown
                 .trim_end_matches(" km")
                 .parse::<f64>()
@@ -3050,8 +3077,8 @@ mod tests {
         // A comma before no country's code still ends the phrase, as between arguments.
         let paris_berlin = km("distance from Paris to Berlin");
         assert_eq!(
-            one("max(distance from Paris to Berlin, 100 km)"),
-            one("distance from Paris to Berlin")
+            one_raw("max(distance from Paris to Berlin, 100 km)"),
+            one_raw("distance from Paris to Berlin")
         );
         assert!(paris_berlin > 100.0);
         let xian = km("distance from Xi'an to Beijing");
@@ -3122,6 +3149,49 @@ mod tests {
         ]);
     }
 
+    /// A city distance is shown rounded as a trip's road distance is, in km and once
+    /// converted to another length; Copy Raw Result keeps every digit, and arithmetic or any
+    /// other conversion gives a plain quantity again.
+    #[test]
+    fn distances_are_rounded() {
+        table(&[
+            ("distance from Berlin to Barcelona", "1 500 km"),
+            ("distance from Berlin to Barcelona in mi", "932 mi"),
+            ("distance from Berlin to Barcelona to m", "1 500 319 m"),
+            ("distance from St. Petersburg, US to Tampa", "29 km"),
+            ("distance from St. Petersburg, US to Tampa in mi", "18 mi"),
+            // Too large to write whole: as any number.
+            (
+                "distance from Berlin to Barcelona in nm",
+                "1.500318713e15 nm",
+            ),
+            // Arithmetic, `to nearest` and parts drop the rounding.
+            ("distance from Berlin to Barcelona * 2", "3000.637426 km"),
+            ("distance from Berlin to Barcelona to nearest 10", "1500 km"),
+            (
+                "distance from Berlin to Barcelona in ft and in",
+                "4922305 ft 5.874512928 in",
+            ),
+        ]);
+        assert_eq!(
+            one_raw("distance from Berlin to Barcelona"),
+            "1500.31871321263 km"
+        );
+        assert_eq!(
+            eval_query("distance from Berlin to Barcelona in mi", &ctx()).map(|v| format(&v)),
+            Some("932 mi".into())
+        );
+        let km = km_unit();
+        let shown = |number| format(&Value::Distance { number, unit: km });
+        // One decimal below 10, by the distance rounded to it; a distance too small to show
+        // so, as any number.
+        assert_eq!(shown(4.24), "4.2 km");
+        assert_eq!(shown(9.96), "10 km");
+        assert_eq!(shown(0.0), "0.0 km");
+        assert_eq!(shown(0.004), "0.004 km");
+        assert_eq!(shown(1_050_893.2), "1 050 893 km");
+    }
+
     /// The distance phrase converts, answers in search, reads an ambiguous name as its most
     /// populous city, and is a value in a sheet.
     #[test]
@@ -3132,19 +3202,23 @@ mod tests {
                 .and_then(|n| n.parse::<f64>().ok())
                 .unwrap_or_else(|| panic!("{shown}"))
         };
-        let km = number(&one("distance from Paris to Berlin"), " km");
-        let mi = number(&one("distance from Paris to Berlin in mi"), " mi");
+        let km = number(&one_raw("distance from Paris to Berlin"), " km");
+        let mi = number(&one_raw("distance from Paris to Berlin in mi"), " mi");
         assert!((mi - km / 1.609_344).abs() < 1e-6, "{km} km, {mi} mi");
         assert_eq!(
             eval_query("distance from Paris to Berlin", &ctx()).map(|v| format(&v)),
             Some(one("distance from Paris to Berlin"))
         );
         // Birmingham, GB (not Alabama): about 163 km from London.
-        let london = number(&one("distance from Birmingham to London"), " km");
+        let london = number(&one_raw("distance from Birmingham to London"), " km");
         assert!((150.0..175.0).contains(&london), "{london}");
-        let lines = run("d = distance from Paris to Berlin\nd in mi\nd * 2");
+        let lines = run_raw("d = distance from Paris to Berlin\nd in mi\nd * 2");
         assert_eq!(number(&lines[1], " mi"), mi);
-        assert_eq!(number(&lines[2], " km"), 2.0 * km);
+        assert!(
+            (number(&lines[2], " km") - 2.0 * km).abs() < 1e-9,
+            "{}",
+            lines[2]
+        );
     }
 
     /// `x` and digits after a number are times the digits, unless a variable has that name.
