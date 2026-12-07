@@ -5,10 +5,13 @@ use std::sync::Mutex;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
 use tomakast_core::{
-    Color, ColorToken, Effect, Frame, Module, NodeKind, Params, TextSizes, ThemeColors,
-    WidgetContext, WidgetEvent, WidgetTheme, check_frame, params,
+    Color, ColorToken, Effect, Frame, Module, NodeKind, Point, PointerEvent, PointerKind,
+    TextSizes, TextStyle, ThemeColors, WidgetContext, WidgetEvent, WidgetTheme, check_frame,
+    params,
 };
-use tomakast_module_calendar::widgets::{NO_EVENTS, NOTHING_LEFT, ROW_HEIGHT, rows_that_fit};
+use tomakast_module_calendar::widgets::{
+    NO_EVENTS, NOTHING_LEFT, PADDING, ROW_HEIGHT, rows_that_fit,
+};
 use tomakast_module_calendar::{
     CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus, Occurrence, OpenWith,
     link_key, modules_with,
@@ -295,65 +298,228 @@ fn today_tile_leaves_out_what_is_over() {
     assert!(!t.contains(&"Earlier".to_string()));
 }
 
+fn action(node: Option<&str>, action: &str) -> WidgetEvent {
+    WidgetEvent::Action {
+        node: node.map(str::to_owned),
+        action: action.into(),
+    }
+}
+
+fn pointer(node: &str, kind: PointerKind) -> WidgetEvent {
+    WidgetEvent::Pointer(PointerEvent {
+        node: node.into(),
+        kind,
+        at: Point { x: 1., y: 1. },
+    })
+}
+
+fn send(cal: &mut CalendarModule, widget: &str, event: WidgetEvent) -> Vec<Effect> {
+    cal.on_widget_event(widget, &params([]), event).unwrap()
+}
+
+fn opened() -> Vec<String> {
+    OPENED.lock().unwrap().clone()
+}
+
+/// One test, as the recorder is shared: the strip's click, the Join button, the menu.
 #[test]
 fn tile_click_joins() {
     let mut s = setup(vec![
         standup(Some(MEET)),
         occ("later", "Later", now() + Duration::hours(2), None),
     ]);
-    OPENED.lock().unwrap().clear();
-    let no_params: Params = params([]);
-    let effects = s
-        .cal
-        .on_widget_event(
-            "next",
-            &no_params,
-            WidgetEvent::Action {
-                node: Some("join".into()),
-                action: "join".into(),
-            },
-        )
-        .unwrap();
-    assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
-    assert_eq!(*OPENED.lock().unwrap(), [MEET]);
+    let frame = draw(&mut s.cal, "next", &single());
+    // The strip runs the first action on a click, Enter and the tile's menu has the rest.
+    let ids: Vec<_> = frame.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids[..2], ["join", "open"]);
+    assert_eq!(frame.actions[0].title, "Join Meeting");
 
-    // A click on the tile is a pointer up: Join, as the event has a link.
     OPENED.lock().unwrap().clear();
-    let up = WidgetEvent::Pointer(tomakast_core::PointerEvent {
-        node: "tile".into(),
-        kind: tomakast_core::PointerKind::Up,
-        at: tomakast_core::Point { x: 1., y: 1. },
-    });
-    let effects = s.cal.on_widget_event("next", &no_params, up).unwrap();
+    let effects = send(&mut s.cal, "next", action(None, "join"));
     assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
-    assert_eq!(*OPENED.lock().unwrap(), [MEET]);
+    assert_eq!(opened(), [MEET]);
 
-    // Shown, hidden and a pointer move do nothing.
-    for event in [WidgetEvent::Shown, WidgetEvent::Hidden] {
-        assert!(
-            s.cal
-                .on_widget_event("next", &no_params, event)
-                .unwrap()
-                .is_empty()
-        );
+    // The Join button sends the same action with its node.
+    OPENED.lock().unwrap().clear();
+    let effects = send(&mut s.cal, "next", action(Some("join"), "join"));
+    assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
+    assert_eq!(opened(), [MEET]);
+
+    // Shown, hidden and pointer events do nothing on `next`.
+    OPENED.lock().unwrap().clear();
+    for event in [
+        WidgetEvent::Shown,
+        WidgetEvent::Hidden,
+        pointer("tile", PointerKind::Down),
+        pointer("tile", PointerKind::Up),
+    ] {
+        assert!(send(&mut s.cal, "next", event).is_empty());
+    }
+    assert!(opened().is_empty());
+}
+
+#[test]
+fn next_click_acts_on_the_event_that_was_drawn() {
+    let mut s = setup(vec![standup(Some(MEET))]);
+    draw(&mut s.cal, "next", &single());
+    // The event is gone (the calendar changed) before the click lands.
+    {
+        let shared = s.cal.shared();
+        shared.lock().unwrap().feeds.clear();
+    }
+    assert!(send(&mut s.cal, "next", action(None, "join")).is_empty());
+
+    // Another event became next after the draw: the click still means the drawn one only.
+    let mut s = setup(vec![standup(Some(MEET))]);
+    draw(&mut s.cal, "next", &single());
+    let sooner = occ(
+        "sooner",
+        "Sooner",
+        now() + Duration::minutes(2),
+        Some("https://zoom.us/j/1"),
+    );
+    {
+        let shared = s.cal.shared();
+        let mut state = shared.lock().unwrap();
+        let key = link_key(LINK);
+        state.feeds.get_mut(&key).unwrap().push(sooner);
+    }
+    OPENED.lock().unwrap().clear();
+    send(&mut s.cal, "next", action(None, "join"));
+    assert_eq!(opened(), [MEET]);
+}
+
+#[test]
+fn search_tiles_carry_the_actions() {
+    let mut s = setup(vec![standup(Some(MEET))]);
+    let answer = search(&mut s.cal, "calendar");
+    let next: Vec<_> = answer.widgets[0]
+        .actions
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(next[..2], ["join", "open"]);
+    let today: Vec<_> = answer.widgets[1]
+        .actions
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(today, ["schedule"]);
+}
+
+#[test]
+fn today_action_opens_the_schedule() {
+    let mut s = setup(vec![standup(None)]);
+    let frame = draw(&mut s.cal, "today", &single());
+    assert_eq!(frame.actions[0].id, "schedule");
+    let effects = send(&mut s.cal, "today", action(None, "schedule"));
+    assert!(matches!(effects.as_slice(), [Effect::PushView(_)]));
+}
+
+#[test]
+fn row_click_needs_a_press_and_a_release_on_the_same_row() {
+    let first = standup(Some(MEET));
+    let mut second = occ("second", "Second", now() + Duration::minutes(50), None);
+    second.meeting = None;
+    let (a, b) = (format!("row:{}", first.id), format!("row:{}", second.id));
+    let mut s = setup(vec![first, second]);
+    let frame = draw(&mut s.cal, "today", &single());
+    assert!(frame.nodes.iter().any(|n| n.id == a));
+    OPENED.lock().unwrap().clear();
+
+    // Down alone, move, enter, leave, an up with no down, an up on another row: nothing.
+    assert!(send(&mut s.cal, "today", pointer(&a, PointerKind::Down)).is_empty());
+    for kind in [PointerKind::Move, PointerKind::Enter, PointerKind::Leave] {
+        assert!(send(&mut s.cal, "today", pointer(&a, kind)).is_empty());
+    }
+    assert!(send(&mut s.cal, "today", pointer(&b, PointerKind::Up)).is_empty());
+    // That up ended the press: an up on the first row now has no down.
+    assert!(send(&mut s.cal, "today", pointer(&a, PointerKind::Up)).is_empty());
+    assert!(opened().is_empty());
+
+    // A press and a release on a row with a link joins.
+    send(&mut s.cal, "today", pointer(&a, PointerKind::Down));
+    let effects = send(&mut s.cal, "today", pointer(&a, PointerKind::Up));
+    assert!(matches!(effects.as_slice(), [Effect::CloseWindow]));
+    assert_eq!(opened(), [MEET]);
+
+    // Without a link it opens the detail.
+    send(&mut s.cal, "today", pointer(&b, PointerKind::Down));
+    let effects = send(&mut s.cal, "today", pointer(&b, PointerKind::Up));
+    assert!(matches!(effects.as_slice(), [Effect::PushView(_)]));
+}
+
+#[test]
+fn today_tile_has_all_day_events_first() {
+    let mut all_day = occ("holiday", "Holiday", now(), None);
+    all_day.all_day = true;
+    all_day.start = Berlin
+        .with_ymd_and_hms(2026, 12, 7, 0, 0, 0)
+        .unwrap()
+        .with_timezone(&Utc);
+    all_day.end = all_day.start + Duration::days(1);
+    let mut s = setup(vec![standup(None), all_day]);
+    let t = texts(&draw(&mut s.cal, "today", &single()));
+    assert_eq!(t, ["All day", "Holiday", "10:00", "Standup"]);
+}
+
+/// Height of a text node of `lines` lines at the theme's size for its style.
+fn text_height(node: &tomakast_core::Node, ctx: &WidgetContext) -> f32 {
+    let NodeKind::Text(t) = &node.kind else {
+        panic!("not a text");
+    };
+    let sizes = &ctx.theme.sizes;
+    let size = match t.style {
+        TextStyle::Title => sizes.title,
+        TextStyle::Value => sizes.value,
+        TextStyle::Body => sizes.body,
+        TextStyle::Caption => sizes.caption,
+    };
+    size * 1.618 * f32::from(t.max_lines)
+}
+
+/// The tallest content (every text at its line limit, a button 28 px, gaps) of the children of
+/// each column under the root must fit the tile inside its padding.
+#[test]
+fn next_tile_columns_fit_the_height() {
+    let mut s = setup(vec![standup(Some(MEET))]);
+    for ctx in [quarter(), single()] {
+        let frame = draw(&mut s.cal, "next", &ctx);
+        let fits = ctx.height - 2. * PADDING;
+        let columns: Vec<u32> = frame
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n.kind, NodeKind::Column(_)))
+            .map(|(i, _)| i as u32)
+            .collect();
+        assert!(!columns.is_empty());
+        for column in columns {
+            let kids: Vec<_> = frame
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(column))
+                .collect();
+            let gap = match &frame.nodes[column as usize].kind {
+                NodeKind::Column(l) => l.gap,
+                _ => unreachable!(),
+            };
+            let heights: f32 = kids
+                .iter()
+                .map(|n| match n.kind {
+                    NodeKind::Button(_) => 28.,
+                    _ => text_height(n, &ctx),
+                })
+                .sum();
+            let total = heights + gap * kids.len().saturating_sub(1) as f32;
+            assert!(total <= fits, "{total} px of {fits} at width {}", ctx.width);
+        }
     }
 }
 
 #[test]
-fn row_click_without_link_opens_the_detail() {
-    let event = standup(None);
-    let id = event.id.clone();
-    let mut s = setup(vec![event]);
-    let up = WidgetEvent::Pointer(tomakast_core::PointerEvent {
-        node: format!("row:{id}"),
-        kind: tomakast_core::PointerKind::Up,
-        at: tomakast_core::Point { x: 1., y: 1. },
-    });
-    let effects = s.cal.on_widget_event("today", &params([]), up).unwrap();
-    assert!(matches!(effects.as_slice(), [Effect::PushView(_)]));
-    // The row's target is in the frame.
-    let frame = draw(&mut s.cal, "today", &single());
-    assert!(frame.nodes.iter().any(|n| n.id == format!("row:{id}")));
+fn rows_fit_pinned() {
+    assert_eq!(rows_that_fit(120.), 4);
 }
 
 #[test]

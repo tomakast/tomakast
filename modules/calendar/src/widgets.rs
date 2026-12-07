@@ -1,32 +1,35 @@
 //! The Home widgets `next` and `today`, their search tiles, and what a click on them does.
 //!
-//! Core has no frame builder, so [`Frame`]s are put together here with a few helpers. A tile
-//! is clickable through a canvas laid over it (only canvases get pointer events); a button
-//! sends an action. Both end in the same event action as the Suggestions items.
+//! Core has no frame builder, so [`Frame`]s are put together here with a few helpers.
+//! `next` is clicked through the strip's first-action click (its [`Frame::actions`]); the rows
+//! of `today` through a canvas laid over each (only canvases get pointer events). Both end in
+//! the same event actions as the Suggestions items.
 
 use chrono::{DateTime, Utc};
 use tomakast_core::{
-    Align, ButtonNode, CanvasNode, Color, ColorToken, Edges, Effect, Frame, IconNode, Justify,
-    Layout, Node, NodeKind, PointerKind, QueryReading, TextAlign, TextNode, TextStyle,
+    Action, Align, ButtonNode, CanvasNode, Color, ColorToken, Edges, Effect, Frame, IconNode,
+    Justify, Layout, Node, NodeKind, PointerKind, QueryReading, TextAlign, TextNode, TextStyle,
     WidgetAnswer, WidgetContext, WidgetDecl, WidgetEvent, WidgetSize, params,
 };
 
 use crate::agenda::{relative, schedule, time_range, widget_next};
 use crate::model::Occurrence;
-use crate::next::{calendar_icon, run_event_action};
+use crate::next::{calendar_icon, event_actions, run_event_action};
 use crate::state::State;
 
 /// Padding of a tile, in logical pixels.
 pub const PADDING: f32 = 10.;
 /// Height of one row of the `today` widget.
 pub const ROW_HEIGHT: f32 = 24.;
+/// Width of the time column of a `today` row.
+pub const TIME_WIDTH: f32 = 48.;
 /// What `next` says with no event ahead.
 pub const NO_EVENTS: &str = "No more events today";
 /// What `today` says with nothing left of the day.
 pub const NOTHING_LEFT: &str = "Nothing else today";
+/// The `today` tile's action: opens the My Schedule view.
+pub const SCHEDULE_ACTION: &str = "schedule";
 
-/// The tile's whole-area click target.
-const TILE: &str = "tile";
 /// Prefix of a `today` row's click target; the occurrence id follows.
 const ROW: &str = "row:";
 /// The Join button of the `single` next tile, and its action.
@@ -69,62 +72,116 @@ fn matches_text(text: &str) -> bool {
         })
 }
 
+/// What the module remembers between calls: the last pointer press, and the event a `next`
+/// tile was drawn with.
+#[derive(Default)]
+pub struct Memo {
+    /// Widget and node of the last `Down`.
+    down: Option<(String, String)>,
+    /// Occurrence id of the event the last `next` frame showed.
+    drawn_next: Option<String>,
+}
+
+/// The strip runs the first action of a tile on click and Enter; the rest are its menu.
+fn next_actions(o: Option<&Occurrence>) -> Vec<Action> {
+    o.map(event_actions).unwrap_or_default()
+}
+
+fn schedule_actions() -> Vec<Action> {
+    vec![Action {
+        id: SCHEDULE_ACTION.into(),
+        title: "Open My Schedule".into(),
+        shortcut: None,
+    }]
+}
+
 /// Both tiles when the query, or a reading of it, starts one of the [`TERMS`].
-pub fn answers(query: &str, readings: &[QueryReading]) -> Vec<WidgetAnswer> {
+pub fn answers(query: &str, readings: &[QueryReading], state: &State) -> Vec<WidgetAnswer> {
     let hit = std::iter::once(query)
         .chain(readings.iter().map(|r| r.text.as_str()))
         .any(matches_text);
     if !hit {
         return Vec::new();
     }
+    let all = state.occurrences();
+    let next = next_actions(widget_next(&all, (state.env.now)()));
     decls()
         .into_iter()
         .map(|d| WidgetAnswer {
+            actions: if d.id == "next" {
+                next.clone()
+            } else {
+                schedule_actions()
+            },
             widget: d.id,
             params: params([]),
             size: None,
-            actions: vec![],
         })
         .collect()
 }
 
 /// Draws `widget`.
-pub fn render(widget: &str, ctx: &WidgetContext, state: &State) -> anyhow::Result<Frame> {
+pub fn render(
+    widget: &str,
+    ctx: &WidgetContext,
+    state: &State,
+    memo: &mut Memo,
+) -> anyhow::Result<Frame> {
     let now = (state.env.now)();
     let all = state.occurrences();
     match widget {
-        "next" => Ok(next_frame(widget_next(&all, now), ctx, state, now)),
+        "next" => {
+            let next = widget_next(&all, now);
+            memo.drawn_next = next.map(|o| o.id.clone());
+            Ok(next_frame(next, ctx, state, now))
+        }
         "today" => Ok(today_frame(&all, ctx, state, now)),
         other => anyhow::bail!("no widget {other}"),
     }
 }
 
-/// What a click on a tile does: Join if the event has a meeting link, else Open Event.
-pub fn on_event(widget: &str, event: &WidgetEvent, state: &State) -> anyhow::Result<Vec<Effect>> {
-    let (node, action) = match event {
-        WidgetEvent::Action { node, action } => (node.as_deref(), Some(action.as_str())),
-        // The host lets the effect through only if this `up` completed a click.
-        WidgetEvent::Pointer(p) if p.kind == PointerKind::Up => (Some(p.node.as_str()), None),
+/// What an event of a tile does. `next`: the strip's click and Enter, and the Join button,
+/// send an action, run on the event that was drawn. `today`: a click on a row (a press and a
+/// release on the same row) joins, else opens, that event; `schedule` is the module's.
+pub fn on_event(
+    widget: &str,
+    event: &WidgetEvent,
+    state: &State,
+    memo: &mut Memo,
+) -> anyhow::Result<Vec<Effect>> {
+    let all = state.occurrences();
+    let found = match (widget, event) {
+        ("next", WidgetEvent::Action { action, .. }) => {
+            let id = memo.drawn_next.as_deref();
+            return match id.and_then(|id| all.iter().find(|o| o.id == id)) {
+                Some(o) => run_event_action(o, action, &state.env),
+                None => Ok(Vec::new()),
+            };
+        }
+        ("today", WidgetEvent::Pointer(p)) => match p.kind {
+            PointerKind::Down => {
+                memo.down = Some((widget.to_owned(), p.node.clone()));
+                return Ok(Vec::new());
+            }
+            PointerKind::Up => {
+                // The canvas sends an up wherever the press was: only a press and a release
+                // on the same row is a click.
+                if memo.down.take() != Some((widget.to_owned(), p.node.clone())) {
+                    return Ok(Vec::new());
+                }
+                p.node
+                    .strip_prefix(ROW)
+                    .and_then(|id| all.iter().find(|o| o.id == id))
+            }
+            _ => return Ok(Vec::new()),
+        },
         _ => return Ok(Vec::new()),
     };
-    let now = (state.env.now)();
-    let all = state.occurrences();
-    let found = match widget {
-        "next" => widget_next(&all, now).cloned(),
-        "today" => node
-            .and_then(|n| n.strip_prefix(ROW))
-            .and_then(|id| all.iter().find(|o| o.id == id).cloned()),
-        _ => None,
-    };
-    let Some(occurrence) = found else {
+    let Some(o) = found else {
         return Ok(Vec::new());
     };
-    let action = match action {
-        Some(action) => action,
-        None if occurrence.meeting.is_some() => "join",
-        None => "open",
-    };
-    run_event_action(&occurrence, action, &state.env)
+    let action = if o.meeting.is_some() { "join" } else { "open" };
+    run_event_action(o, action, &state.env)
 }
 
 #[derive(Default)]
@@ -183,11 +240,11 @@ impl Builder {
         self.node(at).grow = 1.;
     }
 
-    fn build(self) -> Frame {
+    fn build(self, actions: Vec<Action>) -> Frame {
         Frame {
             nodes: self.nodes,
             animate: false,
-            actions: Vec::new(),
+            actions,
             images: Vec::new(),
         }
     }
@@ -208,7 +265,7 @@ fn layout(padding: f32, gap: f32, align: Align) -> Layout {
 }
 
 /// A frame of one muted line: the tile has nothing to show.
-fn message(text: &str) -> Frame {
+fn message(text: &str, actions: Vec<Action>) -> Frame {
     let mut b = Builder::default();
     let root = b.add(
         None,
@@ -219,7 +276,43 @@ fn message(text: &str) -> Frame {
         }),
     );
     b.text(root, text, TextStyle::Body, true, 2);
-    b.build()
+    b.build(actions)
+}
+
+/// "in 12 min", "in 1 h": minutes only under an hour, so it fits a quarter tile.
+fn short_relative(start: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (start - now).num_minutes();
+    if minutes >= 60 {
+        format!("in {} h", minutes / 60)
+    } else {
+        relative(start, now)
+    }
+}
+
+/// The text column of a `next` tile; the title takes `lines` lines.
+fn next_texts(
+    b: &mut Builder,
+    column: u32,
+    o: &Occurrence,
+    now: DateTime<Utc>,
+    state: &State,
+    lines: u8,
+) {
+    b.text(
+        column,
+        &short_relative(o.start, now),
+        TextStyle::Title,
+        false,
+        1,
+    );
+    b.text(column, &o.title, TextStyle::Body, false, lines);
+    b.text(
+        column,
+        &time_range(o, state.env.tz),
+        TextStyle::Caption,
+        true,
+        1,
+    );
 }
 
 fn next_frame(
@@ -229,42 +322,53 @@ fn next_frame(
     now: DateTime<Utc>,
 ) -> Frame {
     let Some(o) = next else {
-        return message(NO_EVENTS);
+        return message(NO_EVENTS, Vec::new());
     };
     let single = ctx.width >= 2. * ctx.height;
     let mut b = Builder::default();
-    let root = b.add(None, "", NodeKind::Overlay(layout(0., 0., Align::Stretch)));
-    let column = b.add(
+    if !single {
+        let root = b.add(
+            None,
+            "",
+            NodeKind::Column(layout(PADDING, 2., Align::Start)),
+        );
+        next_texts(&mut b, root, o, now, state, 1);
+        return b.build(next_actions(next));
+    }
+    // The text on the left, the calendar and Join on the right, as the weather tile does.
+    let root = b.add(
+        None,
+        "",
+        NodeKind::Row(layout(PADDING, 12., Align::Stretch)),
+    );
+    let left = b.add(
         Some(root),
         "",
-        NodeKind::Column(layout(PADDING, 4., Align::Start)),
+        NodeKind::Column(layout(0., 2., Align::Start)),
     );
-    b.node(column).grow = 1.;
-    b.text(column, &relative(o.start, now), TextStyle::Value, false, 1);
-    b.text(column, &o.title, TextStyle::Title, false, 2);
-    b.text(
-        column,
-        &time_range(o, state.env.tz),
-        TextStyle::Caption,
-        true,
-        1,
+    b.node(left).grow = 1.;
+    next_texts(&mut b, left, o, now, state, 2);
+    let right = b.add(
+        Some(root),
+        "",
+        NodeKind::Column(Layout {
+            justify: Justify::SpaceBetween,
+            ..layout(0., 0., Align::End)
+        }),
     );
-    if single {
-        b.text(column, &o.calendar.name, TextStyle::Caption, true, 1);
-        if o.meeting.is_some() {
-            b.add(
-                Some(column),
-                JOIN,
-                NodeKind::Button(ButtonNode {
-                    label: Some("Join".into()),
-                    icon: None,
-                    action: JOIN.into(),
-                }),
-            );
-        }
+    b.text(right, &o.calendar.name, TextStyle::Caption, true, 1);
+    if o.meeting.is_some() {
+        b.add(
+            Some(right),
+            JOIN,
+            NodeKind::Button(ButtonNode {
+                label: Some("Join".into()),
+                icon: None,
+                action: JOIN.into(),
+            }),
+        );
     }
-    b.click_target(root, TILE);
-    b.build()
+    b.build(next_actions(next))
 }
 
 /// How many rows of [`ROW_HEIGHT`] fit a tile of `height`.
@@ -281,13 +385,14 @@ fn today_frame(
     let tz = state.env.tz;
     let today = now.with_timezone(&tz).date_naive();
     let days = schedule(all, now, tz);
+    // All-day events first, then by start, as My Schedule has them.
     let events: Vec<&Occurrence> = days
         .iter()
         .find(|d| d.date == today)
-        .map(|d| d.events.iter().copied().filter(|o| !o.all_day).collect())
+        .map(|d| d.events.clone())
         .unwrap_or_default();
     if events.is_empty() {
-        return message(NOTHING_LEFT);
+        return message(NOTHING_LEFT, schedule_actions());
     }
     let mut b = Builder::default();
     let root = b.add(
@@ -313,11 +418,16 @@ fn today_frame(
             }),
         );
         b.node(bar).width = Some(10.);
-        let start = o.start.with_timezone(&tz).format("%H:%M").to_string();
-        b.text(content, &start, TextStyle::Caption, true, 1);
+        let time = if o.all_day {
+            "All day".to_owned()
+        } else {
+            o.start.with_timezone(&tz).format("%H:%M").to_string()
+        };
+        let time = b.text(content, &time, TextStyle::Caption, true, 1);
+        b.node(time).width = Some(TIME_WIDTH);
         let title = b.text(content, &o.title, TextStyle::Body, false, 1);
         b.node(title).grow = 1.;
         b.click_target(row, &format!("{ROW}{}", o.id));
     }
-    b.build()
+    b.build(schedule_actions())
 }

@@ -108,6 +108,7 @@ pub fn modules_with(config: CalendarConfig, env: Env) -> (CalendarModule, NextEv
         schedule_open: false,
         calendars_open: false,
         unsent: Vec::new(),
+        tiles: widgets::Memo::default(),
     };
     (calendar, NextEventModule { shared })
 }
@@ -128,6 +129,8 @@ pub struct CalendarModule {
     schedule_open: bool,
     calendars_open: bool,
     unsent: Vec<Effect>,
+    /// What the Home tiles drew and were pressed on.
+    tiles: widgets::Memo,
 }
 
 impl CalendarModule {
@@ -200,6 +203,11 @@ fn redraw() -> [Effect; 2] {
 }
 
 impl CalendarModule {
+    fn push_schedule(&mut self) -> Effect {
+        self.schedule_open = true;
+        Effect::PushView(View::List(views::schedule_view(&state::lock(&self.shared))))
+    }
+
     fn push_calendars(&mut self) -> Effect {
         self.calendars_open = true;
         Effect::PushView(View::List(views::calendars_view(&state::lock(
@@ -502,12 +510,7 @@ impl Module for CalendarModule {
 
     fn run_action(&mut self, item: &Item, action_id: &str) -> anyhow::Result<Vec<Effect>> {
         match (item.id.as_str(), action_id) {
-            ("calendar/schedule", "open") => {
-                self.schedule_open = true;
-                Ok(vec![Effect::PushView(View::List(views::schedule_view(
-                    &state::lock(&self.shared),
-                )))])
-            }
+            ("calendar/schedule", "open") => Ok(vec![self.push_schedule()]),
             ("calendar/calendars", "open") => Ok(vec![self.push_calendars()]),
             _ => anyhow::bail!("calendar: {} has no action {action_id:?}", item.id.as_str()),
         }
@@ -524,7 +527,7 @@ impl Module for CalendarModule {
         readings: &[QueryReading],
     ) -> anyhow::Result<SearchAnswer> {
         Ok(SearchAnswer {
-            widgets: widgets::answers(query, readings),
+            widgets: widgets::answers(query, readings, &state::lock(&self.shared)),
             ..SearchAnswer::from(Vec::new())
         })
     }
@@ -534,7 +537,7 @@ impl Module for CalendarModule {
     }
 
     fn render_widget(&mut self, widget: &str, ctx: &WidgetContext) -> anyhow::Result<Frame> {
-        widgets::render(widget, ctx, &state::lock(&self.shared))
+        widgets::render(widget, ctx, &state::lock(&self.shared), &mut self.tiles)
     }
 
     fn on_widget_event(
@@ -543,7 +546,12 @@ impl Module for CalendarModule {
         _params: &Params,
         event: WidgetEvent,
     ) -> anyhow::Result<Vec<Effect>> {
-        widgets::on_event(widget, &event, &state::lock(&self.shared))
+        if widget == "today"
+            && matches!(&event, WidgetEvent::Action { action, .. } if action == widgets::SCHEDULE_ACTION)
+        {
+            return Ok(vec![self.push_schedule()]);
+        }
+        widgets::on_event(widget, &event, &state::lock(&self.shared), &mut self.tiles)
     }
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
