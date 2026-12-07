@@ -58,9 +58,9 @@ pub use readings::{
 };
 pub use script::{Scripts, letter_count};
 pub use settings::{
-    BUNDLED_FONT, BUNDLED_MONO_FONT, FilesSettings, FontChoice, HomeEntry, Hotkey, HotkeyError,
-    LauncherSettings, LocationSettings, Modifiers, PopToRoot, ScreenChoice, Settings, TextSettings,
-    TextSize, ThemeChoice,
+    BUNDLED_FONT, BUNDLED_MONO_FONT, CalendarSettings, FilesSettings, FontChoice, HomeEntry,
+    Hotkey, HotkeyError, LauncherSettings, LocationSettings, Modifiers, PopToRoot, ScreenChoice,
+    Settings, TextSettings, TextSize, ThemeChoice,
 };
 pub use translit::{romanize, skeleton, skeleton_alt, skeleton_alts};
 pub use usage::{

@@ -43,6 +43,7 @@ pub enum SettingsPage {
     Launcher,
     Appearance,
     Location,
+    Calendar,
     Hotkeys,
     About,
     Home,
@@ -53,7 +54,7 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// The page `id` names: `general`, `launcher`, `appearance`, `location`, `hotkeys`, `about`,
+    /// The page `id` names: `general`, `launcher`, `appearance`, `location`, `calendar`, `hotkeys`, `about`,
     /// `home`, `plugins` or `plugin:<id>`.
     pub fn parse(id: &str) -> Option<SettingsPage> {
         match id {
@@ -61,6 +62,7 @@ impl SettingsPage {
             "launcher" => Some(SettingsPage::Launcher),
             "appearance" => Some(SettingsPage::Appearance),
             "location" => Some(SettingsPage::Location),
+            "calendar" => Some(SettingsPage::Calendar),
             "hotkeys" => Some(SettingsPage::Hotkeys),
             "about" => Some(SettingsPage::About),
             "home" => Some(SettingsPage::Home),
@@ -426,6 +428,10 @@ mod tests {
         assert_eq!(
             SettingsPage::parse("location"),
             Some(SettingsPage::Location)
+        );
+        assert_eq!(
+            SettingsPage::parse("calendar"),
+            Some(SettingsPage::Calendar)
         );
         assert_eq!(SettingsPage::parse("hotkeys"), Some(SettingsPage::Hotkeys));
         assert_eq!(SettingsPage::parse("home"), Some(SettingsPage::Home));

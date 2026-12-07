@@ -2,10 +2,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use tomakast_core::leader::LeaderMode;
-use tomakast_core::settings::Modifiers;
+use tomakast_core::settings::{Modifiers, parse_next_event};
 use tomakast_core::{
-    FilesSettings, HomeEntry, Hotkey, ItemId, LocationSettings, Paths, Settings, ThemeChoice,
-    WidgetKey, WidgetSize, params,
+    CalendarSettings, FilesSettings, HomeEntry, Hotkey, ItemId, LocationSettings, Paths, Settings,
+    ThemeChoice, WidgetKey, WidgetSize, params,
 };
 
 #[test]
@@ -563,4 +563,53 @@ fn text_and_launcher_settings_parse() {
     }
     assert_eq!(TextSize::Small.scale() * 14., 13.);
     assert_eq!(TextSize::Large.scale() * 14., 16.);
+}
+
+#[test]
+fn calendar_defaults() {
+    let s = Settings::parse("").unwrap();
+    assert_eq!(s.calendar.next_event, Some(30));
+    assert!(s.calendar.links.is_empty());
+    assert!(s.calendar.hidden.is_empty());
+    assert_eq!(s.calendar, CalendarSettings::default());
+}
+
+#[test]
+fn calendar_parses() {
+    let s = Settings::parse(
+        "[calendar]\nnext_event = \"2h\"\nlinks = [\"https://a/x.ics\"]\nhidden = [\"k\"]\n",
+    )
+    .unwrap();
+    assert_eq!(s.calendar.next_event, Some(120));
+    assert_eq!(s.calendar.links, ["https://a/x.ics"]);
+    assert_eq!(s.calendar.hidden, ["k"]);
+}
+
+#[test]
+fn calendar_bad_values_keep_defaults() {
+    let s =
+        Settings::parse("[calendar]\nnext_event = \"7m\"\nlinks = 3\nhidden = [\"k\"]\n").unwrap();
+    assert_eq!(s.calendar.next_event, Some(30));
+    assert!(s.calendar.links.is_empty());
+    assert_eq!(s.calendar.hidden, ["k"]);
+    let s = Settings::parse("calendar = 3\n").unwrap();
+    assert_eq!(s.calendar, CalendarSettings::default());
+}
+
+#[test]
+fn parse_next_event_values() {
+    let cases = [
+        ("off", None),
+        ("5m", Some(5)),
+        ("10m", Some(10)),
+        ("15m", Some(15)),
+        ("30m", Some(30)),
+        ("1h", Some(60)),
+        ("2h", Some(120)),
+        ("4h", Some(240)),
+    ];
+    for (text, minutes) in cases {
+        assert_eq!(parse_next_event(text), Some(minutes), "{text}");
+    }
+    assert_eq!(parse_next_event("7m"), None);
 }
