@@ -1,8 +1,8 @@
-# Calc Raycast parity: acceptance
+# Calc parity: acceptance
 
 Date: 2026-12-07. Branch `calc-raycast`, measured at `38b2a30` (the final review fixes).
 Machine: macOS (Darwin 27.2.0, arm64). Spec:
-`docs/superpowers/specs/2026-12-07-calc-raycast-parity-design.md`.
+`docs/superpowers/specs/2026-12-07-calc-parity-design.md`.
 
 Three parts: [the numbers](#the-numbers), [rulings and known issues](#rulings-and-known-issues)
 and the [user checklist](#user-checklist) (result cells blank).

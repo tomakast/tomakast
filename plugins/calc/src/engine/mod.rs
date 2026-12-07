@@ -2050,7 +2050,7 @@ mod tests {
             ("2 m * 3 m", "6 m2"),
             ("2pi", "6.283185307"),
             ("sqrt 16 * 2", "8"),
-            // The Raycast-parity syntax, dates, units and colours.
+            // The parity syntax, dates, units and colours.
             ("10k * 2", "20000"),
             ("3 x 4", "12"),
             ("5!", "120"),

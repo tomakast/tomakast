@@ -1,14 +1,14 @@
-# calc: Raycast parity — Implementation Plan
+# calc: launcher calculator parity — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** calc answers what Raycast's calculator answers (groups 1–7 of the spec in full; copy-raw, refresh-rates, city distance and travel time from groups 8–9).
+**Goal:** calc answers what the reference launcher calculator answers (groups 1–7 of the spec in full; copy-raw, refresh-rates, city distance and travel time from groups 8–9).
 
 **Architecture:** Everything but travel time is new tokens, parser forms, `Value` kinds and tables in calc's hand-written engine (`plugins/calc/src/engine/`), tested natively with the existing table tests. Distance reads the `tomakast-places` city list. Travel time is an engine value (`Value::Route`) that only search shows; the plugin glue (`lib.rs`, `views.rs`, a new `travel.rs`) fetches OSRM after a 300 ms rest and redraws the tile.
 
 **Tech Stack:** Rust 2024, `jiff` (bundled tzdb, already a dependency), `tomakast-plugin` SDK, `tomakast-places` (new dependency of calc), wasm32-wasip2.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-calc-raycast-parity-design.md` (read it with this plan; where a test value below differs from the spec, the plan's value is the corrected one).
+**Spec:** `docs/superpowers/specs/2026-12-07-calc-parity-design.md` (read it with this plan; where a test value below differs from the spec, the plan's value is the corrected one).
 
 ## Global Constraints
 
@@ -462,7 +462,7 @@ fn travel_queries() {
 
 **Files:**
 - Modify: `plugins/calc/src/engine/mod.rs` (`query_heuristic`), `plugins/calc/src/sheet_parity.rs`
-- Create: `docs/experiments/2026-12-calc-raycast-acceptance.md`
+- Create: `docs/experiments/2026-12-calc-parity-acceptance.md`
 - Modify: `docs/superpowers/backlog.md` only if it lists calc items this closes (check; otherwise leave it)
 
 - [ ] **Step 1: Extend `query_heuristic`.** Answers: `10k * 2` → `20000`, `3 x 4` → `12`, `5!` → `120`, `sqrt 16` → `4`, `20% off 80` → `64`, `1.75 as fraction` → `1 3/4`, `monday` → `Mon, 23 Nov 2026`, `35 days ago` → `Thu, 15 Oct 2026`, `week 44 2026`, `1 tb in gb` → `1000 GB`, `tomato at 50%` → `#ff634780`, `distance from Paris to Berlin` (some answer). No answer: `10k`, `5 million`, `2B`, `next steps`, `mix tape`, `distance learning`, `week 1 plan`, `transfer money`, `5k run`, `monday report`, `1,000`.

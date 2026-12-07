@@ -1,14 +1,14 @@
-# calc: Raycast parity
+# calc: launcher calculator parity
 
 Date: 2026-12-07. Status: approved by the user (2026-12-07), builder check done. Source: the "compare our calculator
-with Raycast's" session. Worktree and branch: `calc-raycast`.
+with other launchers'" session. Worktree and branch: `calc-raycast`.
 
 ## Why
 
-The user wants calc to do what Raycast's calculator does. The two earlier designs
+The user wants calc to do what the calculators of other launchers do. The two earlier designs
 (`2026-11-19-calc-conversions-design.md`, `2026-11-22-calc-colors-bases-units-design.md`) got calc
-most of the way. This one closes the remaining gaps, found by comparing Raycast's current manual
-(manual.raycast.com/calculator, the 2.12 changelog of 12 Nov 2026) with what calc's engine answers
+most of the way. This one closes the remaining gaps, found by comparing the current manual of a
+reference launcher calculator (and its changelog of 12 Nov 2026) with what calc's engine answers
 today (each "today" below was run through `Sheet::eval` and `eval_query` in this session).
 
 ## What exists today (do not redo)
@@ -51,7 +51,7 @@ Rules (my calls):
   break of "what works today keeps its answer"; the test that pins `K` as kelvin changes with it.
   `5 m` and `5m` stay metres.
 - `B` stays bytes with or without a space (`2B` → `2 B`, as today; my call after the builder
-  check: Raycast documents only `K`, and taking `B` would silently change a second answer).
+  check: the reference documents only `K`, and taking `B` would silently change a second answer).
   Billion is `bn` or `billion`. `M` and `T` name no unit today, so they are free.
 - `x` is multiplication only between two numbers (`3 x 4`, `3x4`, `3 x 4 m`); everywhere else it is
   a name, so `x = 5` and `x * 2` keep working. `×` and `÷` are always operators.
@@ -165,7 +165,7 @@ Rules (my calls):
 ### 6. Output forms
 
 - `1.75 as fraction` → `1 3/4`; `as mixed` the same; `as improper` → `7/4`; `7/4 as mixed` →
-  `1 3/4`. ASCII, so the copy is typeable (my call; Raycast shows `1 ¾`). The fraction is the best
+  `1 3/4`. ASCII, so the copy is typeable (my call; the reference shows `1 ¾`). The fraction is the best
   rational approximation with a denominator up to 10 000 that is within 1e-9 relative of the value;
   otherwise `no simple fraction`.
 - `1500000 as sci`, `in scientific` → `1.5e6`.
@@ -181,11 +181,11 @@ The user's choice reverses two non-goals of the 2026-11-22 design (more forms, c
   chroma or a/b to 3 decimals for ok-forms and 1–2 for CIE ones, hue 1 decimal).
 - **Opacity:** `tomato at 50%` → `#ff634780`.
 - **Adjust:** `lighten #12F999 by 10%` → `#44faae`, `darken … by …`, `saturate`, `desaturate`
-  (absolute steps in HSL; the Raycast example is the pin).
+  (absolute steps in HSL; the reference example is the pin).
 - **Invert:** `invert #12F999` → `#ed0666`. **Complementary:** `complementary rebeccapurple` →
   `#669933` (hue + 180° in HSL).
 - **Mix:** `mix red and blue` (50%), `mix 30% red and blue` → `#4d00b3` (30% of the first, in
-  gamma-encoded sRGB, matching the Raycast example).
+  gamma-encoded sRGB, matching the reference example).
 - **Contrast:** `contrast #fff on #12F999` → `1.4:1 Fail`; grades WCAG 2: `AAA` ≥ 7, `AA` ≥ 4.5,
   `AA Large` ≥ 3, else `Fail`.
 - **Components:** `hue of #12F999` → `155.1°` (an angle, so `+ 180` and `in rad` work),
@@ -239,7 +239,7 @@ The user's choice reverses two non-goals of the 2026-11-22 design (more forms, c
 - Stocks (the user's call: no stable keyless source; Stooq turned out closed to scripts).
 - Flights (no keyless status API). Weather (the weather plugin).
 - Paste, put in search bar, swap units (contract changes).
-- Raycast items not in the groups above: physical and chemical constants (`speed of light`, molar
+- Reference items not in the groups above: physical and chemical constants (`speed of light`, molar
   mass), light years and astronomical units (still out, as in the 2026-11-22 design), flow
   (`L/s in gpm`), dBm, musical pitch, compound units like `kg·m` and newtons, strings
   (`first 10 characters of`), currency names and minor units (`won`, `cents`), `as multiplier`,
@@ -293,5 +293,5 @@ The user's choice reverses two non-goals of the 2026-11-22 design (more forms, c
   values.
 - Tests: engine tables for every row above, the kelvin change, the search heuristic for each new
   form, sheet parity, a fake OSRM answer for travel time, the new actions.
-- The acceptance note `docs/experiments/2026-12-calc-raycast-acceptance.md`: size, timings, and a
+- The acceptance note `docs/experiments/2026-12-calc-parity-acceptance.md`: size, timings, and a
   user checklist.
