@@ -198,16 +198,16 @@ fn declined(attendees: impl IntoIterator<Item = (bool, EKParticipantStatus)>) ->
         .any(|(me, status)| me && status == EKParticipantStatus::Declined)
 }
 
-/// What "Open Event" opens: Calendar.app at the event.
-// The spike checks this form from the bundle; if it does not open the event, this is the one
-// place to change (to Calendar.app at the event's day).
-pub fn event_url(external_id: &str) -> String {
+/// What "Open Event" opens: Calendar.app at the event. The id is `EKEvent::eventIdentifier`:
+/// the spike (docs/experiments/2026-12-calendar-eventkit-spike.md, Results 4) found that
+/// `calendarItemExternalIdentifier` only brings Calendar.app to the front.
+pub fn event_url(event_id: &str) -> String {
     let mut url = Url::parse("ical://ekevent/").expect("a valid URL");
     // Percent-encodes what would end the path: `/`, `?`, `#`, space, `%`.
     url.path_segments_mut()
         .expect("a URL with a host has a path")
         .pop_if_empty()
-        .push(external_id);
+        .push(event_id);
     url.set_query(Some("method=show&options=more"));
     url.into()
 }
@@ -215,9 +215,11 @@ pub fn event_url(external_id: &str) -> String {
 /// An event's fields, read out of EventKit.
 struct EventFields {
     calendar: CalendarRef,
-    /// `calendarItemExternalIdentifier`, else `eventIdentifier`.
+    /// `calendarItemExternalIdentifier`, else `eventIdentifier`. Occurrence ids are built from
+    /// it, so it stays as it was to keep them stable.
     uid: String,
-    external_id: Option<String>,
+    /// `eventIdentifier`: what `ical://ekevent/` takes.
+    event_id: Option<String>,
     /// `title`, `startDate` and `endDate` are `null_unspecified` in EventKit's headers, so
     /// they are read as maybe nil: objc2 panics on a nil it was told cannot be.
     title: Option<String>,
@@ -273,7 +275,7 @@ fn occurrence(f: EventFields, tz: Tz) -> Option<Occurrence> {
         cancelled: f.cancelled,
         declined: f.declined,
         open: f
-            .external_id
+            .event_id
             .filter(|id| !id.is_empty())
             .map_or(OpenWith::Detail, |id| OpenWith::Url(event_url(&id))),
     })
@@ -339,17 +341,15 @@ fn fields(event: &EKEvent, calendars: &[CalendarRef]) -> Option<EventFields> {
         let external_id = event
             .calendarItemExternalIdentifier()
             .map(|s| s.to_string());
+        let event_id = event.eventIdentifier().map(|s| s.to_string());
         // Declared non-null by objc2-event-kit, `null_unspecified` in the headers.
         let title: Option<Retained<NSString>> = msg_send![event, title];
         let start: Option<Retained<NSDate>> = msg_send![event, startDate];
         let end: Option<Retained<NSDate>> = msg_send![event, endDate];
         Some(EventFields {
             calendar,
-            uid: external_id
-                .clone()
-                .or_else(|| event.eventIdentifier().map(|s| s.to_string()))
-                .unwrap_or_default(),
-            external_id,
+            uid: external_id.or_else(|| event_id.clone()).unwrap_or_default(),
+            event_id,
             title: title.map(|s| s.to_string()),
             start: start.and_then(|d| utc(&d)),
             end: end.and_then(|d| utc(&d)),
@@ -447,7 +447,7 @@ mod tests {
                 color: Some("#ff8000".into()),
             },
             uid: "EXT-1".into(),
-            external_id: Some("EXT-1".into()),
+            event_id: Some("EXT-1".into()),
             title: Some("Standup".into()),
             start: Some(at(2026, 12, 8, 10, 0, 0)),
             end: Some(at(2026, 12, 8, 10, 15, 0)),
@@ -499,11 +499,11 @@ mod tests {
     }
 
     #[test]
-    fn meeting_from_notes_and_no_external_id() {
+    fn meeting_from_notes_and_no_event_id() {
         let mut f = fields();
         f.url = Some(String::new());
         f.location = Some("  ".into());
-        f.external_id = None;
+        f.event_id = None;
         let o = occurrence(f, Berlin).unwrap();
         assert_eq!(o.meeting.as_deref(), Some("https://acme.zoom.us/j/1"));
         assert_eq!(o.location, None);
@@ -548,6 +548,14 @@ mod tests {
         let mut f = fields();
         f.end = None;
         assert_eq!(occurrence(f, Berlin), None);
+    }
+
+    #[test]
+    fn event_url_keeps_colon_and_at_literal() {
+        assert_eq!(
+            event_url("21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com"),
+            "ical://ekevent/21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com?method=show&options=more"
+        );
     }
 
     #[test]

@@ -162,9 +162,11 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
 
 ### Opening an event
 
-- macOS, EventKit event: Calendar.app at the event. The plan's EventKit spike checks the
-  `ical://ekevent/<calendarItemExternalIdentifier>?method=show&options=more` form; if it does
-  not work, open Calendar.app at the event's day.
+- macOS, EventKit event: Calendar.app at the event, by
+  `ical://ekevent/<eventIdentifier>?method=show&options=more`, with `:` and `@` of the id
+  left literal. The EventKit spike (`docs/experiments/2026-12-calendar-eventkit-spike.md`,
+  Results 4) found that `calendarItemExternalIdentifier` in that URL only brings Calendar.app
+  to the front.
 - ICS event: there is no reliable URL to the event in a feed. "Open event" pushes a detail
   view: title, time, calendar, location, meeting link, notes as plain text (no HTML, no remote
   images; the view's markdown is inert already).

@@ -53,7 +53,7 @@ skipped).
 | S1 | "My Schedule" lists the next 7 days by day: Today, Tomorrow, weekday names; all-day first | Automated: `schedule_sections_today_tomorrow_weekday`, `schedule_all_day_first`, `schedule_rows` | | | |
 | S2 | Today drops finished events; an event running over midnight shows on both days | Automated: `schedule_today_drops_finished`, `schedule_shows_ongoing_from_yesterday`, `timed_event_ending_at_midnight_not_on_next_day` | | | |
 | S3 | DST days start and end at local midnight | Automated: `schedule_dst_day_boundaries` | | | |
-| S4 | Row actions: Join, Open Event, copy link, copy details, Refresh | Automated: `schedule_action_runs_the_event_action` | Manual: Open Event opens Calendar.app at the event (spike question 4) | Manual | Manual |
+| S4 | Row actions: Join, Open Event, copy link, copy details, Refresh | Automated: `schedule_action_runs_the_event_action` | Manual: Open Event opens Calendar.app at the event (spike Results 4: `ical://ekevent/<eventIdentifier>` opened it by hand; recheck from the installed bundle) | Manual | Manual |
 | S5 | Without any source the view offers "Connect a calendar" | Automated: `schedule_without_sources_offers_connect` | | | |
 | S6 | Opening it from root (`calendar/schedule`) and live update while open | Automated: `commands_push_their_views`, `other_views_are_updated_on_their_own` | Manual: leave it open over a minute boundary | Manual | Manual |
 
