@@ -521,8 +521,17 @@ fn call_n(env: &Env, ctx: &Context, func: FuncN, args: &[Expr]) -> Result<Value,
     for &(n, u) in &values[1..] {
         numbers.push(match (unit, u) {
             (None, None) => n,
-            (Some(x), Some(y)) => interval(ctx, n, y, x)?
-                .ok_or_else(|| format!("cannot add {} and {}", x.name, y.name))?,
+            (Some(x), Some(y)) => if matches!(func, FuncN::Min | FuncN::Max) {
+                // Absolute values, so that 50 C is not 100 F.
+                if both_currencies(y, x) {
+                    rate_convert(ctx, n, y, x).map(Some)?
+                } else {
+                    units::convert(n, y, x)
+                }
+            } else {
+                interval(ctx, n, y, x)?
+            }
+            .ok_or_else(|| format!("cannot add {} and {}", x.name, y.name))?,
             (x, y) => {
                 return Err(format!("cannot add {} and {}", unit_name(x), unit_name(y)));
             }

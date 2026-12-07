@@ -444,6 +444,8 @@ mod tests {
             ("min()", "error: min needs at least one value"),
             ("5 min", "5 min"),
             ("max(1,000,2)", "2"),
+            ("max(50 C, 100 F)", "50 °C"),
+            ("min(50 C, 100 F)", "100 °F"),
             ("round(123.456, -1)", "120"),
             ("round(23.456, 1)", "23.5"),
             ("round(2.5)", "3"),
@@ -456,6 +458,14 @@ mod tests {
             ("0.123 to nearest tenth", "0.1"),
             ("7 to nearest half", "7"),
         ]);
+    }
+
+    #[test]
+    fn new_function_names_are_soft() {
+        assert_eq!(
+            run("sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)"),
+            ["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"]
+        );
     }
 
     #[test]
