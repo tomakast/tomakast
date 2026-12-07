@@ -160,9 +160,10 @@ fn lex_with(line: &str, colors: bool) -> Result<Vec<Tok>, String> {
 }
 
 /// The end of the word whose next character is at `i`: letters, digits and `_`, and inside a
-/// name an apostrophe between two letters (`Xi'an`, `O'Hare`) or a dot after a letter and
-/// before a space, a letter or the end (`St. Louis`). Neither was any token before, so no
-/// line that worked reads differently.
+/// name an apostrophe between two letters (`Xi'an`, `O'Hare`) or a dot after a letter that
+/// another letter follows, directly or after spaces (`St. Louis`). Neither was any token
+/// before, so no line that worked reads differently. A dot at the end or before anything
+/// else is no part of the word (`pi.`, `1 USD in EUR.`), and the error is the one it was.
 fn word_end(chars: &[char], mut i: usize) -> usize {
     let letter = |at: usize| chars.get(at).is_some_and(|c| c.is_alphabetic());
     while let Some(&c) = chars.get(i) {
@@ -170,9 +171,10 @@ fn word_end(chars: &[char], mut i: usize) -> usize {
             '\'' | '’' => letter(i - 1) && letter(i + 1),
             '.' => {
                 letter(i - 1)
-                    && chars
-                        .get(i + 1)
-                        .is_none_or(|c| c.is_whitespace() || c.is_alphabetic())
+                    && chars[i + 1..]
+                        .iter()
+                        .find(|c| !c.is_whitespace())
+                        .is_some_and(|c| c.is_alphabetic())
             }
             c => c.is_alphanumeric() || c == '_',
         };

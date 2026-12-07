@@ -30,15 +30,18 @@ thread_local! {
 }
 
 /// The latitude and longitude of the city named `text` (any case, English or Russian). A
-/// name that starts with `Saint` the list may write `St.`, and the other way round: `Saint
-/// Louis` and `St Louis` are St. Louis. The name as written is tried first, so `St
-/// Petersburg`, a name of Saint Petersburg, stays that city.
+/// name that starts with `Saint`, `St` or `St.` is also tried with the other two, as the
+/// list may write any of them, and of the cities its spellings find the most populous wins:
+/// `Saint Louis` and `St Louis` are St. Louis, US (not Saint-Louis, Senegal), and `St.
+/// Petersburg` is Saint Petersburg, Russia (not the one in Florida). On a tie the name as
+/// written wins.
 pub fn city(text: &str) -> Option<Point> {
     CITIES.with(|cities| {
         let cities = cities.get_or_init(Cities::builtin);
-        let place = cities
-            .find(text)
-            .or_else(|| saints(text).find_map(|name| cities.find(&name)))?;
+        let (place, _) = std::iter::once(text.to_string())
+            .chain(saints(text))
+            .filter_map(|name| cities.find_with_population(&name))
+            .reduce(|best, next| if next.1 > best.1 { next } else { best })?;
         Some((place.latitude, place.longitude))
     })
 }

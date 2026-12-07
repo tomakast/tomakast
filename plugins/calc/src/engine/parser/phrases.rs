@@ -116,7 +116,7 @@ impl Parser<'_> {
             self.pos += 1;
             return Ok(Some((Expr::Weekday(weekday, which), 1)));
         }
-        if name == "from" && self.value_at(0) && self.word_later("to", "") {
+        if name == "from" && self.value_at(0) && self.word_ahead(0, "to").is_some() {
             let (from, a) = self.nested(|p| p.expr(2))?;
             self.expect_word("to")?;
             let (to, b) = self.nested(|p| p.expr(2))?;
@@ -280,10 +280,10 @@ impl Parser<'_> {
         let value_follows = self.value_at(0) && self.infix(&Expr::Name(name.to_string())).is_none();
         let applies = match op {
             ColorOp::Lighten | ColorOp::Darken | ColorOp::Saturate | ColorOp::Desaturate => {
-                value_follows && self.word_later("by", "")
+                value_follows && self.word_ahead(0, "by").is_some()
             }
-            ColorOp::Mix => value_follows && self.word_later("and", ""),
-            ColorOp::Contrast => value_follows && self.word_later("on", ""),
+            ColorOp::Mix => value_follows && self.word_ahead(0, "and").is_some(),
+            ColorOp::Contrast => value_follows && self.word_ahead(0, "on").is_some(),
             ColorOp::Hue | ColorOp::Saturation | ColorOp::Lightness | ColorOp::Alpha => {
                 self.words_at(0, &["of"]) && self.value_at(1)
             }

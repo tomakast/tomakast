@@ -93,13 +93,20 @@ impl Cities {
 
     /// The city `text` names, as the list spells that name, with its country.
     pub fn find(&self, text: &str) -> Option<Place> {
+        self.find_with_population(text).map(|(place, _)| place)
+    }
+
+    /// As [`find`](Self::find), with the city's population: what tells apart the cities
+    /// that several spellings of one name find.
+    pub fn find_with_population(&self, text: &str) -> Option<(Place, u32)> {
         let (ix, name) = *self.by_key.get(&key(text))?;
         let city = self.cities[ix as usize];
-        Some(Place {
+        let place = Place {
             name: format!("{name}, {}", city.country),
             latitude: city.latitude,
             longitude: city.longitude,
-        })
+        };
+        Some((place, city.population))
     }
 
     /// What to call the place at `latitude`, `longitude`, as `Name, CC`: the most populous
@@ -204,6 +211,9 @@ mod tests {
         assert_eq!(cities.len(), 3);
         assert_eq!(cities.find("smallville").unwrap().name, "Smallville, BB");
         assert_eq!(cities.find("bigtown").unwrap().name, "Bigtown, AA");
+        let (place, population) = cities.find_with_population("Smallville").unwrap();
+        assert_eq!((place.name.as_str(), population), ("Smallville, BB", 500));
+        assert_eq!(cities.find_with_population("nowhere"), None);
         assert_eq!(
             cities.names().collect::<Vec<_>>(),
             ["Bigtown", "Smallville", "Bigtown"]
