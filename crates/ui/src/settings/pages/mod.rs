@@ -1,8 +1,8 @@
 //! The pages of the settings window, built from the schema, the file and the plugin catalog
-//! (the window keeps them until those change): General, Launcher, Appearance, Location, Calendar, Hotkeys,
-//! Home (shown as Widgets), About, then (after a gap in the sidebar) the Plugins page, one page
-//! per installed plugin in name order and one per `[plugins.<id>]` table of a plugin that is
-//! not installed, by id.
+//! (the window keeps them until those change): General, Launcher, Appearance, Location,
+//! Calendar, Hotkeys, Home (shown as Widgets), About, then (after a gap in the sidebar) the
+//! Plugins page, one page per installed plugin in name order and one per `[plugins.<id>]`
+//! table of a plugin that is not installed, by id.
 
 mod about;
 mod appearance;

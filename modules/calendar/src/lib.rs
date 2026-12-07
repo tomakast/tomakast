@@ -739,8 +739,9 @@ impl Module for CalendarModule {
         _params: &Params,
         event: WidgetEvent,
     ) -> anyhow::Result<Vec<Effect>> {
-        if widget == "today"
-            && matches!(&event, WidgetEvent::Action { action, .. } if action == widgets::SCHEDULE_ACTION)
+        if let WidgetEvent::Action { action, .. } = &event
+            && widget == "today"
+            && action == widgets::SCHEDULE_ACTION
         {
             return Ok(vec![self.push_schedule()]);
         }

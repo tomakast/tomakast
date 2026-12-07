@@ -368,8 +368,11 @@ fn widget_row(
                     .chain(values)
                     .collect::<Vec<_>>()
                     .join(SEPARATOR),
+                // Neither `WidgetDecl` nor a built-in module carries an icon: the calendar's
+                // is known here, any other built-in shows its monogram.
                 icon: PageIcon::Item {
-                    icon: Some(tomakast_core::Icon::Named("calendar".to_string())),
+                    icon: (entry.widget.provider == "calendar")
+                        .then(|| tomakast_core::Icon::Named("calendar".to_string())),
                     monogram: provider,
                 },
                 greyed: false,

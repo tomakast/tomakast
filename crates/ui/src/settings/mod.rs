@@ -54,8 +54,8 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// The page `id` names: `general`, `launcher`, `appearance`, `location`, `calendar`, `hotkeys`, `about`,
-    /// `home`, `plugins` or `plugin:<id>`.
+    /// The page `id` names: `general`, `launcher`, `appearance`, `location`, `calendar`,
+    /// `hotkeys`, `about`, `home`, `plugins` or `plugin:<id>`.
     pub fn parse(id: &str) -> Option<SettingsPage> {
         match id {
             "general" => Some(SettingsPage::General),
