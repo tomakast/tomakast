@@ -772,7 +772,15 @@ fn refresh_shows_progress_until_the_pass_ends() {
         toasts(&effects),
         [(ToastKind::Progress, "Refreshing calendars")]
     );
-    // The pass's end replaces the progress toast (else it stays up to 60 s), once.
+    // Each link the pass starts renews the progress toast (it stays up to 60 s), with its
+    // place among them.
+    let progress = tomakast_module_calendar::PROGRESS;
+    with_state(&s.cal, |st| st.pass = (2, 3));
+    assert_eq!(
+        toasts(&s.cal.on_wake(progress).unwrap()),
+        [(ToastKind::Progress, "Refreshing calendars (2 of 3)")]
+    );
+    // The pass's end replaces the progress toast, once.
     let refreshed = tomakast_module_calendar::REFRESHED;
     let effects = s.cal.on_wake(refreshed).unwrap();
     assert_eq!(
@@ -780,6 +788,8 @@ fn refresh_shows_progress_until_the_pass_ends() {
         [(ToastKind::Success, "Calendars refreshed")]
     );
     assert!(toasts(&s.cal.on_wake(refreshed).unwrap()).is_empty());
+    // A background pass, which nobody asked for, shows no progress.
+    assert!(toasts(&s.cal.on_wake(progress).unwrap()).is_empty());
 
     // A link that failed: the toast says so.
     let effects = chosen(&mut s.cal, "calendar/schedule", "", "refresh");

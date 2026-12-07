@@ -83,6 +83,9 @@ pub struct State {
     pub next_ctx: Option<ModuleContext>,
     /// The events behind the published next-event items, slot 1 first.
     pub next: Vec<Occurrence>,
+    /// The link the refresh pass is on and how many it fetches (from 1), for the progress
+    /// toast of an asked-for refresh.
+    pub pass: (usize, usize),
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -104,6 +107,7 @@ impl State {
             env,
             next_ctx: None,
             next: Vec::new(),
+            pass: (0, 0),
         }
     }
 

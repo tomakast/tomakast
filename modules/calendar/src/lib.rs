@@ -52,6 +52,8 @@ pub const TICK: u64 = 1;
 pub const REFRESHED: u64 = 2;
 /// Wake-up token of the calendar access check at start (asked and answered, or known).
 pub const ACCESS: u64 = 3;
+/// Wake-up token of a refresh pass starting a link (`State::pass`).
+pub const PROGRESS: u64 = 4;
 
 /// The wall clock moved this much past an expected tick: the machine slept, refresh now.
 const SLEEP_JUMP: Duration = Duration::from_secs(2 * 60);
@@ -711,9 +713,14 @@ impl Module for CalendarModule {
         ctx.replace_items(command_items());
         next::publish(&mut state::lock(&self.shared));
         let wake = ctx.clone();
+        let (on_link, shared) = (ctx.clone(), self.shared.clone());
         let refresher = Refresher::start(
             self.shared.clone(),
             Cache::new(&self.config.data_dir),
+            move |n, total| {
+                state::lock(&shared).pass = (n, total);
+                on_link.wake(PROGRESS);
+            },
             move || wake.wake(REFRESHED),
         );
         self.ctx = Some(ctx.clone());
@@ -809,6 +816,16 @@ impl Module for CalendarModule {
     // ponytail: the minute tick stands in for `EKEventStoreChangedNotification`; an edit in
     // Calendar.app shows within a minute.
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {
+        // An asked-for refresh: the progress toast is renewed (its 60 s with it) as each link
+        // starts, so a long pass keeps it. A background pass shows none.
+        if token == PROGRESS {
+            let (n, total) = state::lock(&self.shared).pass;
+            let title = format!("Refreshing calendars ({n} of {total})");
+            return Ok(match self.refreshing {
+                true => vec![toast(ToastKind::Progress, &title)],
+                false => Vec::new(),
+            });
+        }
         if token != TICK && token != REFRESHED && token != ACCESS {
             return Ok(Vec::new());
         }
