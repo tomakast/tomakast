@@ -247,12 +247,24 @@ impl LauncherView {
         view
     }
 
-    /// Listens to the root search field `input` and to `window`.
+    /// Listens to the root search field `input` and to `window`, and gives it the Quick Look
+    /// panel on macOS.
     fn watch_window(
         input: &Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
+        #[cfg(target_os = "macos")]
+        {
+            let view = cx.entity().downgrade();
+            crate::quicklook::attach(window, cx, move |cx| {
+                // The panel was closed by its own button.
+                let _ = view.update(cx, |this, cx| {
+                    this.close_preview(cx);
+                    cx.notify();
+                });
+            });
+        }
         vec![
             cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
@@ -261,7 +273,7 @@ impl LauncherView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
-                if this.was_active && !active {
+                if this.was_active && !active && !preview_has_keyboard() {
                     cx.defer(hide_launcher);
                 }
                 this.was_active = active;
@@ -283,6 +295,9 @@ impl LauncherView {
     /// scratchpad's unsent text; the tiles are told they are hidden. Needs no window: the
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
+        // Before the preview closes: the window may be gone, and Quick Look must not use it.
+        #[cfg(target_os = "macos")]
+        crate::quicklook::detach();
         self.panel = None;
         self.end_preview(cx);
         self.recorder = None;
@@ -1981,6 +1996,19 @@ impl LauncherView {
             .text_size(theme::text(theme::HEADER_TEXT_SIZE))
             .child(view_title(&entry.view).to_string())
             .into_any_element()
+    }
+}
+
+/// Whether the preview's own window has the keyboard: the Quick Look panel, clicked. The
+/// launcher stays up then; the panel sends it the launcher's keys.
+fn preview_has_keyboard() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::quicklook::is_key()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
     }
 }
 

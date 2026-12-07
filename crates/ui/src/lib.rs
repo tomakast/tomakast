@@ -34,6 +34,8 @@ mod named_icon;
 mod open_settings;
 pub mod plugin_image;
 mod preview;
+#[cfg(target_os = "macos")]
+mod quicklook;
 mod root_sections;
 mod settings;
 mod shortcut;
@@ -184,6 +186,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(submit, SubmitForm, Some(SELECT_KEY_CONTEXT)),
     ]);
     theme::paint_kit_popups(cx);
+    // The preview in the system Quick Look panel.
+    #[cfg(target_os = "macos")]
+    set_preview_presenter(cx, Box::new(quicklook::QuickLook::default()));
     let [tab, shift_tab] = FORM_FOCUS_KEYS;
     let root = Some(ROOT_KEY_CONTEXT);
     cx.bind_keys([

@@ -50,6 +50,16 @@ ttf-parser = "0.25"
 # O_NOFOLLOW and O_NONBLOCK for plugin image files.
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The preview in the system Quick Look panel (`QLPreviewPanel`); the versions GPUI already
+# uses.
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSObject", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSResponder"] }
+objc2-quick-look-ui = { version = "=0.3.2", default-features = false, features = ["std", "QLPreviewPanel", "QLPreviewItem", "objc2-app-kit"] }
+# The launcher's NSWindow and view, from its GPUI window.
+raw-window-handle = "=0.6.2"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A real text system for tests that measure text (the bundled Inter's own widths, not the
 # test platform's stand-in), at the version GPUI already brings.
