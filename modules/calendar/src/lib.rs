@@ -67,7 +67,10 @@ pub struct CalendarConfig {
 #[derive(Clone, Copy)]
 pub struct Env {
     pub now: fn() -> DateTime<Utc>,
+    /// The zone in use: what `zone` gave at the module's last wake.
     pub tz: chrono_tz::Tz,
+    /// The system's zone now, read on every wake (the machine may have travelled).
+    pub zone: fn() -> chrono_tz::Tz,
     pub open: fn(&str) -> anyhow::Result<()>,
     pub fetch: fn(&str) -> Result<String, FetchError>,
 }
@@ -76,23 +79,28 @@ impl Env {
     /// The system clock and zone (UTC when the zone is unknown), the desktop's URL opener,
     /// the network.
     pub fn system() -> Env {
+        let tz = system_zone().unwrap_or_else(|| {
+            tracing::warn!("calendar: the local time zone is unknown; using UTC");
+            chrono_tz::UTC
+        });
         Env {
             now: Utc::now,
-            tz: local_zone(),
+            tz,
+            zone: local_zone,
             open: tomakast_platform::open::open_url,
             fetch: fetch::fetch,
         }
     }
 }
 
+/// The system's zone (`iana-time-zone` reads it afresh each time).
+fn system_zone() -> Option<chrono_tz::Tz> {
+    iana_time_zone::get_timezone().ok()?.parse().ok()
+}
+
+/// The system's zone, UTC when it is unknown (warned once, by [`Env::system`]).
 fn local_zone() -> chrono_tz::Tz {
-    match iana_time_zone::get_timezone().map(|name| name.parse::<chrono_tz::Tz>()) {
-        Ok(Ok(tz)) => tz,
-        _ => {
-            tracing::warn!("calendar: the local time zone is unknown; using UTC");
-            chrono_tz::UTC
-        }
-    }
+    system_zone().unwrap_or(chrono_tz::UTC)
 }
 
 /// Both modules, sharing one state; register both, pin and exempt [`NEXT_PROVIDER`].
@@ -726,9 +734,10 @@ impl Module for CalendarModule {
         }
     }
 
-    /// The minute tick, a finished refresh and the access check: `[calendar]` is read again
-    /// when the config file changed, the system's events on the tick and the access check,
-    /// the next-event items are published, the widgets redrawn.
+    /// The minute tick, a finished refresh and the access check: the system's zone is taken
+    /// and feeds read for another day or zone are read again from the cache, `[calendar]` is
+    /// read again when the config file changed, the system's events on the tick and the
+    /// access check, the next-event items are published, the widgets redrawn.
     // ponytail: the config file is polled each minute instead of the spec's `notify` watcher;
     // the module's own writes apply at once, hand edits within a minute; add a watcher if
     // that lag bothers anyone.
@@ -738,6 +747,7 @@ impl Module for CalendarModule {
         if token != TICK && token != REFRESHED && token != ACCESS {
             return Ok(Vec::new());
         }
+        state::lock(&self.shared).follow_zone_and_day(&self.cache);
         if self.config_mtime() != self.config_mtime
             && self.reload()
             && let Some(refresher) = &self.refresher

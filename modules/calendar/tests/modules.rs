@@ -2,15 +2,17 @@
 //! injected into the shared state (no thread, no network).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, TimeZone, Utc};
-use chrono_tz::Europe::Berlin;
+use chrono_tz::Europe::{Berlin, London};
+use chrono_tz::Tz;
 use tomakast_core::{Effect, ItemKind, Module};
 use tomakast_module_calendar::refresh::refresh_once;
 use tomakast_module_calendar::{
     Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, NextEventModule,
-    Occurrence, OpenWith, State, TICK, link_key, modules_with, next_items,
+    Occurrence, OpenWith, REFRESHED, State, TICK, link_key, modules_with, next_items,
 };
 
 const LINK: &str = "https://calendar.example.com/private-secret/basic.ics";
@@ -28,10 +30,15 @@ fn unreachable_fetch(_: &str) -> Result<String, FetchError> {
     Err(FetchError::Unreachable)
 }
 
+fn berlin() -> Tz {
+    Berlin
+}
+
 fn env() -> Env {
     Env {
         now,
         tz: Berlin,
+        zone: berlin,
         open: no_open,
         fetch: unreachable_fetch,
     }
@@ -46,6 +53,10 @@ struct Setup {
 }
 
 fn setup(config: &str) -> Setup {
+    setup_with(config, env())
+}
+
+fn setup_with(config: &str, env: Env) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let config_file = dir.path().join("config.toml");
     std::fs::write(&config_file, config).unwrap();
@@ -55,7 +66,7 @@ fn setup(config: &str) -> Setup {
             config_file: config_file.clone(),
             data_dir: data_dir.clone(),
         },
-        env(),
+        env,
     );
     Setup {
         _dir: dir,
@@ -261,4 +272,125 @@ fn next_actions_copy_and_open_detail() {
     assert!(
         matches!(&effects[0], Effect::PushView(tomakast_core::View::Detail(d)) if d.title == "Standup")
     );
+}
+
+/// The standup at 09:00Z and lunch at 12:00 floating (local) time.
+const FLOATING_FEED: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//test//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup@test\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261209T090000Z\r\n\
+DTEND:20261209T093000Z\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:lunch@test\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261209T120000\r\n\
+DTEND:20261209T130000\r\n\
+SUMMARY:Lunch\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+static IN_LONDON: AtomicBool = AtomicBool::new(false);
+
+fn travelling_zone() -> Tz {
+    if IN_LONDON.load(Ordering::SeqCst) {
+        London
+    } else {
+        Berlin
+    }
+}
+
+fn start_of(occurrences: &[Occurrence], title: &str) -> DateTime<Utc> {
+    occurrences.iter().find(|o| o.title == title).unwrap().start
+}
+
+#[test]
+fn a_new_zone_moves_the_times_on_the_next_wake() {
+    let mut s = setup_with(
+        &config_with("30m"),
+        Env {
+            zone: travelling_zone,
+            ..env()
+        },
+    );
+    Cache::new(&s.data_dir).store(LINK, FLOATING_FEED).unwrap();
+    s.cal.load();
+    s.cal.on_wake(TICK).unwrap();
+    let subtitle = |s: &Setup| with_state(&s.cal, |s| next_items(s)[0].subtitle.clone());
+    assert_eq!(
+        subtitle(&s).as_deref(),
+        Some("in 20 min \u{b7} 10:00\u{2013}10:30")
+    );
+    let lunch = start_of(&with_state(&s.cal, |s| s.occurrences()), "Lunch");
+    assert_eq!(lunch, Utc.with_ymd_and_hms(2026, 12, 9, 11, 0, 0).unwrap());
+
+    IN_LONDON.store(true, Ordering::SeqCst);
+    s.cal.on_wake(TICK).unwrap();
+
+    assert_eq!(
+        subtitle(&s).as_deref(),
+        Some("in 20 min \u{b7} 09:00\u{2013}09:30")
+    );
+    // A floating time is read again, from the cache, in the new zone.
+    let lunch = start_of(&with_state(&s.cal, |s| s.occurrences()), "Lunch");
+    assert_eq!(lunch, Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap());
+}
+
+/// A standup every day at 09:00Z.
+const DAILY_FEED: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//test//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:daily@test\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261201T090000Z\r\n\
+DTEND:20261201T093000Z\r\n\
+RRULE:FREQ=DAILY\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+static DAYS_LATER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn moving_now() -> DateTime<Utc> {
+    now() + chrono::Duration::days(DAYS_LATER.load(Ordering::SeqCst))
+}
+
+#[test]
+fn offline_for_days_the_cached_feed_follows_the_window() {
+    let mut s = setup_with(
+        &config_with("30m"),
+        Env {
+            now: moving_now,
+            ..env()
+        },
+    );
+    Cache::new(&s.data_dir).store(LINK, DAILY_FEED).unwrap();
+    s.cal.load();
+    let last = |s: &Setup| {
+        with_state(&s.cal, |s| s.occurrences())
+            .iter()
+            .map(|o| o.start)
+            .max()
+    };
+    assert_eq!(
+        last(&s),
+        Some(Utc.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap())
+    );
+
+    DAYS_LATER.store(3, Ordering::SeqCst);
+    // The fetch fails (offline); the pass's wake reads the cached copy for the new window.
+    refresh_once(&s.cal.shared(), &Cache::new(&s.data_dir));
+    s.cal.on_wake(REFRESHED).unwrap();
+
+    assert_eq!(
+        last(&s),
+        Some(Utc.with_ymd_and_hms(2026, 12, 19, 9, 0, 0).unwrap())
+    );
+    let status = with_state(&s.cal, |s| s.links[0].error.clone());
+    assert_eq!(status.as_deref(), Some("Could not reach the calendar"));
 }

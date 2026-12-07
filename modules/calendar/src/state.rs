@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
+use chrono_tz::Tz;
 use tomakast_core::CalendarSettings;
 use tomakast_core::ModuleContext;
 
@@ -29,6 +30,8 @@ pub struct LinkStatus {
     pub updated: Option<DateTime<Utc>>,
     /// Why the last fetch failed (a [`crate::FetchError`] text, never the link).
     pub error: Option<String>,
+    /// What the events in memory were read for; `None` until a feed was read.
+    pub basis: Option<Basis>,
 }
 
 /// Names the calendar, never the link.
@@ -51,6 +54,7 @@ impl LinkStatus {
             name: None,
             updated: None,
             error: None,
+            basis: None,
         }
     }
 }
@@ -142,7 +146,36 @@ impl State {
             return;
         };
         status.name = Some(feed.name);
+        status.basis = Some(feed.basis);
         self.feeds.insert(link_key(link), feed.occurrences);
+    }
+
+    /// Takes the system's zone now, and reads again from its cached copy each feed read for
+    /// another window or zone: the day moved on, or the machine travelled. Offline the fetch
+    /// would not do it. Without a cached copy that parses, the events in memory stay.
+    pub fn follow_zone_and_day(&mut self, cache: &Cache) {
+        let tz = (self.env.zone)();
+        if tz != self.env.tz {
+            tracing::info!(from = %self.env.tz, to = %tz, "calendar: the time zone changed");
+            self.env.tz = tz;
+        }
+        let now = basis(&self.env);
+        let env = self.env;
+        let stale: Vec<String> = self
+            .links
+            .iter_mut()
+            .filter(|s| s.basis.is_some_and(|b| b != now))
+            .map(|s| {
+                // Not tried again until the window or zone moves again.
+                s.basis = Some(now);
+                s.link.clone()
+            })
+            .collect();
+        for link in stale {
+            if let Some(feed) = read_cached(cache, &link, &env) {
+                self.store_feed(&link, feed);
+            }
+        }
     }
 
     /// The status of `link`, if it is listed.
@@ -168,6 +201,16 @@ fn unique_links(links: Vec<String>) -> Vec<String> {
 pub struct LinkFeed {
     pub name: String,
     pub occurrences: Vec<Occurrence>,
+    pub basis: Basis,
+}
+
+/// What a feed's events depend on besides the feed: the window's start (the day) and the zone
+/// (all-day and floating times).
+pub type Basis = (DateTime<Utc>, Tz);
+
+/// The window's start and the zone, now.
+pub fn basis(env: &Env) -> Basis {
+    (window(env).start, env.tz)
 }
 
 /// Start of today (local) to [`WINDOW_DAYS`] ahead.
@@ -189,7 +232,9 @@ pub fn link_host(link: &str) -> String {
 /// Parses `body`, the feed of `link`, over today's window; a feed with no name is named by
 /// the link's host.
 pub fn read_feed(body: &str, link: &str, env: &Env) -> anyhow::Result<LinkFeed> {
-    let feed = parse_feed(body, &link_key(link), window(env), env.tz)?;
+    let window = window(env);
+    let basis = (window.start, env.tz);
+    let feed = parse_feed(body, &link_key(link), window, env.tz)?;
     let name = feed.name.unwrap_or_else(|| link_host(link));
     let mut occurrences = feed.occurrences;
     for o in &mut occurrences {
@@ -197,7 +242,11 @@ pub fn read_feed(body: &str, link: &str, env: &Env) -> anyhow::Result<LinkFeed> 
             o.calendar.name.clone_from(&name);
         }
     }
-    Ok(LinkFeed { name, occurrences })
+    Ok(LinkFeed {
+        name,
+        occurrences,
+        basis,
+    })
 }
 
 /// The cached feed of `link`, if there is one and it parses.
