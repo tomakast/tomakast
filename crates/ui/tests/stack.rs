@@ -1018,6 +1018,45 @@ fn a_progress_renewal_stays_under_the_toast_over_it(cx: &mut TestAppContext) {
     assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars (1 of 3)"));
 }
 
+/// A progress toast, then a copy in a reply of the same module: the launcher's "Copied to
+/// clipboard" is that module's toast, so it ends the progress, open or hidden.
+fn progress_then_copy(cx: &mut TestAppContext, hidden: bool) {
+    let (core, module_instance) = progress_shown(cx);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    if hidden {
+        hide_launcher(cx);
+    }
+    hand(
+        cx,
+        CoreUpdate::ActionDone {
+            request,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![Effect::CopyText("x".into())],
+        },
+    );
+    if hidden {
+        show(cx);
+    }
+    assert_eq!(toast(cx).as_deref(), Some("Copied to clipboard"));
+    after(cx, 4);
+    assert_eq!(toast(cx), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_ends_its_modules_progress(cx: &mut TestAppContext) {
+    progress_then_copy(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_copy_while_hidden_ends_its_modules_progress(cx: &mut TestAppContext) {
+    progress_then_copy(cx, true);
+}
+
 /// A progress toast replaced within its minute by a toast of its own source: that toast
 /// ends it, and keeps its own time.
 #[gpui_kit::test]
@@ -2296,8 +2335,9 @@ fn a_reply_while_hidden_is_applied_at_the_show(cx: &mut TestAppContext) {
     assert_eq!(pushed_ids(cx), ["fake/sub", "fake/pad"]);
 }
 
-/// A copy asked for before the hide is made when its reply comes, not at the show, and no
-/// toast waits for the show.
+/// A copy asked for before the hide is made when its reply comes, not at the show; its
+/// "Copied to clipboard" goes to the kept screen and runs its time out there, as any toast
+/// that comes while hidden.
 #[gpui_kit::test]
 fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), copy_x));
@@ -2307,6 +2347,7 @@ fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     deliver(cx, &core);
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(copied.as_deref(), Some("x"));
+    after(cx, 4);
     show(cx);
     assert_eq!(toast(cx), None);
 }

@@ -463,7 +463,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
 /// What the launcher shows when a module copies text in answer to the user.
 const COPIED: &str = "Copied to clipboard";
 
-fn copied_toast() -> Toast {
+pub(crate) fn copied_toast() -> Toast {
     Toast {
         kind: ToastKind::Success,
         title: COPIED.into(),
@@ -524,10 +524,10 @@ fn apply_effects(
             Effect::CopyText(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 // The launcher's own word for it: no module's name before it, and the same
-                // for every module.
+                // for every module. It is the module's toast, so it ends its progress toast.
                 if let Some(target) = window {
                     update_window(target, cx, |host, _, cx| {
-                        host.show_toast(copied_toast(), cx)
+                        host.show_toast_from(Some(provider), copied_toast(), cx)
                     });
                 }
             }

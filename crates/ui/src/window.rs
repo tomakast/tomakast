@@ -667,7 +667,7 @@ fn hidden_update(
             effects,
             items_changed,
         } if ours(request) => {
-            let effects = held(effects, Some(toasts), &provider, cx);
+            let effects = held(effects, Some(toasts), &provider, Reply, cx);
             Hidden::Keep(CoreUpdate::ActionDone {
                 request,
                 provider,
@@ -685,7 +685,7 @@ fn hidden_update(
             items_changed,
         } if ours(request) => {
             let toasts = on_stack(request, cx).then_some(toasts);
-            let effects = held(effects, toasts, &provider, cx);
+            let effects = held(effects, toasts, &provider, Reply, cx);
             Hidden::Keep(CoreUpdate::ViewEffects {
                 request,
                 provider,
@@ -702,7 +702,7 @@ fn hidden_update(
             effects,
             items_changed,
         } if ours(request) => {
-            let effects = held(effects, Some(toasts), &provider, cx);
+            let effects = held(effects, Some(toasts), &provider, Reply, cx);
             Hidden::Keep(CoreUpdate::WidgetEffects {
                 request: Some(request),
                 provider,
@@ -766,7 +766,7 @@ fn hidden_update(
             effects,
             items_changed,
         } => {
-            let effects: Vec<Effect> = held(effects, Some(toasts), &provider, cx)
+            let effects: Vec<Effect> = held(effects, Some(toasts), &provider, Unsolicited, cx)
                 .into_iter()
                 .filter(|e| matches!(e, Effect::UpdateView(_) | Effect::PushView(_)))
                 .collect();
@@ -793,12 +793,22 @@ fn hidden_update(
 /// A toast with its source (`None`: the launcher's own).
 type Sourced = (Option<String>, Toast);
 
-/// The effects that wait for the kept screen: a copy is made now, a toast goes to `toasts`
-/// as `source`'s (dropped when `None`), a close has nothing to close.
+/// What [`held`] effects came in: as in the open window, a reply's copy says "Copied to
+/// clipboard", a module's own does not.
+#[derive(Clone, Copy, PartialEq)]
+enum Came {
+    Reply,
+    Unsolicited,
+}
+use Came::{Reply, Unsolicited};
+
+/// The effects that wait for the kept screen: a copy is made now (and said, for a reply), a
+/// toast goes to `toasts` as `source`'s (dropped when `None`), a close has nothing to close.
 fn held(
     effects: Vec<Effect>,
     mut toasts: Option<&mut Vec<Sourced>>,
     source: &str,
+    came: Came,
     cx: &mut App,
 ) -> Vec<Effect> {
     effects
@@ -806,6 +816,11 @@ fn held(
         .filter_map(|effect| match effect {
             Effect::CopyText(text) => {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                if let Some(toasts) = toasts.as_deref_mut()
+                    && came == Reply
+                {
+                    toasts.push((Some(source.to_owned()), crate::stack::copied_toast()));
+                }
                 None
             }
             Effect::Toast(toast) => {
