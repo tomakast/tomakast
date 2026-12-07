@@ -231,6 +231,32 @@ impl PreviewState {
     }
 }
 
+/// What a placeholder says of its file: Quick Look's title, the overlay's status line.
+pub(crate) const NOT_DOWNLOADED: &str = "In iCloud, not downloaded";
+
+/// `bytes` as Finder writes a size: in decimal units, one decimal below 10.
+pub(crate) fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if bytes < 1000 {
+        return if bytes == 1 {
+            "1 byte".to_string()
+        } else {
+            format!("{bytes} bytes")
+        };
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 999.5 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -396,5 +422,24 @@ mod tests {
             ["Ctrl", "Y"]
         };
         assert_eq!(key_chips(), expected);
+    }
+
+    #[test]
+    fn sizes_read_as_finder_writes_them() {
+        let cases = [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1000, "1.0 KB"),
+            (9_949, "9.9 KB"),
+            (12_345, "12 KB"),
+            (999_499, "999 KB"),
+            (999_500, "1.0 MB"),
+            (12_000_000_000, "12 GB"),
+            (u64::MAX, "18447 PB"),
+        ];
+        for (bytes, text) in cases {
+            assert_eq!(size_text(bytes), text, "{bytes} bytes");
+        }
     }
 }

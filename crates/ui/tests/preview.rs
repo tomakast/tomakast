@@ -960,9 +960,22 @@ const OVERLAY_ROWS: [&str; 5] = ["notes.txt", "folder", "song.mp3", "cloud.txt",
 /// A line of the text file, found nowhere else in the launcher.
 const TEXT_LINE: &str = "let overlay_text = 42;";
 
-/// 12 Nov 2024 and 5 Mar 2023, both at noon UTC: the same day in every time zone.
+/// A line of the text file far wider than the overlay: it wraps.
+fn long_line() -> String {
+    (0..60)
+        .map(|n| format!("word{n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 12 Nov 2024 and 5 Mar 2023, both at noon UTC: a day of a past year in every time zone.
 const MODIFIED: i64 = 1_731_412_800;
 const CREATED: i64 = 1_678_017_600;
+
+/// The date `time` reads as here (`[files]`'s format, the local zone).
+fn date_label(time: i64) -> String {
+    tomakast_core::modified_label(time, LocalNow::now().unix, &chrono::Local)
+}
 
 fn push_overlay_files() -> anyhow::Result<Vec<Effect>> {
     let rows = OVERLAY_ROWS
@@ -1000,7 +1013,7 @@ fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
     };
     let preview = match row_id.as_str() {
         "notes.txt" => Preview {
-            body: PreviewBody::Text(format!("{TEXT_LINE}\nsecond line\n")),
+            body: PreviewBody::Text(format!("{TEXT_LINE}\n{}\nsecond line\n", long_line())),
             ..file
         },
         "folder" => Preview {
@@ -1077,6 +1090,44 @@ fn overlay_text_body_renders_in_mono() {
     assert_eq!(families_of(&recorder, "second line"), ["JetBrains Mono"]);
 }
 
+/// The bounds of the element `id`.
+fn bounds_of(
+    cx: &mut TestAppContext,
+    id: impl Into<ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+    .unwrap()
+}
+
+/// A line wider than the overlay wraps, as Quick Look's plain text does: all of it is there,
+/// on several lines inside the overlay's width.
+#[gpui_kit::test]
+fn overlay_text_wraps_a_long_line(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    open(cx, &core);
+    assert_eq!(label_of(cx, ("preview-line", 1usize)), Some(long_line()));
+    let short = bounds_of(cx, ("preview-line", 0usize));
+    let long = bounds_of(cx, ("preview-line", 1usize));
+    let overlay = bounds_of(cx, "preview-overlay");
+    assert!(
+        long.size.height > short.size.height * 2.,
+        "{long:?} wraps, {short:?} does not"
+    );
+    assert!(
+        long.size.width <= overlay.size.width,
+        "{long:?} in {overlay:?}"
+    );
+    assert_eq!(
+        label_of(cx, ("preview-line", 2usize)).as_deref(),
+        Some("second line")
+    );
+}
+
 #[gpui_kit::test]
 fn overlay_entries_render_each_name(cx: &mut TestAppContext) {
     let core = overlay(cx);
@@ -1109,12 +1160,12 @@ fn overlay_info_shows_size_and_dates(cx: &mut TestAppContext) {
         Some("Size: 1.2 MB")
     );
     assert_eq!(
-        label_of(cx, "preview-modified").as_deref(),
-        Some("Modified: 12 Nov 2024")
+        label_of(cx, "preview-modified"),
+        Some(format!("Modified: {}", date_label(MODIFIED)))
     );
     assert_eq!(
-        label_of(cx, "preview-created").as_deref(),
-        Some("Created: 5 Mar 2023")
+        label_of(cx, "preview-created"),
+        Some(format!("Created: {}", date_label(CREATED)))
     );
     assert_eq!(label_of(cx, "preview-status"), None, "downloaded");
 }

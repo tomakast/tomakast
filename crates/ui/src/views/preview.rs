@@ -15,18 +15,15 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Global, InteractiveElement as _, IntoElement as _,
-    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, TestSupportExt as _, div, image_cache, img, px, retain_all,
-    uniform_list,
+    ListAlignment, ListState, ObjectFit, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div,
+    image_cache, img, list, px, retain_all, uniform_list,
 };
 use tomakast_core::{Icon, LocalNow, Preview, PreviewBody, modified_label};
 
 use crate::icons::IconSpec;
-use crate::preview::{Presenter, set_preview_presenter};
+use crate::preview::{NOT_DOWNLOADED, Presenter, set_preview_presenter, size_text};
 use crate::theme::{self, Palette};
-
-/// What a placeholder says of its file.
-pub(crate) const NOT_DOWNLOADED: &str = "In iCloud, not downloaded";
 
 /// The side of the large type icon.
 const LARGE_ICON_SIZE: f32 = 96.;
@@ -34,8 +31,13 @@ const LARGE_ICON_SIZE: f32 = 96.;
 /// The width of the labels of the size and the dates, right-aligned against their values.
 const FACT_LABEL_WIDTH: f32 = 80.;
 
-/// The most characters of a line of text drawn: far wider than the overlay.
+/// The most characters of one item of the text's list: a longer line is drawn as several
+/// items, one after the other, each wrapped. A minified file is one line of up to 200 KiB:
+/// in one item, it would be laid out and painted whole whenever any of it is in view.
 const MAX_LINE_CHARS: usize = 1000;
+
+/// How far past the view the text's list lays out lines, for a smooth scroll.
+const TEXT_OVERDRAW: f32 = 200.;
 
 /// A tab, in the text of a file: four spaces.
 const TAB: &str = "    ";
@@ -47,16 +49,53 @@ pub(crate) struct Overlay(Rc<RefCell<Option<Shown>>>);
 
 impl Global for Overlay {}
 
-struct Shown {
+/// What the overlay shows.
+pub(crate) struct Shown {
     preview: Preview,
     placeholder: bool,
+    /// The text of a text body that is drawn (not a placeholder's).
+    text: Option<Text>,
+}
+
+/// The lines of a text body, made once as it is shown (the launcher draws often: a caret
+/// blinks), and the list that draws them, from its top.
+struct Text {
+    lines: Rc<[SharedString]>,
+    list: ListState,
+}
+
+impl Text {
+    fn of(text: &str) -> Text {
+        let lines: Rc<[SharedString]> = text.lines().flat_map(items).collect();
+        let list = ListState::new(lines.len(), ListAlignment::Top, px(TEXT_OVERDRAW));
+        Text { lines, list }
+    }
+}
+
+/// The items of the text's list a line is drawn as: tabs as four spaces, an empty line as
+/// tall as a line of text, and a line of more than [`MAX_LINE_CHARS`] characters in pieces
+/// of that many. Nothing of it is left out.
+fn items(line: &str) -> Vec<SharedString> {
+    if line.is_empty() {
+        return vec![SharedString::from(" ")];
+    }
+    let chars: Vec<char> = line.replace('\t', TAB).chars().collect();
+    chars
+        .chunks(MAX_LINE_CHARS)
+        .map(|piece| SharedString::from(piece.iter().collect::<String>()))
+        .collect()
 }
 
 impl Presenter for Overlay {
     fn show(&mut self, preview: &Preview, placeholder: bool) {
+        let text = match &preview.body {
+            PreviewBody::Text(text) if !placeholder => Some(Text::of(text)),
+            _ => None,
+        };
         *self.0.borrow_mut() = Some(Shown {
             preview: preview.clone(),
             placeholder,
+            text,
         });
     }
 
@@ -78,29 +117,20 @@ pub(crate) fn render(cx: &App) -> Option<AnyElement> {
     let shown = cx.try_global::<Overlay>()?.0.borrow();
     let shown = shown.as_ref()?;
     let palette = theme::palette(cx);
-    Some(render_preview(
-        &shown.preview,
-        shown.placeholder,
-        &palette,
-        cx,
-    ))
+    Some(render_preview(shown, &palette, cx))
 }
 
-/// The preview `p`, as a placeholder when `placeholder` (its body is not looked at). It
-/// takes the mouse, so the results under it neither scroll nor hover, and never the
-/// keyboard.
-pub(crate) fn render_preview(
-    p: &Preview,
-    placeholder: bool,
-    palette: &Palette,
-    cx: &App,
-) -> AnyElement {
-    let body = match &p.body {
-        _ if placeholder => info(p, true, palette),
-        PreviewBody::Image(path) => with_title(p, image(p, path, palette), palette),
-        PreviewBody::Text(text) => with_title(p, text_body(p, text, cx), palette),
-        PreviewBody::Entries(names) => with_title(p, entries(p, names, palette), palette),
-        PreviewBody::Info(_) | PreviewBody::System => info(p, false, palette),
+/// The preview `shown`; a placeholder's body is not looked at. It takes the mouse, so the
+/// results under it neither scroll nor hover, and never the keyboard.
+pub(crate) fn render_preview(shown: &Shown, palette: &Palette, cx: &App) -> AnyElement {
+    let p = &shown.preview;
+    let body = match (&p.body, &shown.text) {
+        _ if shown.placeholder => info(p, true, palette),
+        (PreviewBody::Image(path), _) => with_title(p, image(p, path, palette), palette),
+        (PreviewBody::Text(_), Some(text)) => with_title(p, text_body(p, text, cx), palette),
+        (PreviewBody::Text(_), None) => info(p, false, palette),
+        (PreviewBody::Entries(names), _) => with_title(p, entries(p, names, palette), palette),
+        (PreviewBody::Info(_) | PreviewBody::System, _) => info(p, false, palette),
     };
     div()
         .id("preview-overlay")
@@ -186,24 +216,10 @@ fn image(p: &Preview, path: &Path, palette: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// The text of a file, in the monospace font, a line each (only those in view are laid
-/// out), unwrapped: a line wider than the overlay is cut at its edge, and after
-/// [`MAX_LINE_CHARS`] characters.
-fn text_body(p: &Preview, text: &str, cx: &App) -> AnyElement {
-    let lines: Rc<[SharedString]> = text
-        .lines()
-        // An empty line as tall as the others: the list is as tall as its first line, a line
-        // each.
-        .map(|line| match line {
-            "" => SharedString::from(" "),
-            line => {
-                // Cut long before the edge: a minified file is one line, shaped whole.
-                let line: String = line.chars().take(MAX_LINE_CHARS).collect();
-                SharedString::from(line.replace('\t', TAB))
-            }
-        })
-        .collect();
-    let count = lines.len();
+/// The text of a file, in the monospace font, a line each, wrapped at the overlay's edge;
+/// only the lines in view are laid out.
+fn text_body(p: &Preview, text: &Text, cx: &App) -> AnyElement {
+    let lines = text.lines.clone();
     div()
         .id("preview-text")
         .role(Role::Document)
@@ -215,16 +231,14 @@ fn text_body(p: &Preview, text: &str, cx: &App) -> AnyElement {
         .font_features(theme::mono_features())
         .text_size(theme::mono_text())
         .child(
-            uniform_list(file_id(p), count, move |range, _, _| {
-                range
-                    .map(|ix| {
-                        div()
-                            .px(px(theme::EDGE_PADDING))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(lines[ix].clone())
-                    })
-                    .collect()
+            list(text.list.clone(), move |ix, _, _| {
+                div()
+                    .id(("preview-line", ix))
+                    .aria_label(lines[ix].clone())
+                    .test_support()
+                    .px(px(theme::EDGE_PADDING))
+                    .child(lines[ix].clone())
+                    .into_any_element()
             })
             .size_full()
             .py(px(theme::VIEW_GAP)),
@@ -354,49 +368,21 @@ fn info(p: &Preview, placeholder: bool, palette: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// `bytes` as Finder writes a size: in decimal units, one decimal below 10.
-pub(crate) fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if bytes < 1000 {
-        return if bytes == 1 {
-            "1 byte".to_string()
-        } else {
-            format!("{bytes} bytes")
-        };
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 999.5 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if value < 9.95 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::size_text;
+    use super::*;
 
     #[test]
-    fn sizes_read_as_finder_writes_them() {
-        let cases = [
-            (0, "0 bytes"),
-            (1, "1 byte"),
-            (999, "999 bytes"),
-            (1000, "1.0 KB"),
-            (9_949, "9.9 KB"),
-            (12_345, "12 KB"),
-            (999_499, "999 KB"),
-            (999_500, "1.0 MB"),
-            (12_000_000_000, "12 GB"),
-            (u64::MAX, "18447 PB"),
-        ];
-        for (bytes, text) in cases {
-            assert_eq!(size_text(bytes), text, "{bytes} bytes");
-        }
+    fn a_line_is_drawn_whole() {
+        assert_eq!(items(""), [SharedString::from(" ")]);
+        assert_eq!(items("\tfn"), [SharedString::from("    fn")]);
+        let long = "x".repeat(MAX_LINE_CHARS * 2 + 5);
+        let pieces = items(&long);
+        assert_eq!(
+            pieces.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            [MAX_LINE_CHARS, MAX_LINE_CHARS, 5]
+        );
+        let joined: String = pieces.iter().map(|p| p.as_ref()).collect();
+        assert_eq!(joined, long);
     }
 }

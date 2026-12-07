@@ -38,8 +38,7 @@ use objc2_quick_look_ui::{
 };
 use tomakast_core::Preview;
 
-use crate::preview::Presenter;
-use crate::views::preview::{NOT_DOWNLOADED, size_text};
+use crate::preview::{NOT_DOWNLOADED, Presenter, size_text};
 
 /// What the panel is given for a preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
