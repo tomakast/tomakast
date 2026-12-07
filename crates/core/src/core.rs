@@ -513,8 +513,12 @@ impl Core {
                 result,
             } => match result {
                 Ok(effects) => {
-                    // A preview only looks at the item: it is not an open.
-                    if action != PREVIEW_ACTION {
+                    // A preview only looks at the item: it is not an open. Both the id and
+                    // the answer say so, as plugins may name an action `preview` but cannot
+                    // answer with one.
+                    let previewed = action == PREVIEW_ACTION
+                        && effects.iter().any(|e| matches!(e, Effect::Preview(_)));
+                    if !previewed {
                         self.record_usage(&item, &query, now);
                         self.record_run(item.provider(), &query, now);
                     }
@@ -688,7 +692,7 @@ impl Core {
     /// Queues the action on the owning module's worker and returns at once.
     /// The reply is a [`CoreEvent::ActionFinished`]; usage (and the query, in the history)
     /// is recorded when a successful one is applied, unless the action is
-    /// [`PREVIEW_ACTION`].
+    /// [`PREVIEW_ACTION`] answered with an [`Effect::Preview`].
     pub fn request_action(
         &mut self,
         item: &ItemId,

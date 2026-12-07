@@ -166,6 +166,30 @@ fn preview_action_records_no_usage_or_history() {
     assert_eq!(core.history().len(), 0);
 }
 
+fn toast() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::Toast(tomakast_core::Toast {
+        kind: tomakast_core::ToastKind::Success,
+        title: "Done".into(),
+        message: None,
+    })])
+}
+
+/// The action id alone is no preview: a module's own action called `preview` (a plugin's,
+/// which cannot answer with a preview) counts as any other.
+#[test]
+fn an_action_named_preview_without_a_preview_records_usage() {
+    let (mut core, store, _d) = core_with(two_items(), toast);
+    drain(&mut core);
+    let beta = ItemId::new("fake", "b");
+    assert!(matches!(
+        execute_action(&mut core, &beta, PREVIEW_ACTION, "beta"),
+        CoreUpdate::ActionDone { .. }
+    ));
+    assert_eq!(store.load_usage(0).unwrap().len(), 1);
+    assert_eq!(hits(&mut core, "")[0], "Beta");
+    assert_eq!(core.history().nth_query(0), Some("beta".into()));
+}
+
 /// Every other action, whatever it answers, still counts.
 #[test]
 fn other_actions_still_record_usage() {

@@ -40,6 +40,9 @@ pub(crate) struct Sources<'a> {
     pub renditions: &'a Path,
     /// Shrinks an image to [`MAX_SIDE`] (the raster helper; in unit tests, this process).
     pub decoder: &'a mut dyn Decode,
+    /// `[files] hidden`: a folder's dot entries are listed only when it is on, as the index
+    /// holds them only then.
+    pub hidden: bool,
 }
 
 /// The body of the preview of the entry at `path`, whose own metadata (a link not followed)
@@ -61,7 +64,8 @@ pub(crate) fn body(
         return info(sources.mime);
     }
     if is_dir {
-        return entries(path).map_or_else(|| info(sources.mime), PreviewBody::Entries);
+        return entries(path, sources.hidden)
+            .map_or_else(|| info(sources.mime), PreviewBody::Entries);
     }
     let Some(kind) = kind.as_deref().filter(|_| meta.is_file()) else {
         return info(sources.mime);
@@ -116,11 +120,13 @@ fn text(path: &Path) -> Option<String> {
 }
 
 /// The names in the folder at `path`: its folders, then the rest, each in name order (case
-/// ignored), the first [`MAX_ENTRIES`]. A link in it is listed as what it is, not followed.
-fn entries(path: &Path) -> Option<Vec<String>> {
+/// ignored), the first [`MAX_ENTRIES`]; names starting with a dot only when `hidden`. A link
+/// in it is listed as what it is, not followed.
+fn entries(path: &Path, hidden: bool) -> Option<Vec<String>> {
     let mut found: Vec<(bool, String, String)> = std::fs::read_dir(path)
         .ok()?
         .flatten()
+        .filter(|entry| hidden || !entry.file_name().as_encoded_bytes().starts_with(b"."))
         .take(MAX_LISTED)
         .map(|entry| {
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
@@ -212,6 +218,11 @@ mod tests {
         }
 
         fn body(&self, path: &Path, dataless: bool) -> PreviewBody {
+            self.body_with(path, dataless, false)
+        }
+
+        /// `body` with `[files] hidden` given.
+        fn body_with(&self, path: &Path, dataless: bool, hidden: bool) -> PreviewBody {
             let meta = fs::symlink_metadata(path).unwrap();
             let renditions = self.tmp.path().join("previews");
             body(
@@ -223,6 +234,7 @@ mod tests {
                     thumbs: None,
                     renditions: &renditions,
                     decoder: &mut InProcess,
+                    hidden,
                 },
             )
         }
@@ -286,6 +298,24 @@ mod tests {
         let empty = env.path("empty");
         fs::create_dir_all(&empty).unwrap();
         assert_eq!(env.body(&empty, false), PreviewBody::Entries(Vec::new()));
+    }
+
+    /// Dot entries are left out as the index leaves them out: unless `[files] hidden` is on.
+    #[test]
+    fn preview_of_folder_hides_dot_entries_unless_hidden_is_on() {
+        let env = Env::new();
+        let dir = env.path("dots");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join(".env"), b"x").unwrap();
+        fs::write(dir.join("readme.txt"), b"x").unwrap();
+        let names =
+            |list: &[&str]| PreviewBody::Entries(list.iter().map(|n| n.to_string()).collect());
+        assert_eq!(env.body(&dir, false), names(&["src", "readme.txt"]));
+        assert_eq!(
+            env.body_with(&dir, false, true),
+            names(&[".git", "src", ".env", "readme.txt"])
+        );
     }
 
     /// A file not downloaded is never read, whatever its type.

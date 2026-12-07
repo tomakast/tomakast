@@ -298,6 +298,10 @@ pub struct FilesModule {
     live: Option<Live>,
     /// `[files] in_root`, as the index thread last read it.
     in_root: Arc<AtomicBool>,
+    /// `[files] hidden`, as the index thread last read it: the preview lists a folder's dot
+    /// entries only when it is on (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    hidden: Arc<AtomicBool>,
     handed: Handed,
     /// The screen's layout and the paths opened through the launcher, kept in
     /// `<data_dir>/state.json`.
@@ -362,6 +366,7 @@ impl FilesModule {
             file_icons: None,
             live: None,
             in_root: Arc::new(AtomicBool::new(true)),
+            hidden: Arc::new(AtomicBool::new(false)),
             handed: Handed::default(),
             state: State::default(),
             recent,
@@ -404,7 +409,7 @@ impl FilesModule {
         self.state = State::load(&self.config.data_dir);
         self.recent.refresh();
         self.thumbs = Some(thumbs::Thumbs::new(self.config.thumbnail_root.clone()));
-        let in_root = self.in_root.clone();
+        let (in_root, hidden) = (self.in_root.clone(), self.hidden.clone());
         let refresh = self.refresh.clone();
         // A screen opened before the first walk ended is empty until then.
         let opts = Options {
@@ -416,7 +421,10 @@ impl FilesModule {
             self.config.config_file.clone(),
             self.config.home.clone(),
             opts,
-            move |files| in_root.store(files.in_root, Ordering::Relaxed),
+            move |files| {
+                in_root.store(files.in_root, Ordering::Relaxed);
+                hidden.store(files.hidden, Ordering::Relaxed);
+            },
         ));
     }
 
@@ -737,6 +745,7 @@ impl FilesModule {
                 thumbs: self.thumbs.as_ref(),
                 renditions: &self.config.data_dir.join(PREVIEWS_DIR),
                 decoder: decoder.as_mut(),
+                hidden: self.hidden.load(Ordering::Relaxed),
             },
         )
     }

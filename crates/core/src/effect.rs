@@ -85,12 +85,12 @@ pub enum Effect {
     /// It asks the open window to preview a file or folder (Quick Look on macOS, the
     /// launcher's own preview elsewhere), and never closes the window. It is honoured in a
     /// reply to a request of the open window, and ignored unsolicited or from a daemon run.
-    /// The reply to a [`PREVIEW_ACTION`] records no usage and no query history.
+    /// A reply to a [`PREVIEW_ACTION`] that holds it records no usage and no query history.
     Preview(Box<Preview>),
 }
 
-/// The id of the action that previews a file or folder: its reply is not counted as an open
-/// (no usage, no query history).
+/// The id of the action that previews a file or folder: a reply to it with an
+/// [`Effect::Preview`] is not counted as an open (no usage, no query history).
 pub const PREVIEW_ACTION: &str = "preview";
 
 /// What the preview of a file or folder shows.
