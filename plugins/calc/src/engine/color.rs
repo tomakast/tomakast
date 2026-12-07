@@ -359,7 +359,8 @@ pub fn complement(c: &Color) -> Color {
 }
 
 /// `share` (0–1, clamped) of `x` and the rest of `y`, channel by channel in gamma-encoded
-/// sRGB, alpha alike; in `x`'s form.
+/// sRGB, alpha alike; in `x`'s form. Channels and alpha blend independently (not
+/// premultiplied): `mix #ff000000 and blue` is `#80008080`.
 pub fn mix(x: &Color, y: &Color, share: f64) -> Color {
     let p = share.clamp(0.0, 1.0);
     let blend = |a: f64, b: f64| a * p + b * (1.0 - p);
