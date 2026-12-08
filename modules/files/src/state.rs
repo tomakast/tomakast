@@ -25,19 +25,36 @@ pub struct State {
     pub opened: HashMap<PathBuf, Opened>,
 }
 
-/// How the "Search Files" screen shows its files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How the "Search Files" screen shows its files. A name this version does not know (a newer
+/// one's layout) reads as the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum Layout {
     #[default]
     List,
     Grid,
+    Rows,
+    Columns,
+}
+
+impl<'de> Deserialize<'de> for Layout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Layout, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "Grid" => Layout::Grid,
+            "Rows" => Layout::Rows,
+            "Columns" => Layout::Columns,
+            _ => Layout::List,
+        })
+    }
 }
 
 impl Layout {
-    pub fn flipped(self) -> Layout {
+    /// The layout `ctrl+g` switches to: List, Grid, Rows, Columns, and round again.
+    pub fn next(self) -> Layout {
         match self {
             Layout::List => Layout::Grid,
-            Layout::Grid => Layout::List,
+            Layout::Grid => Layout::Rows,
+            Layout::Rows => Layout::Columns,
+            Layout::Columns => Layout::List,
         }
     }
 }
@@ -221,6 +238,25 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn unknown_layout_keeps_the_rest_of_the_state() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join(FILE),
+            br#"{"layout":"Spiral","opened":[{"path":"/h/a.txt","count":2,"last":200}]}"#,
+        )
+        .unwrap();
+        let state = State::load(tmp.path());
+        assert_eq!(state.layout, Layout::List);
+        assert_eq!(
+            state.opened[Path::new("/h/a.txt")],
+            Opened {
+                count: 2,
+                last: 200
+            }
+        );
+    }
 
     #[test]
     fn state_round_trips() {

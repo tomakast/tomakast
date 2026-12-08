@@ -10,8 +10,26 @@ pub const VIEW_ID: &str = "files/search";
 pub const LIMIT: usize = 100;
 /// Tiles per row in the grid.
 const GRID_COLUMNS: u8 = 5;
-/// The action that switches between the list and the grid.
+/// Tiles per row in Columns.
+const MASONRY_COLUMNS: u8 = 5;
+/// The action that cycles the layouts (`ctrl+g`).
 pub const TOGGLE: &str = "toggle-layout";
+/// The actions that show a given layout.
+pub const SHOW_LIST: &str = "show-list";
+pub const SHOW_GRID: &str = "show-grid";
+pub const SHOW_ROWS: &str = "show-rows";
+pub const SHOW_COLUMNS: &str = "show-columns";
+
+/// The layout the action `id` shows, when it is one of the four explicit ones.
+pub(crate) fn shown_by(id: &str) -> Option<Layout> {
+    match id {
+        SHOW_LIST => Some(Layout::List),
+        SHOW_GRID => Some(Layout::Grid),
+        SHOW_ROWS => Some(Layout::Rows),
+        SHOW_COLUMNS => Some(Layout::Columns),
+        _ => None,
+    }
+}
 
 /// The screen with `rows` (at most [`LIMIT`]) for `query` at `revision`; `busy` while there
 /// is no index yet (the busy line shows under the header).
@@ -37,6 +55,10 @@ pub fn view(
             Layout::Grid => ListLayout::Grid {
                 columns: GRID_COLUMNS,
             },
+            Layout::Rows => ListLayout::Justified,
+            Layout::Columns => ListLayout::Masonry {
+                columns: MASONRY_COLUMNS,
+            },
         },
         footer_action: Some(TOGGLE.to_string()),
         busy,
@@ -44,18 +66,30 @@ pub fn view(
 }
 
 /// The actions of a file or folder row on the screen: those of every file row, then the
-/// layout toggle.
+/// cycle (`ctrl+g`, named for the layout it leads to), then the other two layouts.
 pub(crate) fn row_actions(layout: Layout) -> Vec<Action> {
-    let mut actions = crate::path_actions();
-    actions.push(Action {
-        id: TOGGLE.to_string(),
-        title: match layout {
-            Layout::List => "Show as Grid",
-            Layout::Grid => "Show as List",
+    let show = |layout: Layout, shortcut: Option<&str>| {
+        let (id, name) = match layout {
+            Layout::List => (SHOW_LIST, "List"),
+            Layout::Grid => (SHOW_GRID, "Grid"),
+            Layout::Rows => (SHOW_ROWS, "Rows"),
+            Layout::Columns => (SHOW_COLUMNS, "Columns"),
+        };
+        Action {
+            id: shortcut.map_or(id, |_| TOGGLE).to_string(),
+            title: format!("Show as {name}"),
+            shortcut: shortcut.map(str::to_string),
         }
-        .to_string(),
-        shortcut: Some("ctrl+g".to_string()),
-    });
+    };
+    let next = layout.next();
+    let mut actions = crate::path_actions();
+    actions.push(show(next, Some("ctrl+g")));
+    actions.extend(
+        [Layout::List, Layout::Grid, Layout::Rows, Layout::Columns]
+            .into_iter()
+            .filter(|other| *other != layout && *other != next)
+            .map(|other| show(other, None)),
+    );
     actions
 }
 
@@ -65,8 +99,10 @@ pub(crate) struct Shown {
     pub id: String,
     pub title: String,
     pub subtitle: String,
-    /// The type icon; in the grid, the thumbnail when there is one.
+    /// The type icon; outside the list, the thumbnail when there is one.
     pub icon: Icon,
+    /// Width over height of the thumbnail when `icon` is one; otherwise `None`.
+    pub aspect: Option<f32>,
     /// Empty when the time is unknown: then the row shows no date.
     pub modified: String,
 }
@@ -86,7 +122,7 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
         },
         detail_markdown: None,
         detail_fields: Vec::new(),
-        aspect: None,
+        aspect: shown.aspect,
         actions: row_actions(layout),
     }
 }
@@ -102,6 +138,7 @@ mod tests {
             title: "old.txt".into(),
             subtitle: "~".into(),
             icon: Icon::Named("text-plain".into()),
+            aspect: None,
             modified: String::new(),
         };
         assert!(row(shown, Layout::List).accessories.is_empty());
@@ -114,6 +151,7 @@ mod tests {
             title: format!("{n}.txt"),
             subtitle: "~".into(),
             icon: Icon::Named("text-plain".into()),
+            aspect: None,
             modified: "Today 14:05".into(),
         };
         let rows: Vec<ListRow> = (0..LIMIT + 5)
@@ -148,11 +186,9 @@ mod tests {
     }
 
     #[test]
-    fn rows_carry_the_layout_toggle() {
-        for (layout, title) in [
-            (Layout::List, "Show as Grid"),
-            (Layout::Grid, "Show as List"),
-        ] {
+    fn row_actions_cycle_and_list_the_others() {
+        use Layout::{Columns, Grid, List, Rows};
+        let expect = |layout: Layout, toggle: &str, others: &[(&str, &str)]| {
             let actions = row_actions(layout);
             let ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
             let mut expected = vec!["open"];
@@ -164,10 +200,50 @@ mod tests {
                 expected.push("open-with");
             }
             expected.push(TOGGLE);
-            assert_eq!(ids, expected);
-            let toggle = actions.last().unwrap();
-            assert_eq!(toggle.title, title);
-            assert_eq!(toggle.shortcut.as_deref(), Some("ctrl+g"));
-        }
+            expected.extend(others.iter().map(|(id, _)| *id));
+            assert_eq!(ids, expected, "{layout:?}");
+            let n = others.len();
+            let tail = &actions[actions.len() - n - 1..];
+            assert_eq!(tail[0].title, toggle, "{layout:?}");
+            assert_eq!(tail[0].shortcut.as_deref(), Some("ctrl+g"));
+            for (action, (_, title)) in tail[1..].iter().zip(others) {
+                assert_eq!(action.title, *title, "{layout:?}");
+                assert_eq!(action.shortcut, None);
+            }
+        };
+        expect(
+            List,
+            "Show as Grid",
+            &[
+                (SHOW_ROWS, "Show as Rows"),
+                (SHOW_COLUMNS, "Show as Columns"),
+            ],
+        );
+        expect(
+            Grid,
+            "Show as Rows",
+            &[
+                (SHOW_LIST, "Show as List"),
+                (SHOW_COLUMNS, "Show as Columns"),
+            ],
+        );
+        expect(
+            Rows,
+            "Show as Columns",
+            &[(SHOW_LIST, "Show as List"), (SHOW_GRID, "Show as Grid")],
+        );
+        expect(
+            Columns,
+            "Show as List",
+            &[(SHOW_GRID, "Show as Grid"), (SHOW_ROWS, "Show as Rows")],
+        );
+    }
+
+    #[test]
+    fn rows_and_columns_map_to_their_list_layouts() {
+        let rows = view("", 0, Vec::new(), Layout::Rows, false);
+        assert_eq!(rows.layout, ListLayout::Justified);
+        let columns = view("", 0, Vec::new(), Layout::Columns, false);
+        assert_eq!(columns.layout, ListLayout::Masonry { columns: 5 });
     }
 }

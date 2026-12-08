@@ -655,19 +655,23 @@ impl FilesModule {
                 let id = item_id(&path);
                 // A package shows as a file, with its thumbnail; not one that is not
                 // downloaded, which asking might download.
-                let thumbed = layout == Layout::Grid
+                let thumbed = layout != Layout::List
                     && shown_as_file(&path, is_dir, dataless)
                     && !(is_dir && dataless);
                 let thumb = thumbed.then(|| self.thumbnail(&path, mtime)).flatten();
-                let icon = match thumb {
-                    Some(thumb) => Icon::File(thumb),
-                    None => self.icon_of(&path, &name, is_dir, dataless),
+                let (icon, aspect) = match thumb {
+                    Some(thumb) => {
+                        let aspect = thumbs::png_aspect(&thumb);
+                        (Icon::File(thumb), aspect)
+                    }
+                    None => (self.icon_of(&path, &name, is_dir, dataless), None),
                 };
                 let shown = Shown {
                     id: local_part(&id).to_string(),
                     title: display_name(&name),
                     subtitle: places.shown_parent(&path),
                     icon: in_cloud(icon, dataless),
+                    aspect,
                     modified: modified_label(mtime, now, &chrono::Local),
                 };
                 self.handed.remember(id, path);
@@ -1048,8 +1052,11 @@ impl Module for FilesModule {
                 });
                 Ok(vec![Effect::UpdateView(self.screen_view())])
             }
-            ViewEvent::ActionChosen { action_id, .. } if action_id == screen::TOGGLE => {
-                self.state.layout = self.state.layout.flipped();
+            ViewEvent::ActionChosen { action_id, .. }
+                if action_id == screen::TOGGLE || screen::shown_by(&action_id).is_some() =>
+            {
+                self.state.layout =
+                    screen::shown_by(&action_id).unwrap_or_else(|| self.state.layout.next());
                 self.save_state();
                 Ok(vec![Effect::UpdateView(self.screen_view())])
             }
@@ -1901,8 +1908,11 @@ mod tests {
         }
 
         fn toggle_title(view: &ListView) -> &str {
-            let toggle = view.rows[0].actions.last().unwrap();
-            assert_eq!(toggle.id, TOGGLE);
+            let toggle = view.rows[0]
+                .actions
+                .iter()
+                .find(|a| a.id == TOGGLE)
+                .unwrap();
             &toggle.title
         }
 
@@ -1925,7 +1935,7 @@ mod tests {
             let mut module = env.start(&fire);
             let pushed = module.push_screen();
             assert_eq!(pushed.layout, ListLayout::Grid { columns: 5 });
-            assert_eq!(toggle_title(&pushed), "Show as List");
+            assert_eq!(toggle_title(&pushed), "Show as Rows");
         }
 
         #[test]
@@ -2005,7 +2015,7 @@ mod tests {
         }
 
         #[test]
-        fn toggle_flips_and_persists_layout() {
+        fn toggle_cycles_all_four_and_persists() {
             let env = Env::new();
             let fire = env.touch("fire.txt");
             let mut module = env.start(&fire);
@@ -2020,7 +2030,7 @@ mod tests {
             assert_eq!(grid.query, "fire");
             assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
             assert_eq!(row_ids(grid), [local(&fire)]);
-            assert_eq!(toggle_title(grid), "Show as List");
+            assert_eq!(toggle_title(grid), "Show as Rows");
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Grid);
             assert!(env.recorder.opened.lock().unwrap().is_empty());
 
@@ -2029,8 +2039,83 @@ mod tests {
             assert_eq!(again.push_screen().layout, ListLayout::Grid { columns: 5 });
 
             let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            assert_eq!(list(&effects[0]).layout, ListLayout::Justified);
+            assert_eq!(toggle_title(list(&effects[0])), "Show as Columns");
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Rows);
+
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
+            assert_eq!(toggle_title(list(&effects[0])), "Show as List");
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
+
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
             assert_eq!(list(&effects[0]).layout, ListLayout::Rows);
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::List);
+        }
+
+        #[test]
+        fn show_as_columns_jumps_there() {
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            module.push_screen();
+            module.type_in(3, "fire");
+
+            let effects = module
+                .choose(&local(&fire), crate::screen::SHOW_COLUMNS)
+                .unwrap();
+            assert_eq!(effects.len(), 1, "{effects:?}");
+            assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
+            assert!(env.recorder.opened.lock().unwrap().is_empty());
+        }
+
+        /// In Rows a file with a cached thumbnail carries its aspect; a folder none; in the
+        /// list nothing does.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn rows_carry_their_thumbnail_aspect() {
+            let env = Env::new();
+            let pic = env.home.join("pic.png");
+            image::RgbImage::from_pixel(600, 300, image::Rgb([9, 9, 9]))
+                .save(&pic)
+                .unwrap();
+            let folder = env.home.join("pic folder");
+            fs::create_dir_all(&folder).unwrap();
+            let mut module = env.start(&pic);
+            wait_for("the folder", || module.indexed(&folder));
+            let mtime = index::mtime_secs(&fs::metadata(&pic).unwrap());
+            let thumb = if cfg!(target_os = "macos") {
+                env.thumbnail_root()
+                    .join(crate::thumbs::cache_name(&pic, mtime))
+            } else {
+                env.thumbnail_root()
+                    .join("x-large")
+                    .join(crate::thumbs::thumbnail_name(&pic))
+            };
+            fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            #[cfg(target_os = "linux")]
+            crate::thumbs::generate(&pic, mtime, &thumb, &mut *crate::thumbs::default_decoder())
+                .unwrap();
+            #[cfg(target_os = "macos")]
+            image::RgbImage::from_pixel(512, 256, image::Rgb([9, 9, 9]))
+                .save(&thumb)
+                .unwrap();
+
+            module.push_screen();
+            let listed = module.type_in(1, "pic");
+            assert_eq!(listed.rows.len(), 2);
+            assert!(listed.rows.iter().all(|r| r.aspect.is_none()));
+
+            let effects = module
+                .choose(&local(&pic), crate::screen::SHOW_ROWS)
+                .unwrap();
+            let rows = list(&effects[0]);
+            assert_eq!(rows.layout, ListLayout::Justified);
+            let row_of = |path: &Path| rows.rows.iter().find(|r| r.id == local(path)).unwrap();
+            assert_eq!(row_of(&pic).icon, Some(Icon::File(thumb)));
+            assert_eq!(row_of(&pic).aspect, Some(2.0));
+            assert_eq!(row_of(&folder).aspect, None);
         }
 
         #[test]
