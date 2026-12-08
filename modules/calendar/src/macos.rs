@@ -103,6 +103,19 @@ fn wait_for<T>(timeout: Duration, ask: impl FnOnce(mpsc::Sender<T>)) -> Option<T
 /// The access now and, with access granted, the system's calendars and the events overlapping
 /// `window` in those not `hidden` (by `calendarIdentifier`), all-day ones as local midnights
 /// in `tz`. One store for both.
+/// Asks the system to pull its accounts (Google, iCloud, …) from their servers when its copy is
+/// out of date, as Calendar.app's own refresh does. It returns at once; the sync runs in the
+/// system's calendar agent, and what it brings shows on a later read (the minute poll).
+pub fn sync() {
+    if access() != Access::Granted {
+        return;
+    }
+    autoreleasepool(|_| {
+        // SAFETY: `new` of NSObject, then a method without arguments on it.
+        unsafe { EKEventStore::new().refreshSourcesIfNecessary() };
+    });
+}
+
 pub fn read(
     window: Range<DateTime<Utc>>,
     hidden: &BTreeSet<String>,

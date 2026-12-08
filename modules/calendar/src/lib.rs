@@ -279,6 +279,10 @@ mod system {
     ) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
         macos::read(window, hidden, tz)
     }
+
+    pub fn sync() {
+        macos::sync();
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -304,6 +308,8 @@ mod system {
     ) -> (Access, Vec<SystemCalendar>, Vec<Occurrence>) {
         (Access::NotDetermined, Vec::new(), Vec::new())
     }
+
+    pub fn sync() {}
 }
 
 /// A config write's outcome, with the toast to show after it.
@@ -393,6 +399,11 @@ impl CalendarModule {
     /// refresh pass's view update. The progress toast stays until the first pass that starts
     /// after this ends: one already running may not fetch a link added since.
     fn refresh(&mut self) -> Vec<Effect> {
+        if self.eventkit {
+            // The system's accounts sync with their servers too; what they bring comes on the
+            // minute poll.
+            system::sync();
+        }
         self.read_system();
         // Taken before the poke: the pass it starts may start at once.
         let started = state::lock(&self.shared).pass.started;

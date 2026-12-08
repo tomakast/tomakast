@@ -221,6 +221,10 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   "update calendars"). Runs the same refresh as the lists' Refresh action, with its progress
   toast, without opening a view (like "Refresh Weather"). Added on the user's request,
   2026-12-08.
+- Every Refresh (command or action) also asks EventKit to sync the system's accounts with
+  their servers (`EKEventStore.refreshSourcesIfNecessary`, as Calendar.app's refresh), then
+  re-reads them. The sync runs in the system's calendar agent and returns at once; what it
+  brings shows on the minute poll. The system decides whether its copy is out of date.
 - When there is no source at all (no links; on macOS no access), My Schedule shows one row
   "Connect a calendar" that opens Calendars. On macOS with access denied, the row is "Allow
   calendar access" and opens
