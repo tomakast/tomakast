@@ -10,6 +10,7 @@ use tomakast_core::{
 
 use crate::filter::{
     Button, DateField, DateRange, Filters, KindFilter, SizeFilter, Sort, SortKey, Where, label,
+    mb_text,
 };
 use crate::kinds::FileKind;
 use crate::state::Layout;
@@ -388,16 +389,29 @@ fn size_fields(min: String, max: String, errors: [Option<String>; 2]) -> FormVie
 /// The custom size range form, on `size` when it is a custom one. Either end may be left
 /// empty.
 pub(crate) fn size_form(size: SizeFilter) -> FormView {
-    let text = |mb: Option<u64>| mb.map_or(String::new(), |mb| mb.to_string());
+    let text = |bytes: Option<u64>| bytes.map_or(String::new(), mb_text);
     let (min, max) = match size {
-        SizeFilter::Custom { min_mb, max_mb } => (text(min_mb), text(max_mb)),
+        SizeFilter::Custom { min, max } => (text(min), text(max)),
         _ => (String::new(), String::new()),
     };
     size_fields(min, max, [None, None])
 }
 
+/// A number of MB as typed, `.` or `,` before the decimals, in bytes (to the nearest byte);
+/// `None` for anything else, a sign or an exponent included.
+fn mb_bytes(text: &str) -> Option<u64> {
+    let text = text.replace(',', ".");
+    let digits = text.bytes().filter(u8::is_ascii_digit).count();
+    let points = text.bytes().filter(|b| *b == b'.').count();
+    if digits == 0 || points > 1 || digits + points != text.len() {
+        return None;
+    }
+    let bytes = (text.parse::<f64>().ok()? * 1e6).round();
+    (bytes < u64::MAX as f64).then_some(bytes as u64)
+}
+
 /// The range the size form was submitted with, or the form again with what is wrong: a value
-/// that is not a whole number of MB, or Min above Max.
+/// that is not a number of MB, or Min above Max.
 pub(crate) fn read_size_form(values: &[(String, FieldValue)]) -> Result<SizeFilter, FormView> {
     let raw = |id: &str| match submitted(values, id) {
         Some(FieldValue::Text(t)) => t.clone(),
@@ -406,10 +420,9 @@ pub(crate) fn read_size_form(values: &[(String, FieldValue)]) -> Result<SizeFilt
     let (min_raw, max_raw) = (raw("min"), raw("max"));
     let parse = |t: &str| match t.trim() {
         "" => Ok(None),
-        t => t
-            .parse::<u64>()
+        t => mb_bytes(t)
             .map(Some)
-            .map_err(|_| "Enter a whole number of MB".to_string()),
+            .ok_or_else(|| "Enter a number of MB".to_string()),
     };
     let (min, max) = (parse(&min_raw), parse(&max_raw));
     let errors = match (&min, &max) {
@@ -417,9 +430,7 @@ pub(crate) fn read_size_form(values: &[(String, FieldValue)]) -> Result<SizeFilt
         _ => [min.as_ref().err().cloned(), max.as_ref().err().cloned()],
     };
     match (min, max) {
-        (Ok(min_mb), Ok(max_mb)) if errors == [None, None] => {
-            Ok(SizeFilter::Custom { min_mb, max_mb })
-        }
+        (Ok(min), Ok(max)) if errors == [None, None] => Ok(SizeFilter::Custom { min, max }),
         _ => Err(size_fields(min_raw, max_raw, errors)),
     }
 }
@@ -818,14 +829,64 @@ mod tests {
         // The switch alone shows in the label, so the button is set.
         f.date.field = DateField::Created;
         f.size = SizeFilter::Custom {
-            min_mb: None,
-            max_mb: None,
+            min: None,
+            max: None,
         };
         f.sort = Sort {
             key: SortKey::Name,
             reversed: false,
         };
         assert_eq!(active(&f), [false, false, true, false, true]);
+    }
+
+    #[test]
+    fn size_form_reads_decimal_mb() {
+        let read = |min: &str, max: &str| {
+            read_size_form(&[
+                ("min".into(), FieldValue::Text(min.into())),
+                ("max".into(), FieldValue::Text(max.into())),
+            ])
+        };
+        assert_eq!(
+            read("0.5", ""),
+            Ok(SizeFilter::Custom {
+                min: Some(500_000),
+                max: None
+            })
+        );
+        // A comma as the decimal separator.
+        assert_eq!(
+            read("", " 1,5 "),
+            Ok(SizeFilter::Custom {
+                min: None,
+                max: Some(1_500_000)
+            })
+        );
+        assert_eq!(
+            read("2", "10"),
+            Ok(SizeFilter::Custom {
+                min: Some(2_000_000),
+                max: Some(10_000_000)
+            })
+        );
+        for bad in ["-1", "abc", "1.2.3", ".", "1e3", "+1", "inf", "NaN"] {
+            let form = read(bad, "").unwrap_err();
+            assert!(form.fields[0].error.is_some(), "{bad}");
+        }
+        // The form opens on the range set, in MB.
+        let form = size_form(SizeFilter::Custom {
+            min: Some(500_000),
+            max: Some(10_000_000),
+        });
+        let values: Vec<&str> = form
+            .fields
+            .iter()
+            .map(|f| match &f.kind {
+                FieldKind::Text { value, .. } => value.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(values, ["0.5", "10"]);
     }
 
     #[test]

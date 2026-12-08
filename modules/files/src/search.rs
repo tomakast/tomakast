@@ -1739,8 +1739,8 @@ mod tests {
         let sig = Sig::new(tmp.path());
         let f = Filters {
             size: SizeFilter::Custom {
-                min_mb: Some(0),
-                max_mb: None,
+                min: Some(0),
+                max: None,
             },
             ..Filters::default()
         };

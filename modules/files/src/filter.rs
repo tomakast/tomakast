@@ -70,8 +70,9 @@ pub(crate) enum SizeFilter {
     M100To1G,
     Over1G,
     Custom {
-        min_mb: Option<u64>,
-        max_mb: Option<u64>,
+        /// In bytes, both ends included.
+        min: Option<u64>,
+        max: Option<u64>,
     },
 }
 
@@ -118,8 +119,8 @@ impl SizeFilter {
     pub(crate) fn normalized(self) -> SizeFilter {
         match self {
             SizeFilter::Custom {
-                min_mb: None,
-                max_mb: None,
+                min: None,
+                max: None,
             } => SizeFilter::Any,
             s => s,
         }
@@ -245,9 +246,8 @@ fn size_passes(s: SizeFilter, size: u64) -> bool {
         SizeFilter::M1To100 => (MB..100 * MB).contains(&size),
         SizeFilter::M100To1G => (100 * MB..1000 * MB).contains(&size),
         SizeFilter::Over1G => size >= 1000 * MB,
-        SizeFilter::Custom { min_mb, max_mb } => {
-            min_mb.is_none_or(|m| size >= m.saturating_mul(MB))
-                && max_mb.is_none_or(|m| size <= m.saturating_mul(MB))
+        SizeFilter::Custom { min, max } => {
+            min.is_none_or(|m| size >= m) && max.is_none_or(|m| size <= m)
         }
     }
 }
@@ -441,6 +441,16 @@ fn day_label(d: NaiveDate) -> String {
     d.format("%-d %b").to_string()
 }
 
+/// `bytes` in MB, without trailing zeros: 500 000 is "0.5", 10 000 000 is "10".
+pub(crate) fn mb_text(bytes: u64) -> String {
+    let (whole, part) = (bytes / MB, bytes % MB);
+    if part == 0 {
+        return whole.to_string();
+    }
+    let part = format!("{part:06}");
+    format!("{whole}.{}", part.trim_end_matches('0'))
+}
+
 /// The text of a filter bar button.
 pub(crate) fn label(button: Button, f: &Filters) -> String {
     // The Date button shows the raw switch, so it agrees with the menu's.
@@ -489,25 +499,25 @@ pub(crate) fn label(button: Button, f: &Filters) -> String {
         Button::Size => match f.size {
             SizeFilter::Any
             | SizeFilter::Custom {
-                min_mb: None,
-                max_mb: None,
+                min: None,
+                max: None,
             } => "Any size".into(),
             SizeFilter::Under1M => "Under 1 MB".into(),
             SizeFilter::M1To100 => "1–100 MB".into(),
             SizeFilter::M100To1G => "100 MB – 1 GB".into(),
             SizeFilter::Over1G => "Over 1 GB".into(),
             SizeFilter::Custom {
-                min_mb: Some(a),
-                max_mb: Some(b),
-            } => format!("{a}–{b} MB"),
+                min: Some(a),
+                max: Some(b),
+            } => format!("{}–{} MB", mb_text(a), mb_text(b)),
             SizeFilter::Custom {
-                min_mb: Some(a),
-                max_mb: None,
-            } => format!("Over {a} MB"),
+                min: Some(a),
+                max: None,
+            } => format!("Over {} MB", mb_text(a)),
             SizeFilter::Custom {
-                min_mb: None,
-                max_mb: Some(b),
-            } => format!("Under {b} MB"),
+                min: None,
+                max: Some(b),
+            } => format!("Under {} MB", mb_text(b)),
         },
         Button::Sort => match (f.sort.key, f.sort.reversed) {
             (SortKey::Relevance, _) => "Relevance".into(),
@@ -647,15 +657,20 @@ mod tests {
         assert!(!pass(&size(SizeFilter::Over1G), &at(999_999_999)));
         assert!(pass(&size(SizeFilter::Over1G), &at(1_000_000_000)));
         let min = size(SizeFilter::Custom {
-            min_mb: Some(5),
-            max_mb: None,
+            min: Some(5_000_000),
+            max: None,
         });
         assert!(!pass(&min, &at(4_999_999)) && pass(&min, &at(5_000_000)));
         let max = size(SizeFilter::Custom {
-            min_mb: None,
-            max_mb: Some(5),
+            min: None,
+            max: Some(5_000_000),
         });
         assert!(pass(&max, &at(5_000_000)) && !pass(&max, &at(5_000_001)));
+        let half = size(SizeFilter::Custom {
+            min: Some(500_000),
+            max: None,
+        });
+        assert!(!pass(&half, &at(499_999)) && pass(&half, &at(500_000)));
         let dir = entry("d", true, 0, 0, None);
         assert!(!pass(&size(SizeFilter::Under1M), &dir));
         assert!(pass(&size(SizeFilter::Any), &dir));
@@ -729,8 +744,8 @@ mod tests {
                 },
             },
             size: SizeFilter::Custom {
-                min_mb: None,
-                max_mb: None,
+                min: None,
+                max: None,
             },
             ..Filters::default()
         };
@@ -738,6 +753,24 @@ mod tests {
         let dir = entry("d", true, 0, 0, None);
         assert!(pass(&f, &dir));
         assert!(f.normalized().date.range == DateRange::Any);
+    }
+
+    #[test]
+    fn custom_size_labels_read_in_mb_trimmed() {
+        let label_of = |min, max| {
+            label(
+                Button::Size,
+                &Filters {
+                    size: SizeFilter::Custom { min, max },
+                    ..Filters::default()
+                },
+            )
+        };
+        assert_eq!(label_of(Some(500_000), Some(10_000_000)), "0.5–10 MB");
+        assert_eq!(label_of(Some(500_000), None), "Over 0.5 MB");
+        assert_eq!(label_of(None, Some(1_250_000)), "Under 1.25 MB");
+        assert_eq!(label_of(Some(0), None), "Over 0 MB");
+        assert_eq!(mb_text(1_000_001), "1.000001");
     }
 
     #[test]

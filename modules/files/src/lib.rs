@@ -2986,19 +2986,17 @@ mod tests {
             let toggled = module.choose(&local(&big), TOGGLE).unwrap();
             assert_eq!(button(list(&toggled[0]), screen::SIZE).label, "Any size");
 
-            let effects = module.submit(
-                screen::SIZE_FORM,
-                &[("min", text("1.5")), ("max", text(""))],
-            );
+            let effects =
+                module.submit(screen::SIZE_FORM, &[("min", text("-1")), ("max", text(""))]);
             assert!(updated_form(&effects).fields[0].error.is_some());
 
             let effects = module.submit(
                 screen::SIZE_FORM,
-                &[("min", text(" 1 ")), ("max", text(""))],
+                &[("min", text(" 1,5 ")), ("max", text(""))],
             );
             assert_eq!(effects, [Effect::PopView]);
             let over = module.refreshed();
-            assert_eq!(button(&over, screen::SIZE).label, "Over 1 MB");
+            assert_eq!(button(&over, screen::SIZE).label, "Over 1.5 MB");
             assert!(button(&over, screen::SIZE).active);
             assert_eq!(row_ids(&over), [local(&big)]);
         }
