@@ -14,7 +14,10 @@ use tomakast_core::{Icon, ListLayout, ListRow, ListView};
 use super::tiles::{self, Arrangement, Move, Tile};
 use crate::icons::IconSpec;
 use crate::theme::{self, Palette};
-use crate::views::{self, Growth};
+use crate::views::{
+    self, Backdrop,
+    growth::{Frame, grown_by},
+};
 
 /// What the Rows and Columns layouts keep between renders. Render takes the list's state
 /// shared, so the placement it makes is kept in a cell.
@@ -107,10 +110,7 @@ fn reveal_offset(offset: f32, tile: Tile, viewport: f32, padding: f32) -> f32 {
 /// `tile` grown `progress` (0 .. 1) of the way to [`theme::SELECTED_TILE_SCALE`] times its
 /// size, about its centre, as the selected one is.
 fn grown(tile: Tile, progress: f32) -> Tile {
-    let (w, h) = (
-        views::grown_by(tile.w, progress),
-        views::grown_by(tile.h, progress),
-    );
+    let (w, h) = (grown_by(tile.w, progress), grown_by(tile.h, progress));
     Tile {
         x: tile.x - (w - tile.w) / 2.,
         y: tile.y - (h - tile.h) / 2.,
@@ -156,9 +156,14 @@ fn tile(
             )
             .into_any_element()
     };
+    let picture = matches!(icon, Some(Icon::File(_))) && row.aspect.is_some();
+    let backdrop = match picture {
+        true => Backdrop::Picture,
+        false => Backdrop::Icon,
+    };
     let face = match icon {
         // Sized and fitted here: left to itself an image takes its own aspect ratio.
-        Some(Icon::File(path)) if row.aspect.is_some() => {
+        Some(Icon::File(path)) if picture => {
             let (title, palette) = (row.title.clone(), palette.clone());
             img(path.clone())
                 .flex_none()
@@ -197,25 +202,39 @@ fn tile(
         .when(in_cloud, |tile| {
             tile.child(views::cloud_mark(
                 theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
+                backdrop,
+                palette,
             ))
         })
         .into_any_element()
 }
 
-/// The body of a list in Rows or Columns (`layout`): `visible` (indices into the view's
-/// rows) placed for the width of the area as of the last frame (the window's on the first),
-/// tile `selected` kept in view, each tile drawn grown as `growth` says.
-#[allow(clippy::too_many_arguments)]
+/// The tiles of a list and its selection, as one frame draws them.
+pub(crate) struct Selection<'a> {
+    /// Indices into the view's rows, in order.
+    pub visible: &'a [usize],
+    /// Index into `visible`.
+    pub selected: usize,
+    /// How far each tile is grown.
+    pub growth: &'a Frame,
+}
+
+/// The body of a list in Rows or Columns (`layout`): the `selection`'s tiles placed for the
+/// width of the area as of the last frame (the window's on the first), the selected one kept
+/// in view, each drawn as far grown as the selection says.
 pub(crate) fn render(
     view: &ListView,
     layout: ListLayout,
-    visible: &[usize],
-    selected: usize,
-    growth: impl Fn(usize) -> Growth,
+    selection: Selection<'_>,
     state: &TilesState,
     window: &mut Window,
     palette: &Palette,
 ) -> AnyElement {
+    let Selection {
+        visible,
+        selected,
+        growth,
+    } = selection;
     let padding = theme::VIEW_PADDING;
     let bounds = state.scroll.bounds();
     let measured = f32::from(bounds.size.width);
@@ -253,18 +272,9 @@ pub(crate) fn render(
         .enumerate()
         .filter_map(|(ix, (&row_ix, &at))| {
             let row = view.rows.get(row_ix)?;
-            let growth = growth(ix);
-            let element = match growth.still() {
-                Some(progress) => tile(ix, row, at, ix == selected, progress, palette),
-                // Only the one or two tiles that animate are drawn again at each frame.
-                None => {
-                    let (row, palette) = (row.clone(), palette.clone());
-                    views::grow("tile", growth, move |progress| {
-                        tile(ix, &row, at, ix == selected, progress, &palette)
-                    })
-                }
-            };
-            Some((growth.layer(), element))
+            let progress = growth.progress(ix);
+            let element = tile(ix, row, at, ix == selected, progress, palette);
+            Some((growth.layer(ix), element))
         })
         .collect();
     // The larger tiles last, painted over their neighbours (a stable sort keeps the order).

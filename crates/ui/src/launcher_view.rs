@@ -2199,7 +2199,7 @@ impl Render for LauncherView {
                         views::list::render(entry.instance, view, state, links, still, window, cx)
                     }
                     (View::Grid(view), ViewState::Grid(state)) => {
-                        views::grid::render(view, state, self.strip.reduced_motion, cx)
+                        views::grid::render(view, state, self.strip.reduced_motion, window, cx)
                     }
                     (View::Detail(view), ViewState::Detail(state)) => {
                         views::detail::render(view, state, self.link_opener(&entry.provider), cx)

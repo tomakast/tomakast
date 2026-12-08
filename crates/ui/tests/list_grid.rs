@@ -679,6 +679,10 @@ fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(marks.len(), 1, "one mark: {marks:?}");
+    // Over a picture: the white cloud over its shadow, two glyphs.
+    assert!(bounds_of(cx, ("in-cloud-glyph", 0)).is_some());
+    assert!(bounds_of(cx, ("in-cloud-glyph", 1)).is_some());
+    assert!(bounds_of(cx, ("in-cloud-glyph", 2)).is_none());
     let mark = marks[0];
     assert!(
         mark.left() >= tile.left() && mark.top() >= tile.top(),
@@ -1017,4 +1021,54 @@ fn the_selected_picture_is_drawn_larger_in_the_grid(cx: &mut TestAppContext) {
         near(unselected.size.width, gpui_kit::px(64.)),
         "{unselected:?}"
     );
+}
+
+/// The width tile `ix` is drawn at now, after a frame.
+fn width_of(cx: &mut TestAppContext, ix: usize) -> f32 {
+    f32::from(tiles_in_order(cx)[ix].size.width)
+}
+
+fn advance(cx: &mut TestAppContext, ms: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+/// The size changes over 100 ms, and a move half-way turns each tile back from the size it
+/// shows: none jumps.
+#[gpui_kit::test]
+fn the_selection_grows_smoothly_and_turns_back_without_a_jump(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    tiles_area(cx);
+    let grown = width_of(cx, 0);
+    press(cx, "right");
+    settle(cx);
+    let placed = width_of(cx, 0);
+    assert!(grown > placed + 10., "{grown} vs {placed}");
+
+    // Back to tile 0, then 20 ms in: it is on its way up, between its two sizes.
+    press(cx, "left");
+    width_of(cx, 0);
+    advance(cx, 20);
+    let mid = width_of(cx, 0);
+    assert!(
+        placed + 2. < mid && mid < grown - 2.,
+        "{placed} < {mid} < {grown}"
+    );
+
+    // Right again, there: tile 0 starts shrinking from where it is, not from either end.
+    press(cx, "right");
+    let turned = width_of(cx, 0);
+    assert!((turned - mid).abs() <= 1., "{turned} from {mid}");
+    advance(cx, 20);
+    let lower = width_of(cx, 0);
+    assert!(
+        lower < turned - 1. && lower > placed,
+        "{placed} < {lower} < {turned}"
+    );
+    settle(cx);
+    assert!((width_of(cx, 0) - placed).abs() <= 1.);
 }

@@ -10,16 +10,17 @@ use tomakast_core::{GridTile, GridView, Icon};
 use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::theme::{self, Palette};
-use crate::views::{self, Growth};
+use crate::views::{
+    self,
+    growth::{Growth, grown_by},
+};
 
 pub(crate) struct GridState {
     focus: FocusHandle,
     /// Index of the selected tile.
     selected: usize,
-    /// The tile the last move left, which shrinks back; `None` after a change of tiles.
-    previous: Option<usize>,
-    /// How many times the selection moved: names each move's animation.
-    moves: u64,
+    /// The sizes of the selected tile's image and of the one it left.
+    growth: Growth,
     /// Scrolls the rows, which are its children.
     scroll: ScrollHandle,
 }
@@ -35,8 +36,7 @@ impl GridState {
         let state = GridState {
             focus: cx.focus_handle(),
             selected: 0,
-            previous: None,
-            moves: 0,
+            growth: Growth::default(),
             scroll: ScrollHandle::new(),
         };
         state.focus(window, cx);
@@ -59,7 +59,7 @@ impl GridState {
             self.selected = ix;
         }
         self.select(view, self.selected);
-        self.previous = None;
+        self.growth.forget();
     }
 
     pub(crate) fn left(&mut self, view: &GridView) {
@@ -92,10 +92,7 @@ impl GridState {
 
     fn select(&mut self, view: &GridView, ix: usize) {
         let ix = ix.min(view.tiles.len().saturating_sub(1));
-        if ix != self.selected {
-            self.previous = Some(self.selected);
-            self.moves += 1;
-        }
+        self.growth.moved(self.selected, ix);
         self.selected = ix;
         self.scroll.scroll_to_item(self.selected / columns(view));
     }
@@ -104,25 +101,17 @@ impl GridState {
 /// Tile `ix`: `image` large, over `caption`. Also the tiles of a list drawn
 /// as a grid, whose thumbnails have an `aspect`. The selected tile's image is drawn
 /// [`theme::SELECTED_TILE_SCALE`] times larger about its centre, over the tile's padding, so
-/// nothing else moves (`growth`); a thumbnail's has a shadow too.
+/// nothing else moves (`progress`: 0 at rest .. 1 grown); a thumbnail's has a shadow too.
 pub(crate) fn tile(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
     aspect: Option<f32>,
-    growth: Growth,
+    selected: bool,
+    progress: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let selected = matches!(growth, Growth::Grown | Growth::Growing(_));
-    let picture = match growth.still() {
-        Some(progress) => picture(ix, image, caption, aspect, progress, palette),
-        None => {
-            let (image, caption, palette) = (image.cloned(), caption.to_string(), palette.clone());
-            views::grow("tile-image", growth, move |progress| {
-                picture(ix, image.as_ref(), &caption, aspect, progress, &palette)
-            })
-        }
-    };
+    let picture = picture(ix, image, caption, aspect, progress, palette);
     let image = div()
         .relative()
         .flex_none()
@@ -170,7 +159,7 @@ fn picture(
         icon: image,
         monogram: caption,
     };
-    let side = views::grown_by(theme::IMAGE_SIZE, progress);
+    let side = grown_by(theme::IMAGE_SIZE, progress);
     let inset = (side - theme::IMAGE_SIZE) / 2.;
     let shadow = aspect
         .filter(|a| progress > 0. && a.is_finite() && *a > 0.)
@@ -198,7 +187,11 @@ fn picture(
         .items_center()
         .justify_center()
         .children(shadow)
-        .child(views::icon_element(spec, side, palette))
+        // A thumbnail is a picture: a cloud mark over it reads as over a picture.
+        .child(match aspect {
+            Some(_) => views::picture_element(spec, side, palette),
+            None => views::icon_element(spec, side, palette),
+        })
         .into_any_element()
 }
 
@@ -213,11 +206,18 @@ pub(crate) fn render(
     view: &GridView,
     state: &GridState,
     still: bool,
+    window: &mut Window,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
     let columns = columns(view);
     let selected = state.selected.min(view.tiles.len().saturating_sub(1));
+    let growth = state
+        .growth
+        .frame(selected, cx.background_executor().now(), still);
+    if growth.animating() {
+        window.request_animation_frame();
+    }
     let rows = view.tiles.chunks(columns).enumerate().map(|(row, tiles)| {
         div()
             .flex()
@@ -229,7 +229,8 @@ pub(crate) fn render(
                     t.image.as_ref(),
                     &t.caption,
                     None,
-                    Growth::of(ix, selected, state.previous, state.moves, still),
+                    ix == selected,
+                    growth.progress(ix),
                     &palette,
                 )
             }))

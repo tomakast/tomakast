@@ -21,9 +21,10 @@ use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::markdown::{self, LinkOpener};
 use crate::theme::{self, Palette};
+use crate::views::growth::{Frame, Growth};
 use crate::views::tiles::{Arrangement, Move};
 use crate::views::tiles_view::{self, TilesState};
-use crate::views::{self, Growth, ViewState};
+use crate::views::{self, ViewState};
 
 /// How a list draws its rows.
 #[derive(Clone, Copy)]
@@ -50,11 +51,8 @@ pub(crate) struct ListState {
     lines: Vec<Line>,
     /// Index into `visible`.
     selected: usize,
-    /// The tile the last move left, which shrinks back (tiles only); `None` after the rows
-    /// change.
-    previous: Option<usize>,
-    /// How many times the selection moved: names each move's animation.
-    moves: u64,
+    /// The sizes of the selected tile and of the ones it left (tiles only).
+    growth: Growth,
     scroll: UniformListScrollHandle,
     /// The view's layout, as of the last `refilter`.
     layout: ListLayout,
@@ -93,8 +91,7 @@ impl ListState {
             visible: Vec::new(),
             lines: Vec::new(),
             selected: 0,
-            previous: None,
-            moves: 0,
+            growth: Growth::default(),
             scroll: UniformListScrollHandle::new(),
             layout: view.layout,
             grid_scroll: ScrollHandle::new(),
@@ -177,6 +174,7 @@ impl ListState {
         );
         let matcher = &mut self.matcher;
         let keys = &self.row_keys;
+        let count = self.visible.len();
         self.visible = view
             .rows
             .iter()
@@ -200,8 +198,6 @@ impl ListState {
             self.lines.push(Line::Row(visible_ix));
         }
         let previous = self.selected;
-        // New rows: no tile animates.
-        self.previous = None;
         let kept = keep.and_then(|id| self.visible.iter().position(|&ix| view.rows[ix].id == id));
         self.selected = match (keep, kept) {
             (_, Some(ix)) => ix,
@@ -212,6 +208,11 @@ impl ListState {
         // The same row stays where the user read it; another one starts at its top.
         if kept.is_none() {
             self.reset_detail_scroll();
+        }
+        // A refresh of the same tiles (a thumbnail arrived) lets them finish changing size;
+        // other rows show the selection grown at once.
+        if kept != Some(previous) || self.visible.len() != count {
+            self.growth.forget();
         }
         // Rows and Columns refreshed for the same query (a thumbnail arrived) follow the
         // selected tile only when it was in view, so a user who scrolled away stays there; a
@@ -322,8 +323,9 @@ impl ListState {
     fn select(&mut self, ix: usize) {
         if ix != self.selected {
             self.reset_detail_scroll();
-            self.previous = Some(self.selected);
-            self.moves += 1;
+            if self.is_grid() {
+                self.growth.moved(self.selected, ix);
+            }
         }
         self.selected = ix;
         self.scroll_to_selected(ScrollStrategy::Nearest);
@@ -396,7 +398,7 @@ fn render_grid(
     view: &ListView,
     state: &ListState,
     columns: usize,
-    growth: impl Fn(usize) -> Growth,
+    growth: &Frame,
     palette: &Palette,
 ) -> AnyElement {
     let tile_rows = state
@@ -415,7 +417,8 @@ fn render_grid(
                         row.icon.as_ref(),
                         &row.title,
                         row.aspect,
-                        growth(ix),
+                        ix == state.selected,
+                        growth.progress(ix),
                         palette,
                     ))
                 }))
@@ -451,16 +454,24 @@ pub(crate) fn render(
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
-    let growth = |ix| Growth::of(ix, state.selected, state.previous, state.moves, still);
+    let growth = state
+        .growth
+        .frame(state.selected, cx.background_executor().now(), still);
+    if growth.animating() {
+        window.request_animation_frame();
+    }
     match state.shape() {
-        Shape::Grid(columns) => return render_grid(view, state, columns, growth, &palette),
+        Shape::Grid(columns) => return render_grid(view, state, columns, &growth, &palette),
         Shape::Tiles(_) => {
+            let selection = tiles_view::Selection {
+                visible: &state.visible,
+                selected: state.selected,
+                growth: &growth,
+            };
             return tiles_view::render(
                 view,
                 state.layout,
-                &state.visible,
-                state.selected,
-                growth,
+                selection,
                 &state.tiles,
                 window,
                 &palette,
