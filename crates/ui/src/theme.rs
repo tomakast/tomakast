@@ -56,10 +56,13 @@ pub(crate) const EMOJI_GLYPH_FRACTION: f32 = 0.8;
 pub(crate) const GLYPH_FRACTION: f32 = 0.8;
 /// Size of the cloud mark of a file not downloaded, as a fraction of its icon square.
 pub(crate) const CLOUD_MARK_FRACTION: f32 = 0.4;
-/// The cloud mark's shadow, the glyph again under it: how far down, in points, and its
-/// opacity of black. It makes the light glyph read over light pictures and panels.
+/// The cloud mark's halo over a picture: the glyph again in black under the white one,
+/// [`CLOUD_HALO_OFFSET`] points out in each of eight directions and [`CLOUD_SHADOW_OFFSET`]
+/// points down, each copy at [`CLOUD_HALO_OPACITY`]. Together they edge the white glyph,
+/// darkest along it, so it reads on a white picture too, without a disc behind it.
+pub(crate) const CLOUD_HALO_OFFSET: f32 = 0.75;
 pub(crate) const CLOUD_SHADOW_OFFSET: f32 = 1.;
-pub(crate) const CLOUD_SHADOW_OPACITY: f32 = 0.35;
+pub(crate) const CLOUD_HALO_OPACITY: f32 = 0.25;
 /// Font size of a monogram's letter, as a fraction of its square.
 pub(crate) const MONOGRAM_LETTER_FRACTION: f32 = 0.55;
 /// Height of a section label.

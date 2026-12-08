@@ -482,20 +482,28 @@ pub(crate) enum Backdrop {
     Picture,
 }
 
-/// The glyphs of the cloud mark over `backdrop`, painted in order: how far down each is
-/// drawn, and its colour. Over an icon, one in the text colour, as the bundled glyphs are;
-/// over a picture, a white one over the same in a soft black a little lower, its shadow, so
-/// it reads on light and dark pictures alike.
-fn cloud_layers(backdrop: Backdrop, palette: &Palette) -> Vec<(f32, Hsla)> {
+/// The glyphs of the cloud mark over `backdrop`, painted in order: how far right and down
+/// each is drawn, and its colour. Over an icon, one in the text colour, as the bundled glyphs
+/// are; over a picture, a white one over its halo (see [`theme::CLOUD_HALO_OFFSET`]), so it
+/// reads on light and dark pictures alike.
+fn cloud_layers(backdrop: Backdrop, palette: &Palette) -> Vec<(f32, f32, Hsla)> {
     match backdrop {
-        Backdrop::Icon => vec![(0., bundled_glyph_color(palette))],
-        Backdrop::Picture => vec![
-            (
-                theme::CLOUD_SHADOW_OFFSET,
-                gpui_kit::black().alpha(theme::CLOUD_SHADOW_OPACITY),
-            ),
-            (0., gpui_kit::white()),
-        ],
+        Backdrop::Icon => vec![(0., 0., bundled_glyph_color(palette))],
+        Backdrop::Picture => {
+            let (d, halo) = (
+                theme::CLOUD_HALO_OFFSET,
+                gpui_kit::black().alpha(theme::CLOUD_HALO_OPACITY),
+            );
+            let around = [-d, 0., d]
+                .into_iter()
+                .flat_map(|dy| [-d, 0., d].map(|dx| (dx, dy)))
+                .filter(|&offset| offset != (0., 0.));
+            around
+                .chain([(0., theme::CLOUD_SHADOW_OFFSET)])
+                .map(|(dx, dy)| (dx, dy, halo))
+                .chain([(0., 0., gpui_kit::white())])
+                .collect()
+        }
     }
 }
 
@@ -508,11 +516,11 @@ pub(crate) fn cloud_mark(size: f32, backdrop: Backdrop, palette: &Palette) -> An
         cloud_layers(backdrop, palette)
             .into_iter()
             .enumerate()
-            .map(|(ix, (dy, color))| {
+            .map(|(ix, (dx, dy, color))| {
                 svg()
                     .path(CLOUD_GLYPH)
                     .absolute()
-                    .left(px(inset))
+                    .left(px(inset + dx))
                     .top(px(inset + dy))
                     .size(px(glyph))
                     .text_color(color)
@@ -719,20 +727,34 @@ mod tests {
     }
 
     /// Over an icon the mark is one glyph in the text colour; over a picture, a white glyph
-    /// over its soft black shadow.
+    /// over its faint black halo.
     #[test]
     fn the_cloud_mark_reads_over_icons_and_pictures() {
         for dark in [false, true] {
             let palette = theme::palette_for(dark);
             assert_eq!(
                 super::cloud_layers(super::Backdrop::Icon, &palette),
-                [(0., palette.text)]
+                [(0., 0., palette.text)]
             );
             let picture = super::cloud_layers(super::Backdrop::Picture, &palette);
-            assert_eq!(picture.len(), 2);
-            assert_eq!(picture[1], (0., gpui_kit::white()));
-            assert_eq!(picture[0].0, theme::CLOUD_SHADOW_OFFSET);
-            assert_eq!(picture[0].1.a, theme::CLOUD_SHADOW_OPACITY);
+            let (white, halo) = picture.split_last().unwrap();
+            assert_eq!(*white, (0., 0., gpui_kit::white()));
+            // Eight around, one below, all faint black: a halo, not a disc.
+            assert_eq!(halo.len(), 9);
+            let d = theme::CLOUD_HALO_OFFSET;
+            for dx in [-d, 0., d] {
+                for dy in [-d, 0., d] {
+                    let found = halo.iter().any(|l| (l.0, l.1) == (dx, dy));
+                    assert_eq!(found, (dx, dy) != (0., 0.), "({dx}, {dy})");
+                }
+            }
+            assert!(
+                halo.iter()
+                    .any(|l| (l.0, l.1) == (0., theme::CLOUD_SHADOW_OFFSET))
+            );
+            for (_, _, color) in halo {
+                assert_eq!(*color, gpui_kit::black().alpha(theme::CLOUD_HALO_OPACITY));
+            }
         }
     }
 

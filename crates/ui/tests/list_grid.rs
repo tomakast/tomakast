@@ -684,10 +684,14 @@ fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(marks.len(), 1, "one mark: {marks:?}");
-    // Over a picture: the white cloud over its shadow, two glyphs.
-    assert!(bounds_of(cx, ("in-cloud-glyph", 0)).is_some());
-    assert!(bounds_of(cx, ("in-cloud-glyph", 1)).is_some());
-    assert!(bounds_of(cx, ("in-cloud-glyph", 2)).is_none());
+    // Over a picture: the white cloud over its halo, eight copies around it and one below.
+    for ix in 0..10 {
+        assert!(
+            bounds_of(cx, ("in-cloud-glyph", ix)).is_some(),
+            "glyph {ix}"
+        );
+    }
+    assert!(bounds_of(cx, ("in-cloud-glyph", 10)).is_none());
     let mark = marks[0];
     assert!(
         mark.left() >= tile.left() && mark.top() >= tile.top(),
@@ -1307,4 +1311,63 @@ fn the_selected_tile_lies_on_an_opaque_card(cx: &mut TestAppContext) {
             .any(|id| format!("{id:?}").contains("tile-ring")),
         "{path:?}"
     );
+}
+
+/// A wide (2:1) and a tall (1:2) thumbnail of files not downloaded, in a grid.
+fn push_grid_in_cloud() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[Some(2.0), Some(0.5)]);
+    for row in &mut rows {
+        row.icon = Some(Icon::InCloud(Box::new(Icon::File(png()))));
+    }
+    push(ListLayout::Grid { columns: 3 }, rows)
+}
+
+/// In a grid the cloud mark is on the corner of the picture as drawn (fitted into its
+/// square), not of the square, and inside the picture on every side.
+#[gpui_kit::test]
+fn a_grid_cloud_mark_sits_on_the_pictures_corner(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_grid_in_cloud).with_view_events(nothing),
+    );
+    settle(cx);
+    let w = window(cx);
+    let marks = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_label("Not downloaded")
+                .iter()
+                .map(|m| m.bounds())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(marks.len(), 2, "one mark each: {marks:?}");
+    for (ix, aspect) in [(0, 2.0f32), (1, 0.5)] {
+        let square = bounds_of(cx, ("tile-image", ix)).expect("the image");
+        let side = square.size.width;
+        let (pw, ph) = match aspect >= 1. {
+            true => (side, side / aspect),
+            false => (side * aspect, side),
+        };
+        let drawn = gpui_kit::Bounds::centered_at(square.center(), gpui_kit::size(pw, ph));
+        let mark = marks
+            .iter()
+            .copied()
+            .find(|m| square.contains(&m.center()))
+            .expect("the mark on this picture");
+        assert!(
+            mark.left() >= drawn.left() - gpui_kit::px(1.)
+                && mark.top() >= drawn.top() - gpui_kit::px(1.),
+            "{aspect}: {mark:?} in {drawn:?}"
+        );
+        assert!(
+            near(mark.right(), drawn.right()),
+            "{aspect}: {mark:?} in {drawn:?}"
+        );
+        assert!(
+            near(mark.bottom(), drawn.bottom()),
+            "{aspect}: {mark:?} in {drawn:?}"
+        );
+    }
 }

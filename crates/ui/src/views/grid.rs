@@ -11,7 +11,7 @@ use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::theme::{self, Palette};
 use crate::views::{
-    self,
+    self, Backdrop,
     growth::{Growth, grown_by},
     tiles::Tile,
 };
@@ -159,10 +159,6 @@ fn picture(
     progress: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let spec = IconSpec {
-        icon: image,
-        monogram: caption,
-    };
     let side = grown_by(theme::IMAGE_SIZE, progress);
     let inset = (side - theme::IMAGE_SIZE) / 2.;
     // The picture as drawn, in the square.
@@ -187,6 +183,26 @@ fn picture(
             .h(px(at.h))
             .shadow(theme::selected_tile_shadow(progress))
     });
+    // A thumbnail's cloud mark on the picture's corner, not the square's; no larger than the
+    // picture.
+    let (image, mark) = match (image, drawn) {
+        (Some(Icon::InCloud(inner)), Some(at)) => {
+            let size = (side * theme::CLOUD_MARK_FRACTION).min(at.w).min(at.h);
+            let mark = div()
+                .absolute()
+                .left(px(at.x))
+                .top(px(at.y))
+                .w(px(at.w))
+                .h(px(at.h))
+                .child(views::cloud_mark(size, Backdrop::Picture, palette));
+            (Some(&**inner), Some(mark))
+        }
+        _ => (image, None),
+    };
+    let spec = IconSpec {
+        icon: image,
+        monogram: caption,
+    };
     // Its gap clear: nothing is next to the picture, and the tile's highlight shows through.
     let ring = drawn
         .filter(|_| selected)
@@ -209,6 +225,7 @@ fn picture(
             Some(_) => views::picture_element(spec, side, palette),
             None => views::icon_element(spec, side, palette),
         })
+        .children(mark)
         .into_any_element()
 }
 
