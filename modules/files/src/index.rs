@@ -17,6 +17,7 @@ use tomakast_core::{Scripts, TextKeys};
 
 use crate::cloud::{forbid_downloads_on_this_thread, is_dataless};
 use crate::icloud::CloudRoot;
+use crate::kinds::{FileKind, kind_of_name};
 use crate::rules::Rules;
 use crate::search::NameKeys;
 
@@ -33,6 +34,11 @@ const NO_PARENT: EntryId = EntryId::MAX;
 pub(crate) struct Entry {
     pub(crate) keys: NameKeys,
     pub(crate) mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub(crate) size: u64,
+    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
+    pub(crate) created: Option<i64>,
+    pub(crate) kind: FileKind,
     name_at: u32,
     name_len: u32,
     parent: EntryId,
@@ -67,6 +73,12 @@ pub struct EntryView<'a> {
     pub is_dir: bool,
     /// Modification time in whole seconds since the Unix epoch.
     pub mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub size: u64,
+    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
+    pub created: Option<i64>,
+    /// `Folder` for every folder, packages included.
+    pub kind: FileKind,
     /// 0 for a root.
     pub depth: u16,
     /// Not downloaded from iCloud (dataless) at the last walk or upsert.
@@ -75,27 +87,33 @@ pub struct EntryView<'a> {
 
 /// What the index keeps of a path's metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Kind {
+pub(crate) struct Meta {
     pub(crate) is_dir: bool,
     /// Modification time in whole seconds since the Unix epoch.
     pub(crate) mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub(crate) size: u64,
+    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
+    pub(crate) created: Option<i64>,
     /// Not downloaded from iCloud (dataless).
     pub(crate) cloud: bool,
 }
 
-impl Kind {
-    /// The kind of a path from its own metadata (a link not followed).
-    pub(crate) fn of(meta: &Metadata) -> Kind {
-        Kind {
+impl Meta {
+    /// The metadata of a path from its own (a link not followed).
+    pub(crate) fn of(meta: &Metadata) -> Meta {
+        Meta {
             is_dir: meta.is_dir(),
             mtime: mtime_secs(meta),
+            size: size_of(meta),
+            created: created_secs(meta),
             cloud: is_dataless(meta),
         }
     }
 }
 
 /// A path found by the walker, before it is inserted.
-pub(crate) type Found = (PathBuf, Kind);
+pub(crate) type Found = (PathBuf, Meta);
 
 /// What `upsert` of a path amounts to, worked out without changing the index (see
 /// [`FileIndex::plan`]).
@@ -138,7 +156,14 @@ pub struct FileIndex {
 
 /// The start of a snapshot file, its format version and the size of its head.
 const SNAPSHOT_MAGIC: &[u8] = b"TKFILES\0";
-const SNAPSHOT_VERSION: u32 = 2;
+const SNAPSHOT_VERSION: u32 = 3;
+
+/// A creation time the snapshot stores for "none".
+const NO_TIME: i64 = i64::MIN;
+
+/// The fewest bytes of one snapshot entry: parent, flags, mtime, size, created, kind and name
+/// length (a name of no bytes).
+const SNAPSHOT_ENTRY_MIN: usize = 4 + 1 + 8 + 8 + 8 + 1 + 4;
 const SNAPSHOT_HEAD: usize = 8 + 4 + 8 + 4;
 
 /// Little-endian reads off the front of a byte slice; `None` past its end.
@@ -242,7 +267,7 @@ impl FileIndex {
         for f in &order {
             let walked = &batch.found[*f as usize];
             let path = Path::new(os_str(bytes(f)));
-            index.insert_keyed(path, walked.kind, NameKeys::default());
+            index.insert_keyed(path, walked.meta, NameKeys::default());
         }
         drop(order);
         drop(batch);
@@ -279,6 +304,9 @@ impl FileIndex {
             out.extend_from_slice(&parent.to_le_bytes());
             out.push(u8::from(e.is_dir) | u8::from(e.cloud) << 1);
             out.extend_from_slice(&e.mtime.to_le_bytes());
+            out.extend_from_slice(&e.size.to_le_bytes());
+            out.extend_from_slice(&e.created.unwrap_or(NO_TIME).to_le_bytes());
+            out.push(e.kind as u8);
             out.extend_from_slice(&(name.len() as u32).to_le_bytes());
             out.extend_from_slice(name);
             position[id] = count;
@@ -301,7 +329,7 @@ impl FileIndex {
         let count = r.u32()? as usize;
         let mut index = FileIndex::titled(rules);
         // At most what the bytes can hold: a damaged count must not reserve gigabytes.
-        let room = count.min(r.0.len() / 17);
+        let room = count.min(r.0.len() / SNAPSHOT_ENTRY_MIN);
         index.entries.reserve_exact(room);
         index.by_name.reserve(room);
         // The folders' paths by snapshot position, for their children's paths.
@@ -311,6 +339,9 @@ impl FileIndex {
             let flags = r.u8()?;
             let (is_dir, cloud) = (flags & 1 != 0, flags & 2 != 0);
             let mtime = r.i64()?;
+            let size = r.u64()?;
+            let created = Some(r.i64()?).filter(|&t| t != NO_TIME);
+            let file_kind = FileKind::from_u8(r.u8()?)?;
             let len = r.u32()? as usize;
             let name = os_str(r.take(len)?);
             let path = match parent {
@@ -321,12 +352,15 @@ impl FileIndex {
             if parent != NO_PARENT && path.parent().and_then(|p| index.dirs.get(p)).is_none() {
                 return None;
             }
-            let kind = Kind {
+            let meta = Meta {
                 is_dir,
                 mtime,
+                size,
+                created,
                 cloud,
             };
-            index.insert_keyed(&path, kind, NameKeys::default())?;
+            let id = index.insert_keyed(&path, meta, NameKeys::default())?;
+            index.entries[id as usize].kind = file_kind;
             dir_paths.push(is_dir.then_some(path));
         }
         if !r.0.is_empty() {
@@ -427,6 +461,9 @@ impl FileIndex {
             name: self.name(e),
             is_dir: e.is_dir,
             mtime: e.mtime,
+            size: e.size,
+            created: e.created,
+            kind: e.kind,
             depth: e.depth,
             cloud: e.cloud,
         }
@@ -532,9 +569,9 @@ impl FileIndex {
             let Ok(m) = std::fs::symlink_metadata(ancestor) else {
                 return Upsert::Nothing;
             };
-            found.push((ancestor.to_path_buf(), Kind::of(&m)));
+            found.push((ancestor.to_path_buf(), Meta::of(&m)));
         }
-        found.push((path.to_path_buf(), Kind::of(&meta)));
+        found.push((path.to_path_buf(), Meta::of(&meta)));
         if meta.is_dir() {
             found.extend(walk_contents(path, rules));
         }
@@ -672,27 +709,29 @@ impl FileIndex {
 
     /// Adds the path, or refreshes it when indexed; a file that became a folder (or back)
     /// replaces the entry.
-    fn insert(&mut self, path: &Path, kind: Kind) {
+    fn insert(&mut self, path: &Path, meta: Meta) {
         if let Some(id) = self.find(path) {
             let e = &mut self.entries[id as usize];
-            if e.is_dir == kind.is_dir {
-                e.mtime = kind.mtime;
-                e.cloud = kind.cloud;
+            if e.is_dir == meta.is_dir {
+                e.mtime = meta.mtime;
+                e.size = meta.size;
+                e.created = meta.created;
+                e.cloud = meta.cloud;
                 return;
             }
             self.remove(path);
         }
-        self.insert_new(path, kind);
+        self.insert_new(path, meta);
     }
 
     /// Adds a path known to be absent; its folder, if indexed, is already in `dirs`.
-    fn insert_new(&mut self, path: &Path, kind: Kind) {
+    fn insert_new(&mut self, path: &Path, meta: Meta) {
         let title = match self.slot_of(path) {
             (NO_PARENT, _) => self.titles.get(path).map(OsString::as_os_str),
             _ => None,
         };
         let (keys, text) = NameKeys::new(title.unwrap_or(shown_name(path)));
-        if let Some(id) = self.insert_keyed(path, kind, keys)
+        if let Some(id) = self.insert_keyed(path, meta, keys)
             && let Some(text) = text
         {
             self.texts.insert(id, text);
@@ -700,12 +739,14 @@ impl FileIndex {
     }
 
     /// `insert_new` with the name's keys given; `None` when the names no longer fit.
-    fn insert_keyed(&mut self, path: &Path, kind: Kind, keys: NameKeys) -> Option<EntryId> {
-        let Kind {
+    fn insert_keyed(&mut self, path: &Path, meta: Meta, keys: NameKeys) -> Option<EntryId> {
+        let Meta {
             is_dir,
             mtime,
+            size,
+            created,
             cloud,
-        } = kind;
+        } = meta;
         let (parent, name) = self.slot_of(path);
         let name = os_bytes(name);
         let (Ok(name_at), Ok(name_len)) =
@@ -744,6 +785,13 @@ impl FileIndex {
         self.entries.push(Entry {
             keys,
             mtime,
+            size,
+            created,
+            kind: if is_dir {
+                FileKind::Folder
+            } else {
+                kind_of_name(os_str(name))
+            },
             name_at,
             name_len,
             parent,
@@ -797,7 +845,7 @@ struct Batch {
 struct Walked {
     at: usize,
     len: usize,
-    kind: Kind,
+    meta: Meta,
 }
 
 impl Batch {
@@ -806,7 +854,7 @@ impl Batch {
         self.found.push(Walked {
             at: self.paths.len(),
             len: bytes.len(),
-            kind: kind_of(entry),
+            meta: meta_of(entry),
         });
         self.paths.extend_from_slice(bytes);
     }
@@ -837,17 +885,33 @@ fn walk_contents(dir: &Path, rules: &Rules) -> Vec<Found> {
 }
 
 fn found_of(entry: &ignore::DirEntry) -> Found {
-    (entry.path().to_path_buf(), kind_of(entry))
+    (entry.path().to_path_buf(), meta_of(entry))
 }
 
-/// Whether the entry is a folder, its modification time and whether it is dataless.
-fn kind_of(entry: &ignore::DirEntry) -> Kind {
+/// Whether the entry is a folder, its modification and creation times, its size and whether
+/// it is dataless.
+fn meta_of(entry: &ignore::DirEntry) -> Meta {
     let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
     let meta = entry.metadata().ok();
-    Kind {
+    Meta {
         is_dir,
         mtime: meta.as_ref().map_or(0, mtime_secs),
+        size: meta.as_ref().map_or(0, size_of),
+        created: meta.as_ref().and_then(created_secs),
         cloud: meta.as_ref().is_some_and(is_dataless),
+    }
+}
+
+/// The size of a file; 0 for a folder.
+fn size_of(meta: &Metadata) -> u64 {
+    if meta.is_dir() { 0 } else { meta.len() }
+}
+
+/// The creation time in whole seconds since the Unix epoch; `None` where the system keeps none.
+fn created_secs(meta: &Metadata) -> Option<i64> {
+    match meta.created().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(d) => Some(d.as_secs() as i64),
+        Err(e) => Some(-(e.duration().as_secs() as i64)),
     }
 }
 
@@ -1358,6 +1422,57 @@ mod tests {
         // Version 1 had no dataless flags and could hold the insides of packages.
         bytes[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
         assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
+        // Version 2 had no size, creation time or kind: a hand-built one is refused too.
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(SNAPSHOT_MAGIC);
+        v2.extend_from_slice(&2u32.to_le_bytes());
+        v2.extend_from_slice(&7u64.to_le_bytes());
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.extend_from_slice(&NO_PARENT.to_le_bytes());
+        v2.push(1);
+        v2.extend_from_slice(&0i64.to_le_bytes());
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.push(b'/');
+        assert!(FileIndex::from_snapshot(&v2, 7, &rules).is_none());
+    }
+
+    #[test]
+    fn walk_records_size_created_and_kind() {
+        let tmp = crate::tempdir();
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hello").unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let file = idx.entry(idx.id_of(&tmp.path().join("a.txt")).unwrap());
+        assert_eq!((file.size, file.kind), (5, FileKind::TextCode));
+        #[cfg(target_os = "macos")]
+        assert!(file.created.is_some());
+        let dir = idx.entry(idx.id_of(&tmp.path().join("d")).unwrap());
+        assert_eq!((dir.size, dir.kind), (0, FileKind::Folder));
+    }
+
+    #[test]
+    fn snapshot_v3_round_trips_size_created_kind() {
+        let tmp = crate::tempdir();
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        fs::write(tmp.path().join("d/a.pdf"), b"12345678").unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let back = FileIndex::from_snapshot(&idx.to_snapshot(7), 7, &rules).unwrap();
+        for name in ["d", "d/a.pdf"] {
+            let p = tmp.path().join(name);
+            let (a, b) = (
+                idx.entry(idx.id_of(&p).unwrap()),
+                back.entry(back.id_of(&p).unwrap()),
+            );
+            assert_eq!(
+                (a.size, a.created, a.kind),
+                (b.size, b.created, b.kind),
+                "{name}"
+            );
+        }
+        let pdf = back.entry(back.id_of(&tmp.path().join("d/a.pdf")).unwrap());
+        assert_eq!((pdf.size, pdf.kind), (8, FileKind::Pdf));
     }
 
     #[test]

@@ -30,7 +30,7 @@ use tomakast_core::settings::{FilesSettings, Settings};
 
 use crate::cloud::forbid_downloads_on_this_thread;
 use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
-use crate::index::{FileIndex, Kind, Upsert};
+use crate::index::{FileIndex, Meta, Upsert};
 use crate::rules::{Coverage, Rules};
 
 /// A batch is applied at the latest this long after its first event, even while events keep
@@ -966,11 +966,11 @@ fn folder_watcher(tx: Sender<Msg>) -> Option<RecommendedWatcher> {
 
 /// The kind of the folder at `path` from its own metadata; `None` when it is gone or no longer
 /// a folder.
-fn folder_kind(path: &Path) -> Option<Kind> {
+fn folder_kind(path: &Path) -> Option<Meta> {
     std::fs::symlink_metadata(path)
         .ok()
         .filter(|meta| meta.is_dir())
-        .map(|meta| Kind::of(&meta))
+        .map(|meta| Meta::of(&meta))
 }
 
 /// Watches the config file's folder (editors replace the file by a rename) for changes of the

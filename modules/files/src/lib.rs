@@ -9,6 +9,7 @@
 mod cloud;
 pub mod icloud;
 pub mod index;
+pub mod kinds;
 pub mod live;
 pub mod mime;
 pub mod names;
