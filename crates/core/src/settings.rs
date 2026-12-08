@@ -241,6 +241,7 @@ pub struct Settings {
     /// How the launcher behaves when it is shown and hidden (`[launcher]`).
     pub launcher: LauncherSettings,
     pub files: FilesSettings,
+    pub calendar: CalendarSettings,
 }
 
 /// A font family setting: the family the launcher bundles, the desktop's, or a family by name.
@@ -462,6 +463,54 @@ impl Default for FilesSettings {
     }
 }
 
+/// The `[calendar]` table: the next-event suggestion, the subscribed calendars and the ones
+/// left out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CalendarSettings {
+    /// Minutes before start the next event shows; `None`: off.
+    pub next_event: Option<u32>,
+    /// Secret: a link grants read access to a calendar.
+    pub links: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+/// Counts the links, never shows them.
+impl std::fmt::Debug for CalendarSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CalendarSettings")
+            .field("next_event", &self.next_event)
+            .field("links", &self.links.len())
+            .field("hidden", &self.hidden)
+            .finish()
+    }
+}
+
+impl Default for CalendarSettings {
+    fn default() -> CalendarSettings {
+        CalendarSettings {
+            next_event: Some(30),
+            links: Vec::new(),
+            hidden: Vec::new(),
+        }
+    }
+}
+
+/// `[calendar] next_event`: `off` is `Some(None)`, `1h` is `Some(Some(60))`, anything else
+/// `None`.
+pub fn parse_next_event(s: &str) -> Option<Option<u32>> {
+    match s {
+        "off" => Some(None),
+        "5m" => Some(Some(5)),
+        "10m" => Some(Some(10)),
+        "15m" => Some(Some(15)),
+        "30m" => Some(Some(30)),
+        "1h" => Some(Some(60)),
+        "2h" => Some(Some(120)),
+        "4h" => Some(Some(240)),
+        _ => None,
+    }
+}
+
 /// One tile of the user's Home: a widget, optionally a size of the user's choosing, and the
 /// widget's own settings (a city, units).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,6 +540,7 @@ impl Default for Settings {
             text: TextSettings::default(),
             launcher: LauncherSettings::default(),
             files: FilesSettings::default(),
+            calendar: CalendarSettings::default(),
         }
     }
 }
@@ -570,6 +620,10 @@ impl Settings {
                     settings.launcher.screen =
                         ScreenChoice::parse(&s).expect("a valid value parses");
                 }
+                (["calendar", "next_event"], toml::Value::String(s)) => {
+                    settings.calendar.next_event =
+                        parse_next_event(&s).expect("a valid value parses");
+                }
                 (["launcher", "history"], toml::Value::Boolean(on)) => {
                     settings.launcher.history = on;
                 }
@@ -607,6 +661,7 @@ impl Settings {
         };
         settings.home = home_entries(file.remove("home"));
         settings.files = files_settings(file.remove("files"));
+        calendar_lists(&mut settings.calendar, file.remove("calendar"));
         Ok(settings)
     }
 }
@@ -922,6 +977,31 @@ fn files_settings(raw: Option<toml::Value>) -> FilesSettings {
         }
     }
     settings
+}
+
+/// The array keys of `[calendar]`; `next_event` is read with the schema's keys. A value of the
+/// wrong type is skipped with a warning, as in `[files]`. A link is never put in a log line.
+fn calendar_lists(settings: &mut CalendarSettings, raw: Option<toml::Value>) {
+    let Some(toml::Value::Table(table)) = raw else {
+        return;
+    };
+    for (key, value) in table {
+        let target = match key.as_str() {
+            "links" => &mut settings.links,
+            "hidden" => &mut settings.hidden,
+            _ => continue,
+        };
+        match value {
+            toml::Value::Array(list) => match strings(list) {
+                Some(list) => *target = list,
+                None => tracing::warn!(key, "ignoring [calendar] entry: not an array of strings"),
+            },
+            other => {
+                let kind = other.type_str();
+                tracing::warn!(key, kind, "ignoring [calendar] entry: wrong type");
+            }
+        }
+    }
 }
 
 fn strings(list: Vec<toml::Value>) -> Option<Vec<String>> {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, ClipboardItem, Context, Window, WindowHandle};
 use tomakast_core::{CoreUpdate, Effect, RequestId, Toast, ToastKind, View, ViewId};
 
-use crate::launcher_view::LauncherView;
+use crate::launcher_view::{LauncherView, error_toast};
 use crate::views::ViewState;
 
 /// A module-owned view pushed above the root list.
@@ -278,6 +278,16 @@ impl RequestLedger {
         self.requests.get(&request).map(|p| p.window)
     }
 
+    /// The module that `request` went to.
+    pub(crate) fn provider_of(&self, request: RequestId) -> Option<String> {
+        self.requests.get(&request).map(|p| p.provider.clone())
+    }
+
+    /// The pushed view that issued `request`; `None` for the root list or no such request.
+    pub(crate) fn view_of(&self, request: RequestId) -> Option<u64> {
+        self.requests.get(&request).and_then(|p| p.view)
+    }
+
     fn claim(&mut self, request: RequestId) -> Option<Pending> {
         self.requests.remove(&request)
     }
@@ -361,16 +371,21 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
             let owner = (provider.as_str(), module_instance);
             apply_effects(launcher, origin, owner, Some(&view), effects, cx);
         }
-        CoreUpdate::ActionFailed { request, message } => match origin(launcher, request) {
-            Some(Origin::Window { number, .. }) => {
-                tracing::warn!(error = %message, "action failed");
-                if let Some(window) = current(launcher, number) {
-                    update_window(window, cx, |host, _, cx| host.show_error_toast(message, cx));
+        CoreUpdate::ActionFailed { request, message } => {
+            let provider = launcher.ledger().borrow().provider_of(request);
+            match origin(launcher, request) {
+                Some(Origin::Window { number, .. }) => {
+                    tracing::warn!(error = %message, "action failed");
+                    if let Some(window) = current(launcher, number) {
+                        update_window(window, cx, |host, _, cx| {
+                            host.show_toast_from(provider.as_deref(), error_toast(message), cx)
+                        });
+                    }
                 }
+                Some(Origin::Daemon) => tracing::error!("action failed: {message}"),
+                None => tracing::warn!(error = %message, "action of a closed window failed"),
             }
-            Some(Origin::Daemon) => tracing::error!("action failed: {message}"),
-            None => tracing::warn!(error = %message, "action of a closed window failed"),
-        },
+        }
         CoreUpdate::ModuleEffects {
             provider,
             module_instance,
@@ -381,7 +396,10 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
             apply_unsolicited(launcher, (&provider, module_instance), effects, cx);
         }
         CoreUpdate::ViewFailed {
-            request, message, ..
+            request,
+            provider,
+            message,
+            ..
         } => {
             tracing::warn!(error = %message, "view event failed");
             if let Some(Origin::Window {
@@ -392,7 +410,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
             {
                 update_window(window, cx, |host, _, cx| {
                     if host.has_view(instance) {
-                        host.show_error_toast(message, cx);
+                        host.show_toast_from(Some(&provider), error_toast(message), cx);
                     }
                 });
             }
@@ -445,7 +463,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
 /// What the launcher shows when a module copies text in answer to the user.
 const COPIED: &str = "Copied to clipboard";
 
-fn copied_toast() -> Toast {
+pub(crate) fn copied_toast() -> Toast {
     Toast {
         kind: ToastKind::Success,
         title: COPIED.into(),
@@ -506,10 +524,10 @@ fn apply_effects(
             Effect::CopyText(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 // The launcher's own word for it: no module's name before it, and the same
-                // for every module.
+                // for every module. It is the module's toast, so it ends its progress toast.
                 if let Some(target) = window {
                     update_window(target, cx, |host, _, cx| {
-                        host.show_toast(copied_toast(), cx)
+                        host.show_toast_from(Some(provider), copied_toast(), cx)
                     });
                 }
             }
@@ -557,7 +575,9 @@ fn apply_effects(
                 let target = if daemon { launcher.window() } else { window };
                 match target {
                     Some(target) => {
-                        update_window(target, cx, |host, _, cx| host.show_toast(toast, cx));
+                        update_window(target, cx, |host, _, cx| {
+                            host.show_toast_from(Some(provider), toast, cx)
+                        });
                     }
                     None if daemon => tracing::info!(title = %toast.title, "toast with no window"),
                     None => tracing::debug!(effect = "Toast", "effect without a window ignored"),
@@ -617,7 +637,9 @@ fn apply_unsolicited(
                 });
             }
             Effect::Toast(toast) if window.is_some() => {
-                on(window, cx, |host, _, cx| host.show_toast(toast, cx));
+                on(window, cx, |host, _, cx| {
+                    host.show_toast_from(Some(provider), toast, cx)
+                });
             }
             Effect::PopView
             | Effect::CloseWindow

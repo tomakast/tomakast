@@ -210,7 +210,7 @@ fn reasons(
 }
 
 /// `text` with its first letter in capitals.
-fn capitalized(text: &str) -> String {
+pub(super) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()

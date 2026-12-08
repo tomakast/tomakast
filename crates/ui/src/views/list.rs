@@ -8,8 +8,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, point,
+    px, uniform_list,
 };
 use tomakast_core::{
     ListLayout, ListRow, ListView, Matcher, Pattern, Scripts, SearchMode, TextKeys, View,
@@ -41,6 +41,8 @@ pub(crate) struct ListState {
     layout: ListLayout,
     /// Scrolls the tile rows of a grid, which are its children.
     grid_scroll: ScrollHandle,
+    /// Scrolls the detail pane; back to the top when the selection moves to another row.
+    detail_scroll: ScrollHandle,
     matcher: Matcher,
     /// Match keys of the row titles, rebuilt by `reindex` when the rows change.
     row_keys: Vec<TextKeys>,
@@ -73,6 +75,7 @@ impl ListState {
             scroll: UniformListScrollHandle::new(),
             layout: view.layout,
             grid_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             matcher: Matcher::new(),
             row_keys: Vec::new(),
             row_scripts: Scripts::default(),
@@ -162,15 +165,17 @@ impl ListState {
             self.lines.push(Line::Row(visible_ix));
         }
         let previous = self.selected;
-        self.selected = match keep {
+        let kept = keep.and_then(|id| self.visible.iter().position(|&ix| view.rows[ix].id == id));
+        self.selected = match (keep, kept) {
+            (_, Some(ix)) => ix,
             // The kept row is gone: stay at the same place, clamped to the new length.
-            Some(id) => self
-                .visible
-                .iter()
-                .position(|&ix| view.rows[ix].id == id)
-                .unwrap_or_else(|| previous.min(self.visible.len().saturating_sub(1))),
-            None => 0,
+            (Some(_), None) => previous.min(self.visible.len().saturating_sub(1)),
+            (None, None) => 0,
         };
+        // The same row stays where the user read it; another one starts at its top.
+        if kept.is_none() {
+            self.reset_detail_scroll();
+        }
         self.scroll_to_selected(ScrollStrategy::Top);
     }
 
@@ -247,8 +252,15 @@ impl ListState {
     }
 
     fn select(&mut self, ix: usize) {
+        if ix != self.selected {
+            self.reset_detail_scroll();
+        }
         self.selected = ix;
         self.scroll_to_selected(ScrollStrategy::Nearest);
+    }
+
+    fn reset_detail_scroll(&self) {
+        self.detail_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     fn scroll_to_selected(&self, strategy: ScrollStrategy) {
@@ -389,10 +401,25 @@ pub(crate) fn render(
     if !view.show_detail {
         return main.into_any_element();
     }
-    let source = state
-        .selected_row(view)
+    let selected = state.selected_row(view);
+    let source = selected
         .and_then(|row| row.detail_markdown.clone())
         .unwrap_or_default();
+    let fields = selected.and_then(|row| {
+        views::detail_fields(&row.detail_fields, !source.trim().is_empty(), &links, cx)
+    });
+    // A row with fields has its title above them, as a markdown heading would show it.
+    let title = selected
+        .filter(|row| !row.detail_fields.is_empty())
+        .map(|row| {
+            markdown::heading(1)
+                .id("list-detail-title")
+                .role(Role::Heading)
+                .aria_label(row.title.clone())
+                .test_support()
+                .mb(px(theme::VIEW_GAP))
+                .child(row.title.clone())
+        });
     let detail = div()
         .id("list-detail")
         .role(Role::Document)
@@ -404,7 +431,11 @@ pub(crate) fn render(
         .text_size(theme::text(theme::BODY_TEXT_SIZE))
         .border_l_1()
         .border_color(palette.divider)
-        .overflow_hidden()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&state.detail_scroll)
+        .children(title)
+        .children(fields)
         .child(markdown::render_with(&source, links, cx));
     div()
         .flex()

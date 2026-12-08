@@ -77,6 +77,7 @@ fn push_detail_with_actions() -> anyhow::Result<Vec<Effect>> {
         id: ViewId("fake/detail".into()),
         title: "Detail".into(),
         markdown: "Body".into(),
+        fields: Vec::new(),
         metadata: Vec::new(),
         actions: vec![
             Action {
@@ -98,6 +99,7 @@ fn push_detail() -> anyhow::Result<Vec<Effect>> {
         id: ViewId("fake/detail".into()),
         title: "Detail".into(),
         markdown: "# Heading\n\nHello **world** <b>x</b>".into(),
+        fields: Vec::new(),
         metadata: vec![
             ("Size".into(), "12 MB".into()),
             ("Kind".into(), "Folder".into()),

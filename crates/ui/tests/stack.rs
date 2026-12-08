@@ -10,15 +10,15 @@ use std::time::Duration;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, BorrowAppContext as _, Bounds, Pixels, QuitMode, Role,
-    TestAppContext,
+    ScrollDelta, TestAppContext, point, px,
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, CoreUpdate, DetailView, Effect, Item, ItemId, ItemKind, ListRow, ListView, LocalNow,
-    RankWeights, ReadingKind, ScratchpadView, SearchMode, Toast, ToastKind, View, ViewEvent,
-    ViewId,
+    Core, CoreUpdate, DetailField, DetailView, Effect, Icon, Item, ItemId, ItemKind, ListRow,
+    ListView, LocalNow, RankWeights, ReadingKind, ScratchpadView, SearchMode, Toast, ToastKind,
+    View, ViewEvent, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
 
@@ -57,6 +57,7 @@ fn row(id: &str, title: &str, section: Option<&str>) -> ListRow {
         icon: None,
         accessories: Vec::new(),
         detail_markdown: Some(format!("About {title}")),
+        detail_fields: Vec::new(),
         actions: vec![Action {
             id: "pick".into(),
             title: "Pick".into(),
@@ -787,7 +788,8 @@ fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
         },
     );
 
-    cx.executor().advance_clock(Duration::from_secs(60));
+    // It stays past any other toast's time, up to its 60 s.
+    cx.executor().advance_clock(Duration::from_secs(59));
     cx.run_until_parked();
     let shown = toast(cx).expect("a progress toast");
     assert!(shown.starts_with("Syncing"), "toast: {shown:?}");
@@ -811,6 +813,265 @@ fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
         },
     );
     assert_eq!(toast(cx).as_deref(), Some("Synced"));
+}
+
+fn toast_of(kind: ToastKind, title: &str) -> Effect {
+    Effect::Toast(Toast {
+        kind,
+        title: title.into(),
+        message: None,
+    })
+}
+
+/// A module's progress toast on a screen kept on hide; returns the module's instance.
+fn progress_then_hide(cx: &mut TestAppContext) -> u64 {
+    let (_core, module_instance) = progress_shown(cx);
+    hide_launcher(cx);
+    module_instance
+}
+
+/// A module's progress toast, on a screen to be kept on hide; returns the core and the
+/// module's instance.
+fn progress_shown(cx: &mut TestAppContext) -> (Rc<RefCell<Core>>, u64) {
+    let core = setup(cx, FakeModule::new(items(), nothing));
+    set_pop_to_root(cx, KEEP);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    let module_instance = core.borrow().module_instance("fake").unwrap();
+    hand(
+        cx,
+        CoreUpdate::ActionDone {
+            request,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Progress, "Refreshing calendars")],
+        },
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+    (core, module_instance)
+}
+
+fn work_ends(cx: &mut TestAppContext, module_instance: u64) {
+    hand(
+        cx,
+        CoreUpdate::ModuleEffects {
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
+        },
+    );
+}
+
+/// Hidden and shown again while the work runs: the progress toast is still there, and the
+/// end replaces it.
+#[gpui_kit::test]
+fn a_progress_toast_outlives_a_hide(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+    work_ends(cx, module_instance);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// The work ends while the launcher is hidden: the toast that ends it replaces the progress
+/// toast on the kept screen, and shows at the show while it lasts.
+#[gpui_kit::test]
+fn a_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// An action of the kept screen that fails while hidden: its error toast replaces the
+/// progress toast, as it would in the open window.
+#[gpui_kit::test]
+fn a_failure_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let (core, _) = progress_shown(cx);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    hide_launcher(cx);
+    hand(
+        cx,
+        CoreUpdate::ActionFailed {
+            request,
+            message: "Cannot refresh".into(),
+        },
+    );
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Cannot refresh"));
+}
+
+/// A tile's own toast while hidden lands on the kept screen, like a module's.
+#[gpui_kit::test]
+fn a_tile_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    hand(
+        cx,
+        CoreUpdate::WidgetEffects {
+            request: None,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
+        },
+    );
+    show(cx);
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+}
+
+/// A reply for a view popped before the hide is dropped whole, its toast too, as in the open
+/// window.
+#[gpui_kit::test]
+fn a_reply_for_a_popped_view_while_hidden_has_no_toast(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_module_list).with_view_events(noisy_reply);
+    let core = pushed(cx, module);
+    set_pop_to_root(cx, KEEP);
+    type_text(cx, "a");
+    press(cx, "escape");
+    hide_launcher(cx);
+    deliver(cx, &core);
+    show(cx);
+    assert_eq!(toast(cx), None);
+}
+
+/// A toast that came while hidden runs its time out hidden, too.
+#[gpui_kit::test]
+fn a_toast_while_hidden_expires_hidden(cx: &mut TestAppContext) {
+    let module_instance = progress_then_hide(cx);
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    show(cx);
+    assert_eq!(toast(cx), None);
+}
+
+/// Nothing ends the work (the module failed on the way): the progress toast goes after 60 s.
+#[gpui_kit::test]
+fn a_progress_toast_that_nothing_ends_goes_after_a_minute(cx: &mut TestAppContext) {
+    progress_shown(cx);
+    cx.executor().advance_clock(Duration::from_secs(59));
+    cx.run_until_parked();
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(toast(cx), None);
+}
+
+/// `provider`'s own toast, sent with no request.
+fn module_toast(cx: &mut TestAppContext, provider: &str, module_instance: u64, toast: Effect) {
+    hand(
+        cx,
+        CoreUpdate::ModuleEffects {
+            provider: provider.into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![toast],
+        },
+    );
+}
+
+fn after(cx: &mut TestAppContext, secs: u64) {
+    cx.executor().advance_clock(Duration::from_secs(secs));
+    cx.run_until_parked();
+}
+
+/// Another source's toast shows over a progress toast, which shows again once it expires.
+#[gpui_kit::test]
+fn another_sources_toast_shows_over_the_progress(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    module_toast(
+        cx,
+        "other",
+        module_instance,
+        toast_of(ToastKind::Success, "Saved"),
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Saved"));
+    after(cx, 4);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars"));
+}
+
+/// A progress toast renewed while another toast shows stays under it.
+#[gpui_kit::test]
+fn a_progress_renewal_stays_under_the_toast_over_it(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    module_toast(
+        cx,
+        "other",
+        module_instance,
+        toast_of(ToastKind::Success, "Saved"),
+    );
+    module_toast(
+        cx,
+        "fake",
+        module_instance,
+        toast_of(ToastKind::Progress, "Refreshing calendars (1 of 3)"),
+    );
+    assert_eq!(toast(cx).as_deref(), Some("Saved"));
+    after(cx, 4);
+    assert_eq!(toast(cx).as_deref(), Some("Refreshing calendars (1 of 3)"));
+}
+
+/// A progress toast, then a copy in a reply of the same module: the launcher's "Copied to
+/// clipboard" is that module's toast, so it ends the progress, open or hidden.
+fn progress_then_copy(cx: &mut TestAppContext, hidden: bool) {
+    let (core, module_instance) = progress_shown(cx);
+    press(cx, "enter");
+    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+        panic!("expected ActionDone");
+    };
+    if hidden {
+        hide_launcher(cx);
+    }
+    hand(
+        cx,
+        CoreUpdate::ActionDone {
+            request,
+            provider: "fake".into(),
+            module_instance,
+            items_changed: false,
+            effects: vec![Effect::CopyText("x".into())],
+        },
+    );
+    if hidden {
+        show(cx);
+    }
+    assert_eq!(toast(cx).as_deref(), Some("Copied to clipboard"));
+    after(cx, 4);
+    assert_eq!(toast(cx), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_ends_its_modules_progress(cx: &mut TestAppContext) {
+    progress_then_copy(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_copy_while_hidden_ends_its_modules_progress(cx: &mut TestAppContext) {
+    progress_then_copy(cx, true);
+}
+
+/// A progress toast replaced within its minute by a toast of its own source: that toast
+/// ends it, and keeps its own time.
+#[gpui_kit::test]
+fn a_progress_toast_replaced_in_time_gives_way(cx: &mut TestAppContext) {
+    let (_core, module_instance) = progress_shown(cx);
+    cx.executor().advance_clock(Duration::from_secs(58));
+    cx.run_until_parked();
+    work_ends(cx, module_instance);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(toast(cx), None);
 }
 
 #[gpui_kit::test]
@@ -1634,6 +1895,7 @@ fn push_link_detail() -> anyhow::Result<Vec<Effect>> {
         id: ViewId("fake/detail".into()),
         title: "Links".into(),
         markdown: "[Open me](https://a.test/x)".into(),
+        fields: Vec::new(),
         metadata: Vec::new(),
         actions: Vec::new(),
     }))])
@@ -1759,6 +2021,197 @@ fn list_detail_links_follow_the_policy(cx: &mut TestAppContext) {
     policy.allow.set(true);
     click(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/x"));
+}
+
+/// A plain field, a field linking to a web page and one whose link may not open.
+fn fields() -> Vec<DetailField> {
+    let field = |icon: &str, text: &str, link: Option<&str>| DetailField {
+        icon: Icon::Named(icon.into()),
+        text: text.into(),
+        link: link.map(str::to_owned),
+    };
+    vec![
+        field("clock", "Tuesday, 8 December", None),
+        field("link", "a.test/x", Some("https://a.test/x")),
+        field("map-pin", "Room 4", Some("javascript:alert(1)")),
+    ]
+}
+
+fn push_fields_detail() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::Detail(DetailView {
+        id: ViewId("fake/detail".into()),
+        title: "Fields".into(),
+        markdown: "Notes".into(),
+        fields: fields(),
+        metadata: Vec::new(),
+        actions: Vec::new(),
+    }))])
+}
+
+fn push_fields_list() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = sub_rows();
+    rows[0].detail_fields = fields();
+    let mut view = list("Details", SearchMode::CoreFilter, rows);
+    view.show_detail = true;
+    Ok(vec![Effect::PushView(View::List(view))])
+}
+
+fn click_field_link(cx: &mut TestAppContext, ix: usize) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("detail-field-link", ix), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Each field is a row labelled with its text; a field's link opens on click through the
+/// view's opener, as a markdown link does: only while the policy allows, and only a URL that
+/// may open at all.
+fn fields_open_their_links(cx: &mut TestAppContext, push: fn() -> anyhow::Result<Vec<Effect>>) {
+    let policy = Rc::new(SwitchPolicy::default());
+    let core = setup(cx, FakeModule::new(items(), push));
+    hide_launcher(cx);
+    let installed = policy.clone();
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, _| c.set_link_policy(installed)));
+    show(cx);
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        labels_by_role(cx, Role::Row),
+        ["Tuesday, 8 December", "a.test/x", "Room 4"]
+    );
+
+    click_field_link(cx, 1);
+    assert_eq!(cx.opened_url(), None, "the policy denies fake's links");
+    assert_eq!(*policy.asked.borrow(), ["fake"]);
+
+    policy.allow.set(true);
+    click_field_link(cx, 2);
+    assert_eq!(cx.opened_url(), None, "not a URL that may open");
+    assert_eq!(
+        *policy.asked.borrow(),
+        ["fake"],
+        "refused before the opener"
+    );
+
+    click_field_link(cx, 1);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/x"));
+}
+
+#[gpui_kit::test]
+fn detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
+    fields_open_their_links(cx, push_fields_detail);
+    // The markdown is still there, under the fields.
+    assert_eq!(label_of(cx, "detail-markdown").as_deref(), Some("Notes"));
+}
+
+#[gpui_kit::test]
+fn list_detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
+    fields_open_their_links(cx, push_fields_list);
+    assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Alpha"));
+    // The next row has no fields, and no title in the pane.
+    press(cx, "down");
+    assert!(labels_by_role(cx, Role::Row).is_empty());
+    assert_eq!(label_of(cx, "list-detail-title"), None);
+}
+
+/// A row with fields has its title as a heading at the top of the pane, above the fields.
+#[gpui_kit::test]
+fn the_list_detail_shows_the_title_above_the_fields(cx: &mut TestAppContext) {
+    pushed(cx, FakeModule::new(items(), push_fields_list));
+    let w = window(cx);
+    let (title, first_field) = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("list-detail-title");
+            assert_eq!(title.role(), Some(Role::Heading));
+            assert_eq!(title.label(), Some("Alpha"));
+            (
+                title.bounds(),
+                window.find(("detail-field", 0usize)).bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        title.origin.y + title.size.height <= first_field.origin.y,
+        "{title:?} above {first_field:?}"
+    );
+}
+
+/// The detail view's header has the title: its body draws none.
+#[gpui_kit::test]
+fn the_detail_view_draws_no_title_above_its_fields(cx: &mut TestAppContext) {
+    pushed(cx, FakeModule::new(items(), push_fields_detail));
+    assert_eq!(header(cx).as_deref(), Some("Fields"));
+    assert_eq!(label_of(cx, "list-detail-title"), None);
+    assert!(
+        labels_by_role(cx, Role::Heading)
+            .iter()
+            .all(|l| l != "Fields")
+    );
+}
+
+/// Each row's detail: a link to the row on the first line, then more lines than the pane
+/// shows.
+fn push_long_detail_list() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = sub_rows();
+    for row in &mut rows {
+        let lines: Vec<String> = (0..60).map(|n| format!("Line {n}")).collect();
+        row.detail_markdown = Some(format!(
+            "[{0}](https://a.test/{0})\n\n{1}",
+            row.id,
+            lines.join("\n\n")
+        ));
+    }
+    let mut view = list("Details", SearchMode::CoreFilter, rows);
+    view.show_detail = true;
+    Ok(vec![Effect::PushView(View::List(view))])
+}
+
+/// Long notes in the list's detail pane scroll with the wheel, and the next row's detail
+/// opens at its top.
+#[gpui_kit::test]
+fn the_list_detail_scrolls_and_starts_at_the_top_of_each_row(cx: &mut TestAppContext) {
+    // The default policy opens every module's links.
+    pushed(cx, FakeModule::new(items(), push_long_detail_list));
+    // The pane's first line, past its padding: the selected row's link, when at the top.
+    let click_top = |cx: &mut TestAppContext| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window.click_at("list-detail", point(px(24.), px(24.)), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let scroll_down = |cx: &mut TestAppContext| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "list-detail",
+                ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    scroll_down(cx);
+    click_top(cx);
+    assert_eq!(cx.opened_url(), None, "the pane scrolled past the link");
+
+    press(cx, "down");
+    click_top(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/beta"));
+
+    scroll_down(cx);
+    press(cx, "up");
+    click_top(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/alpha"));
 }
 
 /// A window closed without `hide` (by the compositor) closes its views too.
@@ -2075,8 +2528,9 @@ fn a_reply_while_hidden_is_applied_at_the_show(cx: &mut TestAppContext) {
     assert_eq!(pushed_ids(cx), ["fake/sub", "fake/pad"]);
 }
 
-/// A copy asked for before the hide is made when its reply comes, not at the show, and no
-/// toast waits for the show.
+/// A copy asked for before the hide is made when its reply comes, not at the show; its
+/// "Copied to clipboard" goes to the kept screen and runs its time out there, as any toast
+/// that comes while hidden.
 #[gpui_kit::test]
 fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), copy_x));
@@ -2086,6 +2540,7 @@ fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     deliver(cx, &core);
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(copied.as_deref(), Some("x"));
+    after(cx, 4);
     show(cx);
     assert_eq!(toast(cx), None);
 }

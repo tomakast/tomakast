@@ -58,18 +58,18 @@ pub use readings::{
 };
 pub use script::{Scripts, letter_count};
 pub use settings::{
-    BUNDLED_FONT, BUNDLED_MONO_FONT, FilesSettings, FontChoice, HomeEntry, Hotkey, HotkeyError,
-    LauncherSettings, LocationSettings, Modifiers, PopToRoot, ScreenChoice, Settings, TextSettings,
-    TextSize, ThemeChoice,
+    BUNDLED_FONT, BUNDLED_MONO_FONT, CalendarSettings, FilesSettings, FontChoice, HomeEntry,
+    Hotkey, HotkeyError, LauncherSettings, LocationSettings, Modifiers, PopToRoot, ScreenChoice,
+    Settings, TextSettings, TextSize, ThemeChoice,
 };
 pub use translit::{romanize, skeleton, skeleton_alt, skeleton_alts};
 pub use usage::{
     LocalNow, RankWeights, UsageModel, UsageRecord, UsageStats, combined_score, usage_value,
 };
 pub use view::{
-    Accessory, DetailView, FieldKind, FieldValue, FormField, FormView, GridTile, GridView,
-    LineAnnotation, LinkPolicy, ListLayout, ListRow, ListView, MenuOption, ScratchpadView,
-    SearchMode, ToolbarButton, View, ViewEvent, ViewId,
+    Accessory, DetailField, DetailView, FieldKind, FieldValue, FormField, FormView, GridTile,
+    GridView, LineAnnotation, LinkPolicy, ListLayout, ListRow, ListView, MenuOption,
+    ScratchpadView, SearchMode, ToolbarButton, View, ViewEvent, ViewId,
 };
 pub use widget::{
     Align, ButtonNode, CanvasNode, ClipRect, Color, ColorStop, ColorToken, DEBUG_DEADLINE_FACTOR,

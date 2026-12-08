@@ -848,6 +848,7 @@ mod tests {
             icon: None,
             accessories: vec![],
             detail_markdown: None,
+            detail_fields: Vec::new(),
             actions: vec![],
         }
     }
@@ -879,6 +880,7 @@ mod tests {
             id: ViewId("d".into()),
             title: "Detail".into(),
             markdown: String::new(),
+            fields: Vec::new(),
             metadata: vec![],
             actions: vec![],
         };

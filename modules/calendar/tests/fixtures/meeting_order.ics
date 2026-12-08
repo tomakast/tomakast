@@ -1,0 +1,22 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//tomakast//fixtures//EN
+BEGIN:VEVENT
+UID:conference-first@example.com
+DTSTAMP:20261101T000000Z
+DTSTART:20261208T100000Z
+DTEND:20261208T110000Z
+CONFERENCE;VALUE=URI;FEATURE=VIDEO;LABEL=Join:https://acme.zoom.us/j/111
+X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc
+SUMMARY:Conference first
+END:VEVENT
+BEGIN:VEVENT
+UID:url-before-location@example.com
+DTSTAMP:20261101T000000Z
+DTSTART:20261208T120000Z
+DTEND:20261208T130000Z
+URL:https://teams.microsoft.com/l/meetup-join/abc
+LOCATION:https://acme.zoom.us/j/222
+SUMMARY:URL before location
+END:VEVENT
+END:VCALENDAR

@@ -1,4 +1,4 @@
-//! The detail view: rendered markdown above a table of metadata.
+//! The detail view: its fields and rendered markdown above a table of metadata.
 
 use std::rc::Rc;
 
@@ -12,6 +12,7 @@ use tomakast_core::DetailView;
 use crate::launcher_view::LauncherView;
 use crate::markdown::{self, LinkOpener};
 use crate::theme;
+use crate::views;
 
 /// A detail view has no widget of its own; it holds the focus so that the
 /// launcher's keys (Esc, Ctrl+K) reach it.
@@ -33,7 +34,7 @@ impl DetailState {
     }
 }
 
-/// `links` opens the markdown's links.
+/// `links` opens the links of the fields and the markdown.
 pub(crate) fn render(
     view: &DetailView,
     state: &DetailState,
@@ -41,6 +42,7 @@ pub(crate) fn render(
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
+    let fields = views::detail_fields(&view.fields, !view.markdown.trim().is_empty(), &links, cx);
     let body = div()
         .id("detail-markdown")
         .role(Role::Document)
@@ -49,6 +51,7 @@ pub(crate) fn render(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .children(fields)
         .child(markdown::render_with(&view.markdown, links, cx));
     let metadata = (!view.metadata.is_empty()).then(|| {
         div()

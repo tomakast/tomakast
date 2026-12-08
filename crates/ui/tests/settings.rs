@@ -788,6 +788,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Launcher",
             "Appearance",
             "Location",
+            "Calendar",
             "Hotkeys",
             "Widgets",
             "About"
@@ -803,6 +804,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Launcher",
             "Appearance",
             "Location",
+            "Calendar",
             "Hotkeys",
             "Widgets",
             "About",
@@ -832,6 +834,7 @@ fn no_plugin_pages_when_the_folder_cannot_be_listed(cx: &mut TestAppContext) {
             "Launcher",
             "Appearance",
             "Location",
+            "Calendar",
             "Hotkeys",
             "Widgets",
             "About",
@@ -4584,6 +4587,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
         "Launcher",
         "Appearance",
         "Location",
+        "Calendar",
         "Hotkeys",
         "Widgets",
         "About",
@@ -4610,7 +4614,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
     }
     let gap = |a: usize| bounds[a + 1].top() - bounds[a].bottom();
     let between_entries = gap(0);
-    let between_sections = gap(6);
+    let between_sections = gap(7);
     assert_eq!(
         between_sections - between_entries,
         gpui_kit::px(20.),
@@ -4833,6 +4837,7 @@ fn every_sidebar_entry_has_an_icon(cx: &mut TestAppContext) {
         ("Launcher", "search"),
         ("Appearance", "palette"),
         ("Location", "map-pin"),
+        ("Calendar", "calendar"),
         ("Hotkeys", "keyboard"),
         ("Widgets", "layout-grid"),
         ("About", "info"),
@@ -4883,6 +4888,7 @@ fn search_filters_and_shows_the_empty_state(cx: &mut TestAppContext) {
             "Launcher",
             "Appearance",
             "Location",
+            "Calendar",
             "Hotkeys",
             "Widgets",
             "About"
@@ -4961,6 +4967,7 @@ fn esc_on_an_empty_query_goes_on_to_the_window(cx: &mut TestAppContext) {
             "Launcher",
             "Appearance",
             "Location",
+            "Calendar",
             "Hotkeys",
             "Widgets",
             "About"
@@ -5682,4 +5689,40 @@ fn a_long_choice_of_a_plugin_that_tells_no_defaults_shows_not_set(cx: &mut TestA
         value_of(cx, "Secondary language").as_deref(),
         Some("Automatic")
     );
+}
+
+#[gpui_kit::test]
+fn the_calendar_page_has_the_next_event_choice_and_a_note(cx: &mut TestAppContext) {
+    let _s = setup(cx, "");
+    open(cx, Some(SettingsPage::Calendar));
+    assert!(has_label(cx, "Show next event"));
+    assert!(has_label(
+        cx,
+        "Add calendars with the Calendars command in the launcher."
+    ));
+}
+
+/// A widget a built-in module declares, not a plugin, is listed with its title, a size
+/// dropdown of its sizes and the module's id as the plugin.
+#[gpui_kit::test]
+fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
+    let mut core = new_core();
+    core.register(Box::new(
+        FakeModule::new(Vec::new(), || Ok(Vec::new()))
+            .with_id("calendar")
+            .with_widgets(vec![WidgetDecl {
+                id: "next".into(),
+                title: "Next event".into(),
+                sizes: vec![WidgetSize::Quarter, WidgetSize::Single],
+                params: Vec::new(),
+            }]),
+    ));
+    let _s = setup_with(cx, "[[home.widgets]]\nwidget = \"calendar/next\"\n", core);
+    open(cx, Some(SettingsPage::Home));
+    assert!(has_text(cx, "Next event"), "{:?}", texts(cx));
+    assert!(has_text(cx, "Calendar"), "{:?}", texts(cx));
+    assert!(!has_text(cx, "Not installed"), "{:?}", texts(cx));
+    click(cx, &format!("Size of {}", widget("Next event", 1)));
+    assert!(has_label(cx, "Quarter"));
+    assert!(!has_label(cx, "Double"));
 }

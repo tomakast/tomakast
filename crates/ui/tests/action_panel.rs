@@ -76,6 +76,7 @@ fn row(id: &str, title: &str) -> ListRow {
         icon: None,
         accessories: Vec::new(),
         detail_markdown: None,
+        detail_fields: Vec::new(),
         actions: vec![action("pick", "Pick"), action("drop", "Drop")],
     }
 }

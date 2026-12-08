@@ -27,7 +27,7 @@ use crate::strip::{
 use crate::usage::{LocalNow, RankWeights, UsageModel};
 use crate::view::{ViewEvent, ViewId};
 use crate::widget::{
-    Frame, PointerKind, Slot, TileKey, WidgetEvent, WidgetImage, WidgetKey, WidgetSize,
+    Frame, PointerKind, Slot, TileKey, WidgetDecl, WidgetEvent, WidgetImage, WidgetKey, WidgetSize,
 };
 
 const USAGE_HISTORY_DAYS: i64 = 180;
@@ -144,6 +144,7 @@ pub struct Core {
     history: QueryHistory,
     /// Providers whose runs are not recorded in the history.
     history_exempt: HashSet<String>,
+    usage_exempt: HashSet<String>,
     /// The query of the last run of an exempt provider; the next hide skips it once.
     skip_on_hide: Option<String>,
     /// `[launcher] history`: whether hidden queries are recorded.
@@ -185,6 +186,7 @@ impl Core {
             busy: BTreeSet::new(),
             history: QueryHistory::load(Store::open_in_memory()?)?,
             history_exempt: HashSet::new(),
+            usage_exempt: HashSet::new(),
             skip_on_hide: None,
             history_enabled: true,
             tile_queries: HashMap::new(),
@@ -208,6 +210,16 @@ impl Core {
     /// remembered so the hide that follows skips it too.
     pub fn exempt_from_history(&mut self, provider: &str) {
         self.history_exempt.insert(provider.to_string());
+    }
+
+    /// Runs of `provider`'s items record no usage.
+    pub fn exempt_from_usage(&mut self, provider: &str) {
+        self.usage_exempt.insert(provider.to_string());
+    }
+
+    /// The declaration of `key`, from any registered provider (built-in modules included).
+    pub fn widget_decl(&self, key: &WidgetKey) -> Option<WidgetDecl> {
+        self.widgets.decl(key)
     }
 
     /// Whether hidden queries are recorded (`[launcher] history`); what is recorded stays.
@@ -1101,6 +1113,9 @@ impl Core {
 
     /// The action already happened: a persistence failure is logged, not returned.
     fn record_usage(&mut self, item: &ItemId, query: &str, now: LocalNow) {
+        if self.usage_exempt.contains(item.provider()) {
+            return;
+        }
         let record = self.engine.record_launch(item, query, now);
         if let Err(err) = self.store.record_usage(&record) {
             tracing::error!(item = %item.as_str(), error = %err, "failed to persist usage");

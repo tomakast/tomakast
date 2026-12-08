@@ -92,5 +92,8 @@ pub struct Toast {
 pub enum ToastKind {
     Success,
     Error,
+    /// Work under way: shown under any other toast (whenever none shows) until a toast of
+    /// the same module or plugin that is not a progress toast ends it, a newer progress toast
+    /// replaces it, or 60 s pass.
     Progress,
 }

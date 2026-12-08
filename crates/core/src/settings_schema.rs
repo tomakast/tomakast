@@ -56,6 +56,7 @@ pub enum Page {
     Launcher,
     Location,
     Appearance,
+    Calendar,
 }
 
 /// What the parser does with a value of the wrong type: refuse the file, or warn and use the
@@ -242,6 +243,52 @@ static BUILTIN_KEYS: LazyLock<Vec<SettingKey>> = LazyLock::new(|| {
             on_invalid: OnInvalid::Warn,
         },
         SettingKey {
+            path: &["calendar", "next_event"],
+            kind: ValueKind::Choice(vec![
+                ChoiceOption {
+                    value: "off".into(),
+                    title: "Never".into(),
+                },
+                ChoiceOption {
+                    value: "5m".into(),
+                    title: "5 minutes before".into(),
+                },
+                ChoiceOption {
+                    value: "10m".into(),
+                    title: "10 minutes before".into(),
+                },
+                ChoiceOption {
+                    value: "15m".into(),
+                    title: "15 minutes before".into(),
+                },
+                ChoiceOption {
+                    value: "30m".into(),
+                    title: "30 minutes before".into(),
+                },
+                ChoiceOption {
+                    value: "1h".into(),
+                    title: "1 hour before".into(),
+                },
+                ChoiceOption {
+                    value: "2h".into(),
+                    title: "2 hours before".into(),
+                },
+                ChoiceOption {
+                    value: "4h".into(),
+                    title: "4 hours before".into(),
+                },
+            ]),
+            default: "30m",
+            title: "Show next event",
+            description: Some(
+                "In the launcher's suggestions, from this long before an event starts until \
+                 10 minutes after.",
+            ),
+            page: Page::Calendar,
+            keywords: &["calendar", "event", "meeting", "schedule"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
             path: &["appearance", "theme"],
             kind: ValueKind::Choice(vec![
                 ChoiceOption {
@@ -352,6 +399,11 @@ pub const FILES_KEYS: &[&[&str]] = &[
     &["files", "hidden"],
     &["files", "gitignore"],
 ];
+
+/// The keys of `[calendar]` with no control in the settings window: read by
+/// [`crate::Settings`] (`CalendarSettings`, which warns about a wrong type) and known to
+/// [`unrecognized`]. `next_event` is a schema key.
+pub const CALENDAR_KEYS: &[&[&str]] = &[&["calendar", "links"], &["calendar", "hidden"]];
 
 /// A key's value in a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -480,4 +532,5 @@ fn known_paths() -> impl Iterator<Item = &'static [&'static str]> {
         .map(|k| k.path)
         .chain(COLLECTIONS.iter().copied())
         .chain(FILES_KEYS.iter().copied())
+        .chain(CALENDAR_KEYS.iter().copied())
 }

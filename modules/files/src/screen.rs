@@ -88,6 +88,7 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
             vec![Accessory::Text(shown.modified)]
         },
         detail_markdown: None,
+        detail_fields: Vec::new(),
         actions: row_actions(layout),
     }
 }

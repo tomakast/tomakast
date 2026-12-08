@@ -26,6 +26,8 @@ font = "system"
 text_size = "small"
 mono_font = "Iosevka"
 mono_size = 12
+[calendar]
+next_event = "1h"
 "#;
     let s = Settings::parse(text).unwrap();
     assert_eq!(s.launcher_hotkey, Hotkey::parse("Ctrl+Alt+K").unwrap());
@@ -46,8 +48,9 @@ mono_size = 12
     assert_eq!(s.text.size, TextSize::Small);
     assert_eq!(s.text.mono_font, FontChoice::Family("Iosevka".into()));
     assert_eq!(s.text.mono_size, 12);
+    assert_eq!(s.calendar.next_event, Some(60));
     // One assertion per schema key: adding a key without a line here fails.
-    assert_eq!(builtin_keys().len(), 15);
+    assert_eq!(builtin_keys().len(), 16);
 }
 
 #[test]
@@ -234,4 +237,14 @@ fn any_string_fits_a_time_zone() {
         );
     }
     assert!(!value_fits(&ValueKind::TimeZone, &Integer(3)));
+}
+
+#[test]
+fn calendar_keys_are_recognized() {
+    let file: toml::Table = "[calendar]\nnext_event = \"1h\"\nlinks = []\nhidden = []\n"
+        .parse()
+        .unwrap();
+    assert!(unrecognized(&file).is_empty(), "{:?}", unrecognized(&file));
+    let file: toml::Table = "[calendar]\nnope = 1\n".parse().unwrap();
+    assert_eq!(unrecognized(&file).len(), 1);
 }

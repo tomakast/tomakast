@@ -302,13 +302,21 @@ pub(crate) const MONO_SIZE: &[&str] = &["appearance", "mono_size"];
 pub(crate) const THEME: &[&str] = &["appearance", "theme"];
 pub(crate) const TEXT_SIZE: &[&str] = &["appearance", "text_size"];
 pub(crate) const POP_TO_ROOT: &[&str] = &["launcher", "pop_to_root"];
+pub(crate) const NEXT_EVENT: &[&str] = &["calendar", "next_event"];
 pub(crate) const SCREEN: &[&str] = &["launcher", "screen"];
 pub(crate) const LEADER_MODE: &[&str] = &["launcher", "leader_mode"];
 /// Each theme's icon: the computer's setting, the sun, the moon.
 pub(crate) const THEME_ICONS: &[(&str, &str)] =
     &[("system", "monitor"), ("light", "sun"), ("dark", "moon")];
 /// The built-in choice keys, each a list field of the window.
-const CHOICES: [&[&str]; 5] = [THEME, TEXT_SIZE, POP_TO_ROOT, SCREEN, LEADER_MODE];
+const CHOICES: [&[&str]; 6] = [
+    THEME,
+    TEXT_SIZE,
+    POP_TO_ROOT,
+    SCREEN,
+    LEADER_MODE,
+    NEXT_EVENT,
+];
 /// Where the Config file row's error shows in `errors`.
 pub(crate) const CONFIG_FILE: &str = "config-file";
 /// The key of the error of clearing the search history.

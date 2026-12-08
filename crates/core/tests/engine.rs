@@ -276,6 +276,19 @@ fn pinned_provider_leads_the_empty_query() {
     assert!(typed.iter().all(|h| h.score < tomakast_core::PINNED_SCORE));
 }
 
+#[test]
+fn pinned_items_keep_id_order() {
+    let mut e = engine(vec![]);
+    let pinned = |local: &str, title: &str| Item {
+        id: ItemId::new("p", local),
+        ..item(local, title)
+    };
+    e.index_mut()
+        .replace_provider("p", vec![pinned("2", "Alpha"), pinned("1", "Zeta")]);
+    e.pin_provider("p");
+    assert_eq!(titles(&e.search("", at(0, 12 * 60))), ["Zeta", "Alpha"]);
+}
+
 fn path_item(kind: ItemKind, title: &str, path: &str) -> std::sync::Arc<Item> {
     std::sync::Arc::new(Item {
         id: ItemId::new("files", &format!("id-{title}")),

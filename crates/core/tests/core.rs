@@ -326,6 +326,16 @@ fn exempt_provider_runs_are_not_recorded() {
 }
 
 #[test]
+fn exempt_provider_records_no_usage() {
+    let (mut core, store, _d) = core_with(two_items(), ok);
+    drain(&mut core);
+    core.exempt_from_usage("fake");
+    execute(&mut core, &ItemId::new("fake", "b"), "be");
+    assert!(store.load_usage(0).unwrap().is_empty());
+    assert_eq!(hits(&mut core, "")[0], "Alpha");
+}
+
+#[test]
 fn hide_after_an_exempt_run_skips_its_query_once() {
     let (mut core, _s, _d) = core_with(two_items(), ok);
     drain(&mut core);
@@ -453,6 +463,16 @@ fn record_usage_from_a_view_event_ranks_the_item() {
 
     assert_eq!(store.load_usage(0).unwrap().len(), 1);
     assert_eq!(dynamic_ids(&mut core, "rep"), ["m/y", "m/x"]);
+}
+
+#[test]
+fn exempt_provider_records_no_usage_from_an_effect() {
+    let (mut core, store, _d) = core_with_view_reply(records_own_item);
+    core.exempt_from_usage("m");
+
+    view_event(&mut core);
+
+    assert!(store.load_usage(0).unwrap().is_empty());
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! The pages of the settings window, built from the schema, the file and the plugin catalog
-//! (the window keeps them until those change): General, Launcher, Appearance, Location, Hotkeys,
-//! Home (shown as Widgets), About, then (after a gap in the sidebar) the Plugins page, one page
-//! per installed plugin in name order and one per `[plugins.<id>]` table of a plugin that is
-//! not installed, by id.
+//! (the window keeps them until those change): General, Launcher, Appearance, Location,
+//! Calendar, Hotkeys, Home (shown as Widgets), About, then (after a gap in the sidebar) the
+//! Plugins page, one page per installed plugin in name order and one per `[plugins.<id>]`
+//! table of a plugin that is not installed, by id.
 
 mod about;
 mod appearance;
+mod calendar;
 mod general;
 mod home;
 mod hotkeys;
@@ -48,6 +49,7 @@ pub(crate) fn page_keys(
         SettingsPage::Launcher,
         SettingsPage::Appearance,
         SettingsPage::Location,
+        SettingsPage::Calendar,
         SettingsPage::Hotkeys,
         SettingsPage::Home,
         SettingsPage::About,
@@ -93,6 +95,7 @@ pub(crate) fn build(
             SettingsPage::Launcher => launcher::page(view, this, &palette),
             SettingsPage::Appearance => appearance::page(view, this),
             SettingsPage::Location => general::location(view, this),
+            SettingsPage::Calendar => calendar::page(view, this, &palette),
             SettingsPage::Hotkeys => hotkeys::page(view, this),
             SettingsPage::About => about::page(&palette),
             SettingsPage::Home => home::page(view, this, &palette),

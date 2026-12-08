@@ -227,6 +227,14 @@ fn core_with_home(m: impl Module, home: Vec<HomeEntry>) -> Core {
     core
 }
 
+#[test]
+fn widget_decl_of_builtin() {
+    let core = core_with(module());
+    assert_eq!(core.widget_decl(&wkey("fake/w")), Some(decl("w")));
+    assert_eq!(core.widget_decl(&wkey("fake/nope")), None);
+    assert_eq!(core.widget_decl(&wkey("other/w")), None);
+}
+
 /// Waits until `done` holds; fails the test after 5 s.
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);

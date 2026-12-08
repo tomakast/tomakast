@@ -106,6 +106,7 @@ fn list_view(id: ViewId) -> View {
                     Accessory::Tag(section.to_string()),
                 ],
                 detail_markdown: Some(format!("# {name}\n\nRow {n} of the **{section}** section.")),
+                detail_fields: Vec::new(),
                 actions: vec![
                     action("pick", "Pick"),
                     action("again", "Pick again"),
@@ -183,6 +184,7 @@ fn detail_view(id: ViewId) -> View {
         id,
         title: "Demo: Detail".to_string(),
         markdown: DETAIL_MARKDOWN.to_string(),
+        fields: Vec::new(),
         metadata: vec![
             ("Kind".to_string(), "Detail".to_string()),
             ("Source".to_string(), "demo module".to_string()),

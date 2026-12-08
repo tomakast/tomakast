@@ -67,6 +67,31 @@ fn write_config_creates_a_missing_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[hotkeys]\n");
 }
 
+/// The temp file is private from its creation (it may hold calendar links), even over a
+/// leftover one; a missing file ends up private, an existing one keeps its mode.
+#[cfg(unix)]
+#[test]
+fn write_config_writes_through_a_private_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let leftover = dir
+        .path()
+        .join(format!(".config.toml.tmp-{}", std::process::id()));
+    std::fs::write(&leftover, "junk").unwrap();
+    std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    write_config(&path, "[hotkeys]\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[hotkeys]\n");
+    assert_eq!(mode(&path) & 0o777, 0o600);
+    assert!(!leftover.exists());
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    write_config(&path, "[launcher]\n").unwrap();
+    assert_eq!(mode(&path) & 0o777, 0o640);
+}
+
 #[cfg(unix)]
 #[test]
 fn write_config_replaces_the_symlink_target() {

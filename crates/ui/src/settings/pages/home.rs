@@ -29,6 +29,7 @@ use tomakast_core::{
     WidgetSize,
 };
 
+use super::hotkeys::capitalized;
 use super::plugins::{is_on, plugin_icon};
 use super::{error_line, note, with_unrecognized};
 use crate::settings::SettingsPage;
@@ -58,6 +59,15 @@ fn widget_decl<'a>(
     let plugin = catalog.plugins.iter().find(|p| p.id == widget.provider)?;
     let decl = plugin.widgets.iter().find(|w| w.id == widget.widget)?;
     Some((plugin, decl))
+}
+
+/// The declaration of a widget a built-in module offers: one no installed plugin does.
+/// `None` while the core is busy, as for the other things the page reads from it.
+fn builtin_decl(view: &SettingsWindow, widget: &WidgetKey) -> Option<WidgetDecl> {
+    if widget_decl(&view.catalog, widget).is_some() {
+        return None;
+    }
+    view.core().try_borrow().ok()?.widget_decl(widget)
 }
 
 /// How widget `tile` (an index of the entries the launcher reads) is named to assistive
@@ -341,8 +351,38 @@ fn widget_row(
         .map(|(_, value)| value.clone())
         .filter(|value| !value.is_empty());
     let error = view.errors.get(&home_error_key(tile)).cloned();
-    let row = match widget_decl(&view.catalog, &entry.widget) {
-        Some((plugin, decl)) => {
+    let row = match (
+        widget_decl(&view.catalog, &entry.widget),
+        builtin_decl(view, &entry.widget),
+    ) {
+        (None, Some(decl)) => {
+            let current = entry.size.filter(|size| decl.sizes.contains(size));
+            let invalid_size = raw_size
+                .filter(|_| current.is_none())
+                .map(|value| value.to_string());
+            let provider = capitalized(&entry.widget.provider);
+            Widget {
+                tile,
+                title: decl.title.clone(),
+                subtitle: std::iter::once(provider.clone())
+                    .chain(values)
+                    .collect::<Vec<_>>()
+                    .join(SEPARATOR),
+                // Neither `WidgetDecl` nor a built-in module carries an icon: the calendar's
+                // is known here, any other built-in shows its monogram.
+                icon: PageIcon::Item {
+                    icon: (entry.widget.provider == "calendar")
+                        .then(|| tomakast_core::Icon::Named("calendar".to_string())),
+                    monogram: provider,
+                },
+                greyed: false,
+                sizes: Some(Sizes { current }),
+                size_field: view.home_size(tile),
+                invalid_size,
+                error,
+            }
+        }
+        (Some((plugin, decl)), _) => {
             let current = entry.size.filter(|size| decl.sizes.contains(size));
             let invalid_size = raw_size
                 .filter(|_| current.is_none())
@@ -365,7 +405,7 @@ fn widget_row(
                 error,
             }
         }
-        None => {
+        (None, None) => {
             let installed = view
                 .catalog
                 .plugins
@@ -609,7 +649,11 @@ pub(crate) fn size_lists(view: &SettingsWindow) -> Vec<SizeList> {
         let Some(entry) = row else {
             continue;
         };
-        if let Some((_, decl)) = widget_decl(&view.catalog, &entry.widget) {
+        let decl = match widget_decl(&view.catalog, &entry.widget) {
+            Some((_, decl)) => Some(decl.clone()),
+            None => builtin_decl(view, &entry.widget),
+        };
+        if let Some(decl) = decl {
             let current = entry.size.filter(|size| decl.sizes.contains(size));
             let invalid = current.is_none() && raw_size(view, ix).is_some();
             let items = std::iter::once(PickItem::new(SharedString::default(), DEFAULT_SIZE))
