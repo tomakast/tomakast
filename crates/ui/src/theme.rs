@@ -56,7 +56,8 @@ pub(crate) const EMOJI_GLYPH_FRACTION: f32 = 0.8;
 pub(crate) const GLYPH_FRACTION: f32 = 0.8;
 /// Size of the cloud mark of a file not downloaded, as a fraction of its icon square.
 pub(crate) const CLOUD_MARK_FRACTION: f32 = 0.4;
-/// The cloud mark's halo over a picture: the glyph again in black under the white one,
+/// The cloud mark's halo, over pictures and icons alike: the glyph again in black under the
+/// white one,
 /// [`CLOUD_HALO_OFFSET`] points out in each of eight directions and [`CLOUD_SHADOW_OFFSET`]
 /// points down, each copy at [`CLOUD_HALO_OPACITY`]. Together they edge the white glyph,
 /// darkest along it, so it reads on a white picture too, without a disc behind it.

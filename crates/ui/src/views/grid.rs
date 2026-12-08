@@ -11,7 +11,7 @@ use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::theme::{self, Palette};
 use crate::views::{
-    self, Backdrop,
+    self,
     growth::{Growth, grown_by},
     tiles::Tile,
 };
@@ -194,7 +194,7 @@ fn picture(
                 .top(px(at.y))
                 .w(px(at.w))
                 .h(px(at.h))
-                .child(views::cloud_mark(size, Backdrop::Picture, palette));
+                .child(views::cloud_mark(size));
             (Some(&**inner), Some(mark))
         }
         _ => (image, None),
@@ -220,11 +220,7 @@ fn picture(
         .children(shadow)
         // Under the image, so that a cloud mark on it lies over the ring.
         .children(ring)
-        // A thumbnail is a picture: a cloud mark over it reads as over a picture.
-        .child(match aspect {
-            Some(_) => views::picture_element(spec, side, palette),
-            None => views::icon_element(spec, side, palette),
-        })
+        .child(views::icon_element(spec, side, palette))
         .children(mark)
         .into_any_element()
 }

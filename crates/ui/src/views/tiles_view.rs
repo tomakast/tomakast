@@ -15,7 +15,7 @@ use super::tiles::{self, Arrangement, Move, Tile};
 use crate::icons::IconSpec;
 use crate::theme::{self, Palette};
 use crate::views::{
-    self, Backdrop,
+    self,
     growth::{Frame, grown_by},
 };
 
@@ -162,10 +162,6 @@ fn tile(
             .into_any_element()
     };
     let picture = matches!(icon, Some(Icon::File(_))) && row.aspect.is_some();
-    let backdrop = match picture {
-        true => Backdrop::Picture,
-        false => Backdrop::Icon,
-    };
     let face = match icon {
         // Sized and fitted here: left to itself an image takes its own aspect ratio.
         Some(Icon::File(path)) if picture => {
@@ -207,8 +203,6 @@ fn tile(
         .when(in_cloud, |tile| {
             tile.child(views::cloud_mark(
                 theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
-                backdrop,
-                palette,
             ))
         })
         .into_any_element()

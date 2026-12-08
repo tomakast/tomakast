@@ -673,26 +673,8 @@ fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
         "a wide tile: {tile:?}"
     );
     let w = window(cx);
-    let marks = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window
-                .find_all_by_label("Not downloaded")
-                .iter()
-                .map(|m| m.bounds())
-                .collect::<Vec<_>>()
-        })
-        .unwrap();
-    assert_eq!(marks.len(), 1, "one mark: {marks:?}");
-    // Over a picture: the white cloud over its halo, eight copies around it and one below.
-    for ix in 0..10 {
-        assert!(
-            bounds_of(cx, ("in-cloud-glyph", ix)).is_some(),
-            "glyph {ix}"
-        );
-    }
-    assert!(bounds_of(cx, ("in-cloud-glyph", 10)).is_none());
-    let mark = marks[0];
+    let _ = w;
+    let mark = one_cloud(cx);
     assert!(
         mark.left() >= tile.left() && mark.top() >= tile.top(),
         "{mark:?} in {tile:?}"
@@ -1370,4 +1352,78 @@ fn a_grid_cloud_mark_sits_on_the_pictures_corner(cx: &mut TestAppContext) {
             "{aspect}: {mark:?} in {drawn:?}"
         );
     }
+}
+
+/// The one cloud mark in the window, in its one style: the white cloud over its halo, eight
+/// copies around it and one below, ten glyphs under one labelled element.
+fn one_cloud(cx: &mut TestAppContext) -> Rect {
+    let w = window(cx);
+    let marks = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_label("Not downloaded")
+                .iter()
+                .map(|m| m.bounds())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(marks.len(), 1, "one mark: {marks:?}");
+    for ix in 0..10 {
+        assert!(
+            bounds_of(cx, ("in-cloud-glyph", ix)).is_some(),
+            "glyph {ix}"
+        );
+    }
+    assert!(bounds_of(cx, ("in-cloud-glyph", 10)).is_none());
+    marks[0]
+}
+
+/// A type icon (not a thumbnail) of a file not downloaded, as the only row of `layout`.
+fn push_icon_in_cloud(layout: ListLayout) -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[None]);
+    rows[0].icon = Some(Icon::InCloud(Box::new(Icon::Named("file-text".into()))));
+    push(layout, rows)
+}
+
+fn push_list_icon_in_cloud() -> anyhow::Result<Vec<Effect>> {
+    push_icon_in_cloud(ListLayout::Rows)
+}
+
+fn push_grid_icon_in_cloud() -> anyhow::Result<Vec<Effect>> {
+    push_icon_in_cloud(ListLayout::Grid { columns: 3 })
+}
+
+#[gpui_kit::test]
+fn a_list_row_has_the_one_cloud_style_in_the_light_theme(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_list_icon_in_cloud).with_view_events(nothing),
+    );
+    let dark = cx.update(|cx| gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark());
+    assert!(!dark, "the light theme");
+    let mark = one_cloud(cx);
+    let w = window(cx);
+    let icon = cx
+        .update_window(w, |_, window, _| window.find_by_label("file-text").bounds())
+        .unwrap();
+    // A badge on the icon's corner.
+    assert!(near(mark.right(), icon.right()), "{mark:?} on {icon:?}");
+    assert!(near(mark.bottom(), icon.bottom()), "{mark:?} on {icon:?}");
+}
+
+#[gpui_kit::test]
+fn a_grid_icon_has_the_one_cloud_style_on_its_squares_corner(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_grid_icon_in_cloud).with_view_events(nothing),
+    );
+    settle(cx);
+    let mark = one_cloud(cx);
+    let square = bounds_of(cx, ("tile-image", 0)).expect("the image");
+    assert!(near(mark.right(), square.right()), "{mark:?} on {square:?}");
+    assert!(
+        near(mark.bottom(), square.bottom()),
+        "{mark:?} on {square:?}"
+    );
 }
