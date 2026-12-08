@@ -90,11 +90,14 @@ impl GridState {
 }
 
 /// Tile `ix`: `image` large, over `caption`. Also the tiles of a list drawn
-/// as a grid.
+/// as a grid, whose thumbnails have an `aspect`. The selected tile's image is drawn
+/// [`theme::SELECTED_TILE_SCALE`] times larger about its centre, over the tile's padding, so
+/// nothing else moves; a thumbnail's has a shadow too.
 pub(crate) fn tile(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
+    aspect: Option<f32>,
     selected: bool,
     palette: &Palette,
 ) -> AnyElement {
@@ -102,7 +105,46 @@ pub(crate) fn tile(
         icon: image,
         monogram: caption,
     };
-    let image = views::icon_element(spec, theme::IMAGE_SIZE, palette);
+    let side = match selected {
+        true => theme::IMAGE_SIZE * theme::SELECTED_TILE_SCALE,
+        false => theme::IMAGE_SIZE,
+    };
+    let inset = (side - theme::IMAGE_SIZE) / 2.;
+    // Under the picture as it is drawn (fitted into its square, keeping its aspect), not
+    // under the square, which an icon does not fill.
+    let shadow = aspect
+        .filter(|a| selected && a.is_finite() && *a > 0.)
+        .map(|a| match a >= 1. {
+            true => (side, side / a),
+            false => (side * a, side),
+        })
+        .map(|(w, h)| {
+            div()
+                .absolute()
+                .left(px((side - w) / 2.))
+                .top(px((side - h) / 2.))
+                .w(px(w))
+                .h(px(h))
+                .shadow(theme::selected_tile_shadow())
+        });
+    let image = div()
+        .relative()
+        .flex_none()
+        .size(px(theme::IMAGE_SIZE))
+        .child(
+            div()
+                .id(("tile-image", ix))
+                .test_support()
+                .absolute()
+                .left(px(-inset))
+                .top(px(-inset))
+                .size(px(side))
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(shadow)
+                .child(views::icon_element(spec, side, palette)),
+        );
     div()
         .id(("tile", ix))
         .role(Role::ListItem)
@@ -149,7 +191,14 @@ pub(crate) fn render(
             .gap_2()
             .children(tiles.iter().enumerate().map(|(col, t)| {
                 let ix = row * columns + col;
-                tile(ix, t.image.as_ref(), &t.caption, ix == selected, &palette)
+                tile(
+                    ix,
+                    t.image.as_ref(),
+                    &t.caption,
+                    None,
+                    ix == selected,
+                    &palette,
+                )
             }))
             // The last row is padded, so its tiles are as wide as the others.
             .children((tiles.len()..columns).map(|_| filler()))

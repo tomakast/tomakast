@@ -849,10 +849,11 @@ fn emoji_and_color_icons_render(cx: &mut TestAppContext) {
 
     press(cx, "enter");
     deliver(cx, &launcher.core);
+    // The selected (first) tile's image is drawn 8% larger: 69 of 64, snapped to the pixel.
     assert_eq!(
         images(cx),
         [
-            ("🦀".to_string(), 64.),
+            ("🦀".to_string(), 69.),
             ("#ff8800".to_string(), 64.),
             ("B".to_string(), 64.)
         ]

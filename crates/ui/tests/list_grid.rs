@@ -546,6 +546,8 @@ fn rows_view_fills_the_width(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_justified).with_view_events(nothing),
     );
     let area = tiles_area(cx);
+    // The selected tile is drawn larger: select one in the second row.
+    press(cx, "down");
     let tiles = tiles_in_order(cx);
     assert_eq!(tiles.len(), 8);
     let first: Vec<&Rect> = tiles
@@ -939,5 +941,63 @@ fn a_refresh_follows_a_selected_tile_in_view(cx: &mut TestAppContext) {
     assert!(
         tile.top() >= area.top() && tile.bottom() <= area.bottom(),
         "{tile:?} in {area:?}"
+    );
+}
+
+/// How much larger the selected tile (Rows, Columns) or picture (Grid) is drawn.
+const GROWN: f32 = 1.08;
+
+/// `placed` grown by [`GROWN`] around its centre, within a point.
+fn grown_from(drawn: Rect, placed: Rect) -> bool {
+    near(drawn.size.width, placed.size.width * GROWN)
+        && near(drawn.size.height, placed.size.height * GROWN)
+        && near(drawn.center().x, placed.center().x)
+        && near(drawn.center().y, placed.center().y)
+}
+
+#[gpui_kit::test]
+fn the_selected_tile_is_drawn_larger_in_rows(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    tiles_area(cx);
+    let before = tiles_in_order(cx);
+    press(cx, "right");
+    let after = tiles_in_order(cx);
+    // Tile 0 was selected, then tile 1: each is drawn grown when selected, as placed when not.
+    assert!(
+        grown_from(before[0], after[0]),
+        "{:?} from {:?}",
+        before[0],
+        after[0]
+    );
+    assert!(
+        grown_from(after[1], before[1]),
+        "{:?} from {:?}",
+        after[1],
+        before[1]
+    );
+    assert_eq!(before[2], after[2], "the others stay as placed");
+}
+
+#[gpui_kit::test]
+fn the_selected_picture_is_drawn_larger_in_the_grid(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_grid).with_view_events(nothing),
+    );
+    let tiles = tile_bounds(cx);
+    let image = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
+    assert!(near(image.size.width, gpui_kit::px(64.)), "{image:?}");
+    press(cx, "right");
+    let grown = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
+    assert!(grown_from(grown, image), "{grown:?} from {image:?}");
+    // Nothing else moves.
+    assert_eq!(tile_bounds(cx), tiles);
+    let unselected = bounds_of(cx, ("tile-image", 0)).expect("tile 0's picture");
+    assert!(
+        near(unselected.size.width, gpui_kit::px(64.)),
+        "{unselected:?}"
     );
 }

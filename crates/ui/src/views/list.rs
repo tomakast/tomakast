@@ -402,6 +402,7 @@ fn render_grid(
                         ix,
                         row.icon.as_ref(),
                         &row.title,
+                        row.aspect,
                         ix == state.selected,
                         palette,
                     ))

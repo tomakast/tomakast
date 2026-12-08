@@ -333,6 +333,18 @@ pub(crate) const ROWS_TARGET_HEIGHT: f32 = 120.;
 pub(crate) const TILES_GAP: f32 = 4.;
 /// Corner radius of a tile's picture in the Rows and Columns layouts.
 pub(crate) const TILE_IMAGE_RADIUS: f32 = 6.;
+/// How much larger the selected tile of Rows and Columns, and the selected picture of a
+/// grid, is drawn, about its centre; the placement and the arrows keep its own size.
+pub(crate) const SELECTED_TILE_SCALE: f32 = 1.08;
+/// The shadow under the selected tile or picture, so that a white picture stands apart from
+/// the panel: its downward offset, blur and opacity of black.
+pub(crate) const SELECTED_TILE_SHADOW: (f32, f32, f32) = (2., 10., 0.35);
+
+/// The shadow of [`SELECTED_TILE_SHADOW`].
+pub(crate) fn selected_tile_shadow() -> Vec<BoxShadow> {
+    let (y, blur, opacity) = SELECTED_TILE_SHADOW;
+    vec![BoxShadow::new(px(0.), px(y), black().alpha(opacity)).blur_radius(px(blur))]
+}
 
 /// Opacity of the panel fill, dark and light; the blurred desktop shows through it.
 const PANEL_OPACITY: (f32, f32) = (0.78, 0.80);

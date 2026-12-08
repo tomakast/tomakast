@@ -104,6 +104,21 @@ fn reveal_offset(offset: f32, tile: Tile, viewport: f32, padding: f32) -> f32 {
     }
 }
 
+/// `tile` drawn [`theme::SELECTED_TILE_SCALE`] times larger about its centre, as the
+/// selected one is.
+fn grown(tile: Tile) -> Tile {
+    let (w, h) = (
+        tile.w * theme::SELECTED_TILE_SCALE,
+        tile.h * theme::SELECTED_TILE_SCALE,
+    );
+    Tile {
+        x: tile.x - (w - tile.w) / 2.,
+        y: tile.y - (h - tile.h) / 2.,
+        w,
+        h,
+    }
+}
+
 /// The ring around the selected tile. The selection's tint is too faint to show as a line
 /// over a picture, so the ring is the text colour, opaque: dark on the light theme, light on
 /// the dark one.
@@ -116,6 +131,7 @@ fn ring_color(palette: &Palette) -> Hsla {
 /// tile fill; a ring when selected, and over it the cloud mark on its corner for a file not
 /// downloaded.
 fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -> AnyElement {
+    let at = if selected { grown(at) } else { at };
     let (icon, in_cloud) = match &row.icon {
         Some(Icon::InCloud(inner)) => (Some(&**inner), true),
         icon => (icon.as_ref(), false),
@@ -171,6 +187,7 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
         .overflow_hidden()
         .rounded(px(theme::TILE_IMAGE_RADIUS))
         .bg(palette.chip)
+        .when(selected, |tile| tile.shadow(theme::selected_tile_shadow()))
         .flex()
         .items_center()
         .justify_center()
@@ -238,15 +255,17 @@ pub(crate) fn render(
         state.scroll.set_offset(point(offset.x, px(y)));
         state.reveal.set(false);
     }
-    let children: Vec<AnyElement> = visible
+    // The selected tile last: drawn larger, it is painted over its neighbours.
+    let (mut children, chosen): (Vec<_>, Vec<_>) = visible
         .iter()
         .zip(&placed)
         .enumerate()
         .filter_map(|(ix, (&row_ix, &at))| {
             let row = view.rows.get(row_ix)?;
-            Some(tile(ix, row, at, ix == selected, palette))
+            Some((ix, tile(ix, row, at, ix == selected, palette)))
         })
-        .collect();
+        .partition(|(ix, _)| *ix != selected);
+    children.extend(chosen);
     let height = tiles::height(&placed);
     state.placed.replace(Some(placed));
     let area = div()
@@ -265,7 +284,7 @@ pub(crate) fn render(
                 .flex_none()
                 .w_full()
                 .h(px(height))
-                .children(children),
+                .children(children.into_iter().map(|(_, tile)| tile)),
         );
     views::with_image_cache("list-tiles-images", area)
 }
@@ -291,6 +310,21 @@ mod tests {
         assert!(in_view(-100., at(380., 50.), 300., 16.), "its top part");
         assert!(!in_view(-100., at(30., 50.), 300., 16.), "above");
         assert!(!in_view(-100., at(384., 50.), 300., 16.), "below");
+    }
+
+    #[test]
+    fn the_selected_tile_grows_about_its_centre() {
+        let tile = Tile {
+            x: 10.,
+            y: 20.,
+            w: 100.,
+            h: 50.,
+        };
+        let big = grown(tile);
+        let s = theme::SELECTED_TILE_SCALE;
+        assert!((big.w - 100. * s).abs() < 1e-3 && (big.h - 50. * s).abs() < 1e-3);
+        assert!((big.x + big.w / 2. - 60.).abs() < 1e-3);
+        assert!((big.y + big.h / 2. - 45.).abs() < 1e-3);
     }
 
     #[test]
