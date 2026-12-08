@@ -59,3 +59,33 @@ grew past its tile over the title; fixed in 61af11b.
 - Quick Look with Cmd+Y and Space works (user).
 - Signing: `Authority=Developer ID Application: … (D2D4W5G4B8)` on the app and on
   `tomakast-raster`, after both installs.
+
+## Rows and Columns
+
+Spec: `docs/superpowers/specs/2026-12-08-rows-columns-layouts-design.md`. Checked on 2026-12-08
+on the author's Mac with installed optimized builds from `fabdd77` to `34e0461`. The changes
+between those builds came from the check itself; they are listed below.
+
+- Signing: `Authority=Developer ID Application: … (D2D4W5G4B8)` after every install.
+- No downloads: iCloud Drive's dataless count stayed at 150,988 through every install and the
+  user's `img_` scrolling in Grid, Rows and Columns with Quick Look open.
+- Thumbnail cache after the session: 91 MB, of which 370 files are the new 512 px ones and
+  120 are the old 256 px ones, which the prune removes in time.
+- Daemon resident memory: 94 MB right after the install, 350 MB at the end of the session,
+  after many photo searches with the window open. The decoded images are freed when the window
+  hides (`retain_all` per view).
+- The user checked:
+  - tiles take their shape as thumbnails arrive;
+  - arrows follow the layout, also from Quick Look;
+  - the footer shows the selected name;
+  - `ctrl+g` cycles all four layouts;
+  - the cloud mark and the selection read on white pictures.
+
+Changes made during the check, at the user's request:
+- The selected tile grows about 8%, centred, with an animation of about 100 ms and a soft
+  shadow. Growth is capped at 12 pt per side so the ring stays in the view.
+- A 2 pt ring in the text colour sits outside a 2 pt gap. In Rows and Columns the tile, the
+  gap and the ring form one opaque card, so a neighbour does not show through. Grid tiles are
+  4 pt taller (caption gap 8 pt) so the ring clears the caption.
+- The cloud mark has no disc. It is a white glyph with a dark halo, the same everywhere. In the
+  Grid it sits on the drawn picture's corner, not the square's.

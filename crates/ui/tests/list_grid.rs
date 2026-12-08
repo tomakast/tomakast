@@ -672,8 +672,6 @@ fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
         near(tile.size.width, tile.size.height * 2.),
         "a wide tile: {tile:?}"
     );
-    let w = window(cx);
-    let _ = w;
     let mark = one_cloud(cx);
     assert!(
         mark.left() >= tile.left() && mark.top() >= tile.top(),
