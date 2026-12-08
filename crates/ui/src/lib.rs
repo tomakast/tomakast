@@ -80,6 +80,9 @@ pub mod test_metrics {
     pub const SETTINGS_CONFIG_PATH_WIDTH: f32 = crate::theme::SETTINGS_CONFIG_PATH_WIDTH;
     /// The width of every one-line control of a settings row: fields, dropdowns, hotkey fields.
     pub const SETTINGS_CONTROL_WIDTH: f32 = crate::theme::SETTINGS_CONTROL_WIDTH;
+    /// The selected picture's ring, and the gap between it and the picture.
+    pub const SELECTED_RING_WIDTH: f32 = crate::theme::SELECTED_RING_WIDTH;
+    pub const SELECTED_RING_GAP: f32 = crate::theme::SELECTED_RING_GAP;
 }
 
 /// Whether the dev-only flag `name` is set (see the crate docs).

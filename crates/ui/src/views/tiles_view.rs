@@ -108,14 +108,19 @@ fn reveal_offset(offset: f32, tile: Tile, viewport: f32, padding: f32) -> f32 {
 }
 
 /// `tile` grown `progress` (0 .. 1) of the way to [`theme::SELECTED_TILE_SCALE`] times its
-/// size, about its centre, as the selected one is.
+/// size, about its centre, as the selected one is; by no more than
+/// [`theme::SELECTED_TILE_MAX_GROWTH`] past each side, so that a large tile at the area's
+/// edge keeps its ring inside the area.
 fn grown(tile: Tile, progress: f32) -> Tile {
-    let (w, h) = (grown_by(tile.w, progress), grown_by(tile.h, progress));
+    let side = |size: f32| {
+        ((grown_by(size, 1.) - size) / 2.).min(theme::SELECTED_TILE_MAX_GROWTH) * progress
+    };
+    let (dx, dy) = (side(tile.w), side(tile.h));
     Tile {
-        x: tile.x - (w - tile.w) / 2.,
-        y: tile.y - (h - tile.h) / 2.,
-        w,
-        h,
+        x: tile.x - dx,
+        y: tile.y - dy,
+        w: tile.w + 2. * dx,
+        h: tile.h + 2. * dy,
     }
 }
 
@@ -348,6 +353,19 @@ mod tests {
             assert!((big.x + big.w / 2. - 60.).abs() < 1e-3);
             assert!((big.y + big.h / 2. - 45.).abs() < 1e-3);
         }
+        // A wide tile grows no further than the cap past each side.
+        let wide = Tile {
+            x: 0.,
+            y: 0.,
+            w: 700.,
+            h: 100.,
+        };
+        let big = grown(wide, 1.);
+        assert_eq!(big.x, -theme::SELECTED_TILE_MAX_GROWTH);
+        assert_eq!(big.w, 700. + 2. * theme::SELECTED_TILE_MAX_GROWTH);
+        assert!((big.h - 100. * s).abs() < 1e-3);
+        let half = grown(wide, 0.5);
+        assert_eq!(half.x, -theme::SELECTED_TILE_MAX_GROWTH / 2.);
     }
 
     #[test]

@@ -587,9 +587,14 @@ fn columns_view_puts_the_next_tile_in_the_shorter_column(cx: &mut TestAppContext
     assert!(near(tiles[1].left(), tiles[2].left()), "{tiles:?}");
     assert!(tiles[0].left() < tiles[1].left(), "{tiles:?}");
     assert!(tiles[2].top() > tiles[1].bottom(), "{tiles:?}");
-    // The tall picture is twice as tall as a square of its width.
+    // The tall picture is twice as tall as a square of its column's width (that of the
+    // square beside it), and, selected, grown by as much on every side.
+    let column = tiles[1].size.width;
     assert!(
-        near(tiles[0].size.height, tiles[0].size.width * 2.),
+        near(
+            tiles[0].size.height,
+            column * 2. + (tiles[0].size.width - column)
+        ),
         "{tiles:?}"
     );
     assert!(near(tiles[1].size.height, tiles[1].size.width), "{tiles:?}");
@@ -1074,7 +1079,8 @@ fn the_selection_grows_smoothly_and_turns_back_without_a_jump(cx: &mut TestAppCo
 }
 
 /// The gap and the ring around the selected picture, together, in points.
-const RING_OUTSET: f32 = 4.;
+const RING_OUTSET: f32 =
+    tomakast_ui::test_metrics::SELECTED_RING_GAP + tomakast_ui::test_metrics::SELECTED_RING_WIDTH;
 
 /// `inner` grown by [`RING_OUTSET`] on every side, within a point.
 fn ringed(ring: Rect, inner: Rect) -> bool {
@@ -1132,4 +1138,112 @@ fn a_grid_rings_a_selected_thumbnail_not_an_icon(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(bounds_of(cx, ("tile-ring", 0)), None);
     assert_eq!(bounds_of(cx, ("tile-ring", 1)), None, "an icon has no ring");
+}
+
+/// Three wide pictures: the first two fill a row (about 356 pt each), the third is alone.
+fn push_two_wide() -> anyhow::Result<Vec<Effect>> {
+    push(ListLayout::Justified, pictures(&[Some(2.5); 3]))
+}
+
+/// The selected tile at a full row's edge grows no further than its ring has room for.
+#[gpui_kit::test]
+fn the_ring_of_an_edge_tile_stays_in_the_area(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_two_wide).with_view_events(nothing),
+    );
+    let area = tiles_area(cx);
+    let tiles = tiles_in_order(cx);
+    assert!(
+        near(tiles[0].center().y, tiles[1].center().y),
+        "one row: {tiles:?}"
+    );
+    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the left tile's ring");
+    assert!(ring.left() >= area.left(), "{ring:?} in {area:?}");
+    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
+    press(cx, "right");
+    settle(cx);
+    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the right tile's ring");
+    assert!(ring.right() <= area.right(), "{ring:?} in {area:?}");
+}
+
+/// Mid-way the ring is around the tile as large as it is then; the tile shrinking back has
+/// none.
+#[gpui_kit::test]
+fn the_ring_follows_the_growth(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    tiles_area(cx);
+    let placed = tiles_in_order(cx)[1];
+    press(cx, "right");
+    tiles_in_order(cx);
+    advance(cx, 20);
+    let tile = tiles_in_order(cx)[1];
+    assert!(
+        tile.size.width > placed.size.width + gpui_kit::px(1.),
+        "growing: {tile:?} from {placed:?}"
+    );
+    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the ring");
+    assert!(ringed(ring, tile), "{ring:?} around {tile:?}");
+    assert_eq!(
+        bounds_of(cx, ("tile-ring", 0)),
+        None,
+        "none on the shrinking tile"
+    );
+}
+
+#[gpui_kit::test]
+fn columns_ring_the_selected_tile(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_masonry).with_view_events(nothing),
+    );
+    let tiles = tiles_in_order(cx);
+    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the ring");
+    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
+}
+
+/// A wide (2:1) and a tall (1:2) thumbnail in a grid.
+fn push_grid_wide_and_tall() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[Some(2.0), Some(0.5)]);
+    for row in &mut rows {
+        row.icon = Some(Icon::File(png()));
+    }
+    push(ListLayout::Grid { columns: 3 }, rows)
+}
+
+/// The ring of a grid thumbnail is around the picture as drawn, and clear of the caption.
+#[gpui_kit::test]
+fn a_grid_ring_fits_the_picture_and_clears_the_caption(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_grid_wide_and_tall).with_view_events(nothing),
+    );
+    let out = gpui_kit::px(RING_OUTSET);
+    // 2:1: as wide as its square, half as tall, centred.
+    let square = bounds_of(cx, ("tile-image", 0)).expect("the image");
+    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the ring");
+    assert!(
+        near(ring.size.width, square.size.width + out * 2.),
+        "{ring:?} on {square:?}"
+    );
+    assert!(
+        near(ring.size.height, square.size.height / 2. + out * 2.),
+        "{ring:?} on {square:?}"
+    );
+    assert!(
+        near(ring.center().y, square.center().y),
+        "{ring:?} on {square:?}"
+    );
+
+    // 1:2: as tall as its square; the ring ends above the caption.
+    press(cx, "right");
+    settle(cx);
+    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the ring");
+    let caption = bounds_of(cx, ("tile-caption", 1)).expect("the caption");
+    assert!(ring.bottom() <= caption.top(), "{ring:?} over {caption:?}");
+    let tile = tile_bounds(cx)[1];
+    assert!(caption.bottom() <= tile.bottom(), "{caption:?} in {tile:?}");
 }

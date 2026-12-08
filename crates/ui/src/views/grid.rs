@@ -130,12 +130,14 @@ pub(crate) fn tile(
         .flex()
         .flex_col()
         .items_center()
-        .gap_1()
+        .gap(px(theme::TILE_CAPTION_GAP))
         .rounded(px(theme::TILE_RADIUS))
         .when(selected, |tile| tile.bg(palette.selected))
         .child(image)
         .child(
             div()
+                .id(("tile-caption", ix))
+                .test_support()
                 .max_w_full()
                 .truncate()
                 .text_size(theme::text(theme::TILE_TITLE_SIZE))
@@ -185,8 +187,8 @@ fn picture(
             .h(px(at.h))
             .shadow(theme::selected_tile_shadow(progress))
     });
-    // On the selected tile's tint, over the panel.
-    let gap = palette.panel.alpha(1.).blend(palette.selected);
+    // Clear: nothing is next to the picture, and the tile's highlight shows through.
+    let gap = gpui_kit::transparent_black();
     let ring = drawn
         .filter(|_| selected)
         .map(|at| views::selection_ring(ix, at, 0., gap, palette));
