@@ -154,9 +154,21 @@ default.
   Choose Folder…:
   - opens the system folder dialog;
   - the chosen folder becomes the scope, shown by its name in the button;
-  - while the dialog is open, the launcher must not hide;
-  - a folder outside every root finds nothing, and the empty view says it is not indexed and
-    names `[files] roots` in the settings.
+  - while the dialog is open, the launcher must not hide.
+
+  **A folder outside the index** is walked on the fly (user's choice, option B). Examples are
+  `/Applications`, a drive under `/Volumes` and `/opt`. More precisely, it is any folder with
+  no entry in the index: outside every root, or skipped by the rules.
+  - The module walks it into a temporary index of its own, kept in memory only for this
+    screen. It uses the same walker and rules (hidden files, excludes, same filesystem from
+    the chosen folder), and the walk reads the same metadata.
+  - Results appear as the walk goes. The screen shows `busy` until it ends, and the refreshes
+    are coalesced as they are today.
+  - Filters, sort and text work on it exactly as on the main index.
+  - Nothing is added to the main index or saved. The walk is cancelled and the temporary
+    index dropped when the scope changes or the screen closes. Choosing the same folder again
+    walks it again.
+  - A folder that cannot be read shows an empty view saying so.
 
   A scope is a path prefix test on the entry's path, done once per entry that passes the
   name, so it stays off the hot path for most of the index.
@@ -287,7 +299,8 @@ Every filter except Choose Folder costs a comparison of fields already in the en
 **Module screen:**
 - the bar's five buttons and their labels;
 - choosing options re-sends the screen with the filter applied;
-- Choose Folder with a path, and with a path outside the roots;
+- Choose Folder with an indexed path, and with a path outside the index: the temporary
+  walk finds its files, shows busy until done, and is dropped when the scope changes;
 - a custom range from its form;
 - filters reset when the screen opens.
 
@@ -301,7 +314,8 @@ Every filter except Choose Folder costs a comparison of fields already in the en
 - PDFs from the last 7 days with an empty field;
 - the largest files in iCloud Drive, with no downloads (dataless count unchanged);
 - Newest with a typed word;
-- Choose Folder… with the launcher staying open;
+- Choose Folder… with the launcher staying open, on an indexed folder and on a USB drive or
+  `/Applications`;
 - typing speed with filters on.
 
 ## What is left to the builder
