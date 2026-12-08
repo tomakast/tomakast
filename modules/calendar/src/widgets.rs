@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use tomakast_core::{
-    Action, Align, ButtonNode, CanvasNode, Color, ColorToken, Edges, Effect, Frame, IconNode,
+    Action, Align, ButtonNode, CanvasNode, Color, ColorToken, Edges, Effect, Frame, Icon, IconNode,
     Justify, Layout, Node, NodeKind, PointerKind, QueryReading, TextAlign, TextNode, TextStyle,
     WidgetAnswer, WidgetContext, WidgetDecl, WidgetEvent, WidgetSize, params,
 };
@@ -23,6 +23,10 @@ pub const PADDING: f32 = 10.;
 pub const ROW_HEIGHT: f32 = 24.;
 /// Width of the time column of a `today` row.
 pub const TIME_WIDTH: f32 = 48.;
+/// Size of the small icons beside a caption: the caption's own size.
+pub const CAPTION_ICON: f32 = 12.;
+/// Gap between a caption's icon and its text.
+const ICON_GAP: f32 = 4.;
 /// What `next` says with no event ahead.
 pub const NO_EVENTS: &str = "No more events today";
 /// What `today` says with nothing left of the day.
@@ -242,6 +246,33 @@ impl Builder {
         )
     }
 
+    /// A bundled icon `name`, [`CAPTION_ICON`] square; it keeps its width in a row. The frame
+    /// model has no colour for an icon: the strip draws it in the text colour.
+    fn icon(&mut self, parent: u32, name: &str) -> u32 {
+        let at = self.add(
+            Some(parent),
+            "",
+            NodeKind::Icon(IconNode {
+                icon: Icon::Named(name.into()),
+                size: CAPTION_ICON,
+            }),
+        );
+        self.node(at).width = Some(CAPTION_ICON);
+        at
+    }
+
+    /// A muted caption with the icon `name` before it, in a row of its own.
+    fn captioned(&mut self, parent: u32, name: &str, text: &str) -> u32 {
+        let row = self.add(
+            Some(parent),
+            "",
+            NodeKind::Row(layout(0., ICON_GAP, Align::Center)),
+        );
+        self.icon(row, name);
+        self.text(row, text, TextStyle::Caption, true, 1);
+        row
+    }
+
     /// An invisible canvas filling the overlay `parent`: it takes the clicks.
     fn click_target(&mut self, parent: u32, id: &str) {
         let at = self.add(
@@ -321,13 +352,7 @@ fn next_texts(
         1,
     );
     b.text(column, &o.title, TextStyle::Body, false, lines);
-    b.text(
-        column,
-        &time_range(o, state.env.tz),
-        TextStyle::Caption,
-        true,
-        1,
-    );
+    b.captioned(column, "clock", &time_range(o, state.env.tz));
 }
 
 fn next_frame(
@@ -371,14 +396,14 @@ fn next_frame(
             ..layout(0., 0., Align::End)
         }),
     );
-    b.text(right, &o.calendar.name, TextStyle::Caption, true, 1);
+    b.captioned(right, "calendar", &o.calendar.name);
     if o.meeting.is_some() {
         b.add(
             Some(right),
             JOIN,
             NodeKind::Button(ButtonNode {
                 label: Some("Join".into()),
-                icon: None,
+                icon: Some(Icon::Named("link".into())),
                 action: JOIN.into(),
             }),
         );
@@ -442,6 +467,10 @@ fn today_frame(
         b.node(time).width = Some(TIME_WIDTH);
         let title = b.text(content, &o.title, TextStyle::Body, false, 1);
         b.node(title).grow = 1.;
+        // Which events have a call, at the end so the time column stays put.
+        if o.meeting.is_some() {
+            b.icon(content, "link");
+        }
         b.click_target(row, &format!("{ROW}{}", o.id));
     }
     b.build(schedule_actions())

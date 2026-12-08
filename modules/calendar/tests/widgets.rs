@@ -3,7 +3,7 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
 use tomakast_core::{
-    Color, ColorToken, Effect, Frame, Module, NodeKind, Point, PointerEvent, PointerKind,
+    Color, ColorToken, Effect, Frame, Icon, Module, NodeKind, Point, PointerEvent, PointerKind,
     TextSizes, TextStyle, ThemeColors, WidgetContext, WidgetEvent, WidgetTheme, check_frame,
     params,
 };
@@ -155,6 +155,33 @@ fn texts(frame: &Frame) -> Vec<String> {
         .collect()
 }
 
+/// The bundled icon name of node `n`, if it is a named icon.
+fn icon_name(n: &tomakast_core::Node) -> Option<&str> {
+    match &n.kind {
+        NodeKind::Icon(i) => match &i.icon {
+            Icon::Named(name) => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The text beside each named icon of `frame` (its sibling in their row), by icon name.
+fn captioned(frame: &Frame) -> Vec<(String, String)> {
+    frame
+        .nodes
+        .iter()
+        .filter_map(|n| Some((icon_name(n)?, n.parent?)))
+        .filter_map(|(name, row)| {
+            let text = frame.nodes.iter().find_map(|k| match &k.kind {
+                NodeKind::Text(t) if k.parent == Some(row) => Some(t.text.clone()),
+                _ => None,
+            })?;
+            Some((name.to_owned(), text))
+        })
+        .collect()
+}
+
 fn search(cal: &mut CalendarModule, query: &str) -> tomakast_core::SearchAnswer {
     cal.search_with(query, &[]).unwrap()
 }
@@ -252,18 +279,32 @@ fn next_tile_texts() {
             .iter()
             .any(|n| matches!(n.kind, NodeKind::Button(_)))
     );
+    // The time range has a clock before it; the quarter tile has no calendar.
+    assert_eq!(
+        captioned(&quarter),
+        [("clock".to_string(), "10:00\u{2013}10:30".to_string())]
+    );
 
     let wide = draw(&mut s.cal, "next", &single());
     assert!(texts(&wide).contains(&"Work".to_string()));
+    assert_eq!(
+        captioned(&wide),
+        [
+            ("clock".to_string(), "10:00\u{2013}10:30".to_string()),
+            ("calendar".to_string(), "Work".to_string()),
+        ]
+    );
     let join = wide
         .nodes
         .iter()
         .find_map(|n| match &n.kind {
-            NodeKind::Button(b) => Some(b.action.clone()),
+            NodeKind::Button(b) => Some(b.clone()),
             _ => None,
         })
         .expect("a Join button");
-    assert_eq!(join, "join");
+    assert_eq!(join.action, "join");
+    assert_eq!(join.label.as_deref(), Some("Join"));
+    assert_eq!(join.icon, Some(Icon::Named("link".into())));
 }
 
 #[test]
@@ -483,6 +524,47 @@ fn row_click_needs_a_press_and_a_release_on_the_same_row() {
     assert!(matches!(effects.as_slice(), [Effect::PushView(_)]));
 }
 
+/// A row with a meeting link ends in a `link` icon, after its title; one without has none.
+#[test]
+fn today_rows_with_a_call_show_a_link() {
+    let call = standup(Some(MEET));
+    let plain = occ("plain", "Plain", now() + Duration::minutes(50), None);
+    let mut s = setup(vec![call.clone(), plain.clone()]);
+    let frame = draw(&mut s.cal, "today", &single());
+    // The content row of a `today` row: the sibling of its click target.
+    let content = |o: &Occurrence| {
+        let target = frame
+            .nodes
+            .iter()
+            .find(|n| n.id == format!("row:{}", o.id))
+            .unwrap();
+        frame
+            .nodes
+            .iter()
+            .position(|n| n.parent == target.parent && matches!(n.kind, NodeKind::Row(_)))
+            .unwrap() as u32
+    };
+    let kids = |row: u32| -> Vec<&tomakast_core::Node> {
+        frame
+            .nodes
+            .iter()
+            .filter(|n| n.parent == Some(row))
+            .collect()
+    };
+    let with = kids(content(&call));
+    let last = with.last().unwrap();
+    assert_eq!(icon_name(last), Some("link"));
+    assert_eq!(last.width, Some(12.));
+    // The title before it still takes the rest of the row.
+    let title = &with[with.len() - 2];
+    assert!(matches!(&title.kind, NodeKind::Text(t) if t.text == "Standup"));
+    assert_eq!(title.grow, 1.);
+
+    let without = kids(content(&plain));
+    assert!(!without.iter().any(|n| icon_name(n) == Some("link")));
+    assert!(matches!(&without.last().unwrap().kind, NodeKind::Text(t) if t.text == "Plain"));
+}
+
 #[test]
 fn today_tile_has_all_day_events_first() {
     let mut all_day = occ("holiday", "Holiday", now(), None);
@@ -512,6 +594,24 @@ fn text_height(node: &tomakast_core::Node, ctx: &WidgetContext) -> f32 {
     size * 1.618 * f32::from(t.max_lines)
 }
 
+/// Height of `node`: a text at its line limit, a button 28 px, an icon its size, a row its
+/// tallest child.
+fn node_height(frame: &Frame, at: usize, ctx: &WidgetContext) -> f32 {
+    let node = &frame.nodes[at];
+    match &node.kind {
+        NodeKind::Button(_) => 28.,
+        NodeKind::Icon(i) => i.size,
+        NodeKind::Row(_) => frame
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.parent == Some(at as u32))
+            .map(|(i, _)| node_height(frame, i, ctx))
+            .fold(0., f32::max),
+        _ => text_height(node, ctx),
+    }
+}
+
 /// The tallest content (every text at its line limit, a button 28 px, gaps) of the children of
 /// each column under the root must fit the tile inside its padding.
 #[test]
@@ -529,22 +629,18 @@ fn next_tile_columns_fit_the_height() {
             .collect();
         assert!(!columns.is_empty());
         for column in columns {
-            let kids: Vec<_> = frame
+            let kids: Vec<usize> = frame
                 .nodes
                 .iter()
-                .filter(|n| n.parent == Some(column))
+                .enumerate()
+                .filter(|(_, n)| n.parent == Some(column))
+                .map(|(i, _)| i)
                 .collect();
             let gap = match &frame.nodes[column as usize].kind {
                 NodeKind::Column(l) => l.gap,
                 _ => unreachable!(),
             };
-            let heights: f32 = kids
-                .iter()
-                .map(|n| match n.kind {
-                    NodeKind::Button(_) => 28.,
-                    _ => text_height(n, &ctx),
-                })
-                .sum();
+            let heights: f32 = kids.iter().map(|&i| node_height(&frame, i, &ctx)).sum();
             let total = heights + gap * kids.len().saturating_sub(1) as f32;
             assert!(total <= fits, "{total} px of {fits} at width {}", ctx.width);
         }
