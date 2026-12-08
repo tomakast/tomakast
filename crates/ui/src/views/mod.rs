@@ -9,6 +9,9 @@ pub(crate) mod list;
 pub(crate) mod preview;
 pub(crate) mod rehome;
 pub(crate) mod scratchpad;
+// used by Task 5's drawing
+#[allow(dead_code)]
+pub(crate) mod tiles;
 
 use std::rc::Rc;
 

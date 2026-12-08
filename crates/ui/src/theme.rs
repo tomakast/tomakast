@@ -327,6 +327,19 @@ pub(crate) const FRAME_GLYPH_SIZE: f32 = 14.;
 /// Fill of a hovered Windows 11-style close button.
 pub(crate) const WINDOWS_CLOSE_HOVER: u32 = 0xc42b1c;
 
+/// Height a Rows row aims for, in points; full rows stretch a little around it.
+// used by Task 5's drawing
+#[allow(dead_code)]
+pub(crate) const ROWS_TARGET_HEIGHT: f32 = 120.;
+/// Space between tiles of the Rows and Columns layouts, both ways.
+// used by Task 5's drawing
+#[allow(dead_code)]
+pub(crate) const TILES_GAP: f32 = 4.;
+/// Corner radius of a tile's picture in the Rows and Columns layouts.
+// used by Task 5's drawing
+#[allow(dead_code)]
+pub(crate) const TILE_IMAGE_RADIUS: f32 = 6.;
+
 /// Opacity of the panel fill, dark and light; the blurred desktop shows through it.
 const PANEL_OPACITY: (f32, f32) = (0.78, 0.80);
 /// Opacity of the action panel popover fill: opaque, so no row under it shows
