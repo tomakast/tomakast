@@ -1274,3 +1274,13 @@ fn a_toast_during_a_refresh_is_followed_by_the_progress() {
         [(ToastKind::Error, "This link is not a calendar")]
     );
 }
+
+#[test]
+fn the_refresh_command_refreshes() {
+    let mut s = setup("");
+    let effects = s.cal.run_action(&item("refresh"), "open").unwrap();
+    assert_eq!(
+        toasts(&effects),
+        [(ToastKind::Progress, "Refreshing calendars")]
+    );
+}

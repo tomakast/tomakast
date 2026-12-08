@@ -217,6 +217,10 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
     ago" or the last error as a tag; actions Hide/Show, Remove, Refresh. The link itself is
     never shown;
   - on macOS, one row per EventKit calendar, grouped by account: Hide/Show.
+- **Refresh Calendars** (`calendar/refresh`, keywords "reload calendars", "sync calendars",
+  "update calendars"). Runs the same refresh as the lists' Refresh action, with its progress
+  toast, without opening a view (like "Refresh Weather"). Added on the user's request,
+  2026-12-08.
 - When there is no source at all (no links; on macOS no access), My Schedule shows one row
   "Connect a calendar" that opens Calendars. On macOS with access denied, the row is "Allow
   calendar access" and opens

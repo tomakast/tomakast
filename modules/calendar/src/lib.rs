@@ -730,6 +730,11 @@ fn command_items() -> Vec<Item> {
             "Calendars",
             &["manage calendars", "add calendar", "calendar links"],
         ),
+        command(
+            "refresh",
+            "Refresh Calendars",
+            &["reload calendars", "sync calendars", "update calendars"],
+        ),
     ]
 }
 
@@ -817,6 +822,7 @@ impl Module for CalendarModule {
         let effects = match (item.id.as_str(), action_id) {
             ("calendar/schedule", "open") => vec![self.push_schedule()],
             ("calendar/calendars", "open") => vec![self.push_calendars()],
+            ("calendar/refresh", "open") => self.refresh(),
             _ => anyhow::bail!("calendar: {} has no action {action_id:?}", item.id.as_str()),
         };
         Ok(self.keep_progress(effects))
