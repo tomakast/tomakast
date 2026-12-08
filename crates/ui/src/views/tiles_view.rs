@@ -1,0 +1,271 @@
+//! The Rows and Columns layouts of a list ([`ListLayout::Justified`] and
+//! [`ListLayout::Masonry`]): the rows as pictures without captions, placed by [`super::tiles`]
+//! at each render, scrolled by pixel offset, and moved over by that placement.
+
+use std::cell::{Cell, RefCell};
+
+use gpui_kit::{
+    AnyElement, Hsla, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
+    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    TestSupportExt as _, Window, div, img, point, prelude::FluentBuilder as _, px,
+};
+use tomakast_core::{Icon, ListLayout, ListRow, ListView};
+
+use super::tiles::{self, Arrangement, Move, Tile};
+use crate::icons::IconSpec;
+use crate::theme::{self, Palette};
+use crate::views;
+
+/// What the Rows and Columns layouts keep between renders. Render takes the list's state
+/// shared, so the placement it makes is kept in a cell.
+pub(crate) struct TilesState {
+    /// Where the last render placed the tiles; `None` before the first and after the rows
+    /// change.
+    placed: RefCell<Option<Vec<Tile>>>,
+    scroll: ScrollHandle,
+    /// The selected tile is brought into view at the next render, once it is placed.
+    reveal: Cell<bool>,
+}
+
+impl TilesState {
+    pub(crate) fn new() -> Self {
+        TilesState {
+            placed: RefCell::new(None),
+            scroll: ScrollHandle::new(),
+            reveal: Cell::new(false),
+        }
+    }
+
+    /// The rows changed: the placement is stale until the next render, which also brings
+    /// the selected tile into view.
+    pub(crate) fn forget(&self) {
+        self.placed.replace(None);
+        self.reveal.set(true);
+    }
+
+    /// Brings the selected tile into view at the next render.
+    pub(crate) fn reveal(&self) {
+        self.reveal.set(true);
+    }
+
+    /// The tile an arrow moves to from tile `from` of `count`; `None` when nothing is placed
+    /// for those `count` tiles yet (nothing is on screen to move over).
+    pub(crate) fn step(
+        &self,
+        arrangement: Arrangement,
+        from: usize,
+        to: Move,
+        count: usize,
+    ) -> Option<usize> {
+        let placed = self.placed.borrow();
+        let placed = placed.as_ref().filter(|tiles| tiles.len() == count)?;
+        Some(tiles::step(placed, arrangement, from, to))
+    }
+}
+
+/// The scroll offset (negative, going down) that shows `tile` whole with the area's
+/// `padding` around it, moving as little as possible from `offset`; a tile taller than the
+/// `viewport` shows its top.
+fn reveal_offset(offset: f32, tile: Tile, viewport: f32, padding: f32) -> f32 {
+    // In the scrolled content the tile with its padding is `tile.y .. bottom`, and the
+    // viewport shows `-offset .. -offset + viewport`.
+    let bottom = tile.y + tile.h + 2. * padding;
+    if -offset > tile.y || bottom - tile.y > viewport {
+        -tile.y
+    } else if bottom > -offset + viewport {
+        viewport - bottom
+    } else {
+        offset
+    }
+}
+
+/// The ring around the selected tile. The selection's tint is too faint to show as a line
+/// over a picture, so the ring is the text colour, opaque: dark on the light theme, light on
+/// the dark one.
+fn ring_color(palette: &Palette) -> Hsla {
+    palette.text
+}
+
+/// Tile `ix` of the view: its picture filling it, else its icon centred on the panel's tile
+/// fill; the cloud mark on its corner for a file not downloaded, and a ring when selected.
+fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -> AnyElement {
+    let (icon, in_cloud) = match &row.icon {
+        Some(Icon::InCloud(inner)) => (Some(&**inner), true),
+        icon => (icon.as_ref(), false),
+    };
+    let symbol = |icon: Option<&Icon>, title: &str, palette: &Palette| {
+        let spec = IconSpec {
+            icon,
+            monogram: title,
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(views::icon_element(spec, theme::IMAGE_SIZE, palette))
+            .into_any_element()
+    };
+    let face = match icon {
+        // Sized and fitted here: left to itself an image takes its own aspect ratio.
+        Some(Icon::File(path)) => {
+            let (title, palette) = (row.title.clone(), palette.clone());
+            img(path.clone())
+                .flex_none()
+                .w(px(at.w))
+                .h(px(at.h))
+                .object_fit(ObjectFit::Cover)
+                .rounded(px(theme::TILE_IMAGE_RADIUS))
+                .with_fallback(move || symbol(None, &title, &palette))
+                .into_any_element()
+        }
+        icon => symbol(icon, &row.title, palette),
+    };
+    div()
+        .id(("tile", ix))
+        .role(Role::ListItem)
+        .aria_label(row.title.clone())
+        .aria_selected(selected)
+        .test_support()
+        .absolute()
+        .left(px(at.x))
+        .top(px(at.y))
+        .w(px(at.w))
+        .h(px(at.h))
+        .overflow_hidden()
+        .rounded(px(theme::TILE_IMAGE_RADIUS))
+        .bg(palette.chip)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(face)
+        .when(in_cloud, |tile| {
+            tile.child(views::cloud_mark(
+                theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
+                palette,
+            ))
+        })
+        .when(selected, |tile| {
+            tile.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(theme::TILE_IMAGE_RADIUS))
+                    .border(px(theme::FOCUS_RING_WIDTH))
+                    .border_color(ring_color(palette)),
+            )
+        })
+        .into_any_element()
+}
+
+/// The body of a list in Rows or Columns (`layout`): `visible` (indices into the view's
+/// rows) placed for the width of the area as of the last frame (the window's on the first),
+/// tile `selected` ringed.
+pub(crate) fn render(
+    view: &ListView,
+    layout: ListLayout,
+    visible: &[usize],
+    selected: usize,
+    state: &TilesState,
+    window: &mut Window,
+    palette: &Palette,
+) -> AnyElement {
+    let padding = theme::VIEW_PADDING;
+    let bounds = state.scroll.bounds();
+    let measured = f32::from(bounds.size.width);
+    let area = if measured > 0. {
+        measured
+    } else {
+        // Not laid out yet: the window's width, and another frame to place by the area's.
+        window.request_animation_frame();
+        f32::from(window.viewport_size().width)
+    };
+    let width = (area - 2. * padding).max(1.);
+    let aspects: Vec<f32> = visible
+        .iter()
+        .map(|&ix| view.rows.get(ix).and_then(|row| row.aspect).unwrap_or(1.))
+        .collect();
+    let placed = match layout {
+        ListLayout::Masonry { columns } => {
+            tiles::masonry(&aspects, usize::from(columns), width, theme::TILES_GAP)
+        }
+        _ => tiles::justified(&aspects, width, theme::ROWS_TARGET_HEIGHT, theme::TILES_GAP),
+    };
+    let viewport = f32::from(bounds.size.height);
+    if state.reveal.get()
+        && viewport > 0.
+        && let Some(&at) = placed.get(selected)
+    {
+        let offset = state.scroll.offset();
+        let y = reveal_offset(f32::from(offset.y), at, viewport, padding);
+        state.scroll.set_offset(point(offset.x, px(y)));
+        state.reveal.set(false);
+    }
+    let children: Vec<AnyElement> = visible
+        .iter()
+        .zip(&placed)
+        .enumerate()
+        .filter_map(|(ix, (&row_ix, &at))| {
+            let row = view.rows.get(row_ix)?;
+            Some(tile(ix, row, at, ix == selected, palette))
+        })
+        .collect();
+    let height = tiles::height(&placed);
+    state.placed.replace(Some(placed));
+    div()
+        .id("list-tiles")
+        .test_support()
+        .track_scroll(&state.scroll)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .p(px(padding))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(px(height))
+                .children(children),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn at(y: f32, h: f32) -> Tile {
+        Tile {
+            x: 0.,
+            y,
+            w: 10.,
+            h,
+        }
+    }
+
+    #[test]
+    fn a_tile_in_view_does_not_scroll() {
+        assert_eq!(reveal_offset(-50., at(100., 50.), 300., 16.), -50.);
+    }
+
+    #[test]
+    fn a_tile_below_scrolls_up_to_the_bottom_edge() {
+        // Its bottom with the padding below it, 632, at the viewport's bottom.
+        assert_eq!(reveal_offset(0., at(500., 100.), 300., 16.), -332.);
+    }
+
+    #[test]
+    fn a_tile_above_scrolls_down_to_the_top_edge() {
+        assert_eq!(reveal_offset(-400., at(200., 50.), 300., 16.), -200.);
+        assert_eq!(reveal_offset(-400., at(0., 50.), 300., 16.), 0.);
+    }
+
+    #[test]
+    fn a_tile_taller_than_the_viewport_shows_its_top() {
+        assert_eq!(reveal_offset(0., at(100., 400.), 300., 16.), -100.);
+        assert_eq!(reveal_offset(-900., at(100., 400.), 300., 16.), -100.);
+    }
+}

@@ -16,8 +16,8 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, Effect, Item, ItemId, ItemKind, ListLayout, ListRow, ListView, LocalNow, RankWeights,
-    SearchMode, View, ViewEvent, ViewId,
+    Core, Effect, Icon, Item, ItemId, ItemKind, ListLayout, ListRow, ListView, LocalNow,
+    RankWeights, SearchMode, View, ViewEvent, ViewId,
 };
 use tomakast_ui::LauncherController;
 
@@ -428,4 +428,292 @@ fn a_list_that_is_not_busy_shows_no_busy_line(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_rows).with_view_events(nothing),
     );
     assert!(!exists(cx, "view-busy"));
+}
+
+// Rows (`Justified`) and Columns (`Masonry`): pictures placed by their aspect, no captions.
+
+/// Rows `r0`.. titled "Row 0".., with `aspects` in order and no section.
+fn pictures(aspects: &[Option<f32>]) -> Vec<ListRow> {
+    let mut rows = rows(aspects.len());
+    for (row, aspect) in rows.iter_mut().zip(aspects) {
+        row.section = None;
+        row.aspect = *aspect;
+    }
+    rows
+}
+
+fn push(layout: ListLayout, rows: Vec<ListRow>) -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(list(layout, rows)))])
+}
+
+/// 8 rows, wide and tall in turn, in Rows.
+fn push_justified() -> anyhow::Result<Vec<Effect>> {
+    let aspects: Vec<Option<f32>> = (0..8)
+        .map(|ix| Some(if ix % 2 == 0 { 1.5 } else { 0.75 }))
+        .collect();
+    push(ListLayout::Justified, pictures(&aspects))
+}
+
+/// A tall picture and two squares in 2 columns.
+fn push_masonry() -> anyhow::Result<Vec<Effect>> {
+    push(
+        ListLayout::Masonry { columns: 2 },
+        pictures(&[Some(0.5), Some(1.0), Some(1.0)]),
+    )
+}
+
+fn push_empty_justified() -> anyhow::Result<Vec<Effect>> {
+    push(ListLayout::Justified, Vec::new())
+}
+
+/// One wide picture of a file not downloaded.
+fn push_in_cloud() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[Some(2.0)]);
+    rows[0].icon = Some(Icon::InCloud(Box::new(Icon::File(
+        "/nonexistent/tomakast-test.png".into(),
+    ))));
+    push(ListLayout::Justified, rows)
+}
+
+/// 60 squares in Rows: far more than the window shows.
+fn push_many() -> anyhow::Result<Vec<Effect>> {
+    push(ListLayout::Justified, pictures(&[Some(1.0); 60]))
+}
+
+/// Answers a chosen action with the same rows in Columns, at the current revision.
+fn masonry_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    match event {
+        ViewEvent::QueryChanged { revision, .. } => {
+            REVISION.store(revision, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut update = list(ListLayout::Masonry { columns: 2 }, rows(4));
+            update.id = view.clone();
+            update.revision = REVISION.load(Ordering::SeqCst);
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+type Rect = gpui_kit::Bounds<gpui_kit::Pixels>;
+
+/// The bounds of the tiles in result order (the tile titled "Row N" is the N-th), after a
+/// frame.
+fn tiles_in_order(cx: &mut TestAppContext) -> Vec<Rect> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        let tiles = window.find_all_by_role(Role::ListItem);
+        (0..tiles.len())
+            .map(|ix| {
+                let title = format!("Row {ix}");
+                tiles
+                    .iter()
+                    .find(|t| t.label() == Some(title.as_str()))
+                    .unwrap_or_else(|| panic!("no tile {title}"))
+                    .bounds()
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The bounds of the scrolled area the tiles are in.
+fn tiles_area(cx: &mut TestAppContext) -> Rect {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("list-tiles").bounds()
+    })
+    .unwrap()
+}
+
+fn near(a: gpui_kit::Pixels, b: gpui_kit::Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() <= 1.
+}
+
+fn footer(cx: &mut TestAppContext) -> String {
+    label(cx, "footer-context").unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn rows_view_fills_the_width(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    let area = tiles_area(cx);
+    let tiles = tiles_in_order(cx);
+    assert_eq!(tiles.len(), 8);
+    let first: Vec<&Rect> = tiles
+        .iter()
+        .filter(|t| t.origin.y == tiles[0].origin.y)
+        .collect();
+    assert!(first.len() > 1 && first.len() < 8, "{tiles:?}");
+    // The row spans the area within its padding, the same on both sides.
+    let pad = first[0].left() - area.left();
+    assert!(f32::from(pad) >= 0., "{first:?} in {area:?}");
+    let last = first[first.len() - 1];
+    assert!(
+        near(area.right() - last.right(), pad),
+        "{first:?} in {area:?}"
+    );
+    for (ix, t) in first.iter().enumerate() {
+        assert!(near(t.size.height, first[0].size.height), "{first:?}");
+        // Each picture keeps its aspect.
+        let aspect = if ix % 2 == 0 { 1.5 } else { 0.75 };
+        let h = f32::from(t.size.height);
+        assert!((f32::from(t.size.width) / h - aspect).abs() < 0.02, "{t:?}");
+    }
+    // A full row is at least the target height.
+    assert!(f32::from(first[0].size.height) >= 119., "{first:?}");
+}
+
+#[gpui_kit::test]
+fn columns_view_puts_the_next_tile_in_the_shorter_column(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_masonry).with_view_events(nothing),
+    );
+    let tiles = tiles_in_order(cx);
+    assert_eq!(tiles.len(), 3);
+    assert!(near(tiles[1].left(), tiles[2].left()), "{tiles:?}");
+    assert!(tiles[0].left() < tiles[1].left(), "{tiles:?}");
+    assert!(tiles[2].top() > tiles[1].bottom(), "{tiles:?}");
+    // The tall picture is twice as tall as a square of its width.
+    assert!(
+        near(tiles[0].size.height, tiles[0].size.width * 2.),
+        "{tiles:?}"
+    );
+    assert!(near(tiles[1].size.height, tiles[1].size.width), "{tiles:?}");
+}
+
+#[gpui_kit::test]
+fn arrows_move_over_columns_geometry(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_masonry).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    tiles_in_order(cx);
+    press(cx, "right");
+    assert_eq!(enter(cx, &core, &events), "r1");
+    press(cx, "down");
+    assert_eq!(enter(cx, &core, &events), "r2");
+    press(cx, "left");
+    assert_eq!(enter(cx, &core, &events), "r0");
+    // r1's centre is nearer the tall r0's than r2's is.
+    press(cx, "right");
+    assert_eq!(enter(cx, &core, &events), "r1");
+    // No wrapping: Up at the top and Right at the last column stay.
+    press(cx, "up");
+    press(cx, "right");
+    assert_eq!(enter(cx, &core, &events), "r1");
+}
+
+#[gpui_kit::test]
+fn footer_shows_the_selected_title_in_rows(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    assert_eq!(footer(cx), "Row 0");
+    press(cx, "right");
+    assert_eq!(footer(cx), "Row 1");
+}
+
+#[gpui_kit::test]
+fn empty_rows_view_has_no_footer_title(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_empty_justified).with_view_events(nothing),
+    );
+    assert!(exists(cx, "list-tiles"));
+    assert_eq!(footer(cx), "");
+    for key in ["right", "left", "down", "up"] {
+        press(cx, key);
+    }
+    assert_eq!(footer(cx), "");
+}
+
+#[gpui_kit::test]
+fn switching_layout_keeps_the_selection(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_grid).with_view_events(masonry_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press(cx, "right");
+    press(cx, "right");
+    // The module answers the chosen action with the same rows in Columns.
+    assert_eq!(enter(cx, &core, &events), "r2");
+    assert!(exists(cx, "list-tiles"), "the update switched to Columns");
+    assert!(!exists(cx, "list-grid"));
+    assert_eq!(enter(cx, &core, &events), "r2");
+    assert_eq!(footer(cx), "Row 2");
+}
+
+#[gpui_kit::test]
+fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_in_cloud).with_view_events(nothing),
+    );
+    let tile = tiles_in_order(cx)[0];
+    assert!(
+        near(tile.size.width, tile.size.height * 2.),
+        "a wide tile: {tile:?}"
+    );
+    let w = window(cx);
+    let marks = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_label("Not downloaded")
+                .iter()
+                .map(|m| m.bounds())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(marks.len(), 1, "one mark: {marks:?}");
+    let mark = marks[0];
+    assert!(
+        mark.left() >= tile.left() && mark.top() >= tile.top(),
+        "{mark:?} in {tile:?}"
+    );
+    assert!(near(mark.right(), tile.right()), "{mark:?} in {tile:?}");
+    assert!(near(mark.bottom(), tile.bottom()), "{mark:?} in {tile:?}");
+    assert!(mark.size.width < tile.size.height, "{mark:?}");
+}
+
+/// Down past the window's bottom scrolls the selected tile into view.
+#[gpui_kit::test]
+fn moving_down_keeps_the_selected_tile_in_view(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_many).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    let area = tiles_area(cx);
+    assert!(
+        tiles_in_order(cx)[59].bottom() > area.bottom(),
+        "the last tile starts out of view"
+    );
+    for _ in 0..12 {
+        press(cx, "down");
+        tiles_in_order(cx);
+    }
+    let selected = enter(cx, &core, &events);
+    let ix: usize = selected[1..].parse().unwrap();
+    assert!(ix > 20, "moved down: {selected}");
+    let tile = tiles_in_order(cx)[ix];
+    let area = tiles_area(cx);
+    assert!(
+        tile.top() >= area.top() && tile.bottom() <= area.bottom(),
+        "{tile:?} in {area:?}"
+    );
+    // And back up to the first.
+    for _ in 0..12 {
+        press(cx, "up");
+        tiles_in_order(cx);
+    }
+    let tile = tiles_in_order(cx)[0];
+    assert!(tile.top() >= area.top(), "{tile:?} in {area:?}");
 }

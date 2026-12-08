@@ -1105,10 +1105,10 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Left (`forward`: Right) on a pushed list drawn as a grid, with no
-    /// panel open: the selection moves to the neighbouring tile of its row
-    /// (at a row's edge it stays), and the key is taken from the field either
-    /// way. Elsewhere `false`.
+    /// Left (`forward`: Right) on a pushed list drawn as tiles (a grid, Rows or
+    /// Columns), with no panel open: the selection moves to the neighbouring tile
+    /// (at an edge it stays), and the key is taken from the field either way.
+    /// Elsewhere `false`.
     fn grid_list_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         if self.panel.is_some() {
             return false;
@@ -2195,7 +2195,7 @@ impl Render for LauncherView {
                 let body = match (&entry.view, &entry.state) {
                     (View::List(view), ViewState::List(state)) => {
                         let links = self.link_opener(&entry.provider);
-                        views::list::render(entry.instance, view, state, links, cx)
+                        views::list::render(entry.instance, view, state, links, window, cx)
                     }
                     (View::Grid(view), ViewState::Grid(state)) => {
                         views::grid::render(view, state, cx)
@@ -2223,7 +2223,16 @@ impl Render for LauncherView {
                 }
                 .unwrap_or_else(|| Self::view_header_content(entry));
                 let header = chrome::header(Some(title), content, busy, cx);
-                (header, self.footer_context(&entry.provider, title), body)
+                // Pictures have no captions: the footer names the selected one instead of
+                // the screen, and nothing when there is none.
+                let context = match (&entry.view, &entry.state) {
+                    (View::List(view), ViewState::List(state)) if state.shows_pictures() => state
+                        .selected_row(view)
+                        .map(|row| row.title.clone())
+                        .unwrap_or_default(),
+                    _ => self.footer_context(&entry.provider, title),
+                };
+                (header, context, body)
             }
         };
         if let Some(footer) = self.home_edit_footer() {

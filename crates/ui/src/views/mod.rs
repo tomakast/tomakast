@@ -9,9 +9,8 @@ pub(crate) mod list;
 pub(crate) mod preview;
 pub(crate) mod rehome;
 pub(crate) mod scratchpad;
-// used by Task 5's drawing
-#[allow(dead_code)]
 pub(crate) mod tiles;
+pub(crate) mod tiles_view;
 
 use std::rc::Rc;
 
@@ -407,31 +406,37 @@ fn tinted_icon_element(
                 .items_center()
                 .justify_center()
                 .child(icon_element(spec, size, palette))
-                .child(
-                    div()
-                        .id("in-cloud")
-                        .role(Role::Image)
-                        .aria_label(IN_CLOUD_LABEL)
-                        .test_support()
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .size(px(mark))
-                        .rounded_full()
-                        .bg(palette.popover)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            svg()
-                                .path(CLOUD_GLYPH)
-                                .size(px(mark * theme::GLYPH_FRACTION))
-                                .text_color(bundled_glyph_color(palette)),
-                        ),
-                )
+                .child(cloud_mark(mark, palette))
                 .into_any_element()
         }
     }
+}
+
+/// The cloud mark of a file not downloaded, `size` square, at its parent's bottom-right
+/// corner (the parent is `relative`): the cloud on a disc of the panel's opaque fill, so it
+/// reads over any image.
+pub(crate) fn cloud_mark(size: f32, palette: &Palette) -> AnyElement {
+    div()
+        .id("in-cloud")
+        .role(Role::Image)
+        .aria_label(IN_CLOUD_LABEL)
+        .test_support()
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .size(px(size))
+        .rounded_full()
+        .bg(palette.popover)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(CLOUD_GLYPH)
+                .size(px(size * theme::GLYPH_FRACTION))
+                .text_color(bundled_glyph_color(palette)),
+        )
+        .into_any_element()
 }
 
 /// A monogram, `size` square: `letter` in the muted text colour on a neutral

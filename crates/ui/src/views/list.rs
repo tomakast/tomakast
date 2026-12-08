@@ -1,6 +1,7 @@
 //! The generic list view: a filter field over rows with optional section
-//! headers and an optional detail pane, or over a grid of tiles
-//! ([`ListLayout::Grid`]), which draws neither.
+//! headers and an optional detail pane, or over tiles, which draw neither: a grid
+//! ([`ListLayout::Grid`]), or pictures in Rows or Columns ([`ListLayout::Justified`],
+//! [`ListLayout::Masonry`], drawn by [`super::tiles_view`]).
 
 use std::rc::Rc;
 
@@ -20,7 +21,20 @@ use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::markdown::{self, LinkOpener};
 use crate::theme::{self, Palette};
+use crate::views::tiles::{Arrangement, Move};
+use crate::views::tiles_view::{self, TilesState};
 use crate::views::{self, ViewState};
+
+/// How a list draws its rows.
+#[derive(Clone, Copy)]
+enum Shape {
+    /// A line per row, under section headers.
+    Lines,
+    /// A grid of this many tiles per row.
+    Grid(usize),
+    /// Pictures in Rows or Columns.
+    Tiles(Arrangement),
+}
 
 /// One rendered line: a section header or a row.
 enum Line {
@@ -41,6 +55,8 @@ pub(crate) struct ListState {
     layout: ListLayout,
     /// Scrolls the tile rows of a grid, which are its children.
     grid_scroll: ScrollHandle,
+    /// The placement and scroll of Rows and Columns.
+    tiles: TilesState,
     /// Scrolls the detail pane; back to the top when the selection moves to another row.
     detail_scroll: ScrollHandle,
     matcher: Matcher,
@@ -75,6 +91,7 @@ impl ListState {
             scroll: UniformListScrollHandle::new(),
             layout: view.layout,
             grid_scroll: ScrollHandle::new(),
+            tiles: TilesState::new(),
             detail_scroll: ScrollHandle::new(),
             matcher: Matcher::new(),
             row_keys: Vec::new(),
@@ -181,6 +198,7 @@ impl ListState {
         if kept.is_none() {
             self.reset_detail_scroll();
         }
+        self.tiles.forget();
         self.scroll_to_selected(ScrollStrategy::Top);
     }
 
@@ -189,62 +207,86 @@ impl ListState {
         view.rows.get(ix)
     }
 
-    /// Tiles per row of a grid; `None` for rows.
-    fn columns(&self) -> Option<usize> {
+    fn shape(&self) -> Shape {
         match self.layout {
-            ListLayout::Rows => None,
-            ListLayout::Grid { columns } => Some(usize::from(columns).max(1)),
-            // Drawn as a grid of 5 until the Rows and Columns layouts are drawn.
-            ListLayout::Justified | ListLayout::Masonry { .. } => Some(5),
+            ListLayout::Rows => Shape::Lines,
+            ListLayout::Grid { columns } => Shape::Grid(usize::from(columns).max(1)),
+            ListLayout::Justified => Shape::Tiles(Arrangement::Rows),
+            ListLayout::Masonry { .. } => Shape::Tiles(Arrangement::Columns),
         }
     }
 
-    /// Whether the rows are drawn as a grid of tiles.
+    /// Whether the rows are drawn as tiles (a grid, Rows or Columns), which Left and Right
+    /// move over.
     pub(crate) fn is_grid(&self) -> bool {
-        self.columns().is_some()
+        !matches!(self.shape(), Shape::Lines)
     }
 
-    /// Up: the previous row, or the tile above in a grid.
+    /// Whether the rows are pictures in Rows or Columns, which have no captions.
+    pub(crate) fn shows_pictures(&self) -> bool {
+        matches!(self.shape(), Shape::Tiles(_))
+    }
+
+    /// Up: the previous row, or the tile above in a grid, Rows or Columns.
     pub(crate) fn select_prev(&mut self) {
-        match self.columns() {
-            Some(columns) if self.selected >= columns => self.select(self.selected - columns),
-            Some(_) => {}
-            None => self.step(false),
+        match self.shape() {
+            Shape::Grid(columns) if self.selected >= columns => {
+                self.select(self.selected - columns);
+            }
+            Shape::Grid(_) => {}
+            Shape::Tiles(arrangement) => self.step_tiles(arrangement, Move::Up),
+            Shape::Lines => self.step(false),
         }
     }
 
-    /// Down: the next row, or the tile below in a grid; into a short last row
-    /// it lands on that row's last tile.
+    /// Down: the next row, or the tile below in a grid (into a short last row
+    /// it lands on that row's last tile), Rows or Columns.
     pub(crate) fn select_next(&mut self) {
         let last = self.visible.len().saturating_sub(1);
-        match self.columns() {
-            Some(columns) if self.selected / columns < last / columns => {
+        match self.shape() {
+            Shape::Grid(columns) if self.selected / columns < last / columns => {
                 self.select((self.selected + columns).min(last));
             }
-            Some(_) => {}
-            None => self.step(true),
+            Shape::Grid(_) => {}
+            Shape::Tiles(arrangement) => self.step_tiles(arrangement, Move::Down),
+            Shape::Lines => self.step(true),
         }
     }
 
-    /// Left in a grid: the previous tile of the same row; a row's first tile
-    /// stays, as in a grid view.
+    /// Left over tiles: in a grid the previous tile of the same row (a row's
+    /// first tile stays, as in a grid view); in Rows and Columns as they say.
     pub(crate) fn select_left(&mut self) {
-        if let Some(columns) = self.columns()
-            && !self.selected.is_multiple_of(columns)
-        {
-            self.select(self.selected - 1);
+        match self.shape() {
+            Shape::Grid(columns) if !self.selected.is_multiple_of(columns) => {
+                self.select(self.selected - 1);
+            }
+            Shape::Tiles(arrangement) => self.step_tiles(arrangement, Move::Left),
+            Shape::Grid(_) | Shape::Lines => {}
         }
     }
 
-    /// Right in a grid: the next tile of the same row; a row's last tile, and
-    /// the last tile of a short last row, stay.
+    /// Right over tiles: in a grid the next tile of the same row (a row's last
+    /// tile, and the last tile of a short last row, stay); in Rows and Columns as
+    /// they say.
     pub(crate) fn select_right(&mut self) {
         let last = self.visible.len().saturating_sub(1);
-        if let Some(columns) = self.columns()
-            && self.selected % columns < columns - 1
-            && self.selected < last
-        {
-            self.select(self.selected + 1);
+        match self.shape() {
+            Shape::Grid(columns)
+                if self.selected % columns < columns - 1 && self.selected < last =>
+            {
+                self.select(self.selected + 1);
+            }
+            Shape::Tiles(arrangement) => self.step_tiles(arrangement, Move::Right),
+            Shape::Grid(_) | Shape::Lines => {}
+        }
+    }
+
+    /// An arrow over the tiles of Rows or Columns as the last render placed them; before
+    /// that, nothing moves.
+    fn step_tiles(&mut self, arrangement: Arrangement, to: Move) {
+        let count = self.visible.len();
+        if let Some(ix) = self.tiles.step(arrangement, self.selected, to, count) {
+            self.select(ix);
         }
     }
 
@@ -271,9 +313,16 @@ impl ListState {
     }
 
     fn scroll_to_selected(&self, strategy: ScrollStrategy) {
-        if let Some(columns) = self.columns() {
-            self.grid_scroll.scroll_to_item(self.selected / columns);
-            return;
+        match self.shape() {
+            Shape::Grid(columns) => {
+                self.grid_scroll.scroll_to_item(self.selected / columns);
+                return;
+            }
+            Shape::Tiles(_) => {
+                self.tiles.reveal();
+                return;
+            }
+            Shape::Lines => {}
         }
         let line = self
             .lines
@@ -366,18 +415,31 @@ fn render_grid(
         .into_any_element()
 }
 
-/// The body of a list view: its rows and detail pane, or its grid of tiles.
+/// The body of a list view: its rows and detail pane, or its tiles.
 /// `links` opens the links of the detail pane's markdown.
 pub(crate) fn render(
     instance: u64,
     view: &ListView,
     state: &ListState,
     links: Rc<dyn LinkOpener>,
+    window: &mut Window,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
-    if let Some(columns) = state.columns() {
-        return render_grid(view, state, columns, &palette);
+    match state.shape() {
+        Shape::Grid(columns) => return render_grid(view, state, columns, &palette),
+        Shape::Tiles(_) => {
+            return tiles_view::render(
+                view,
+                state.layout,
+                &state.visible,
+                state.selected,
+                &state.tiles,
+                window,
+                &palette,
+            );
+        }
+        Shape::Lines => {}
     }
     let rows = uniform_list(
         "list-rows",
