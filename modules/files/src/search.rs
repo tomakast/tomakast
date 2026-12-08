@@ -23,11 +23,11 @@ use tomakast_core::{
 };
 
 use crate::filter::{
-    Clock, DateField, Filters, Sort, SortKey, Where, natural_cmp, passes, strict_match,
-    strict_words,
+    Clock, DateField, Filters, Sort, SortKey, Where, natural_cmp_keys, natural_key, passes,
+    strict_match, strict_words,
 };
 use crate::icloud::CloudRoot;
-use crate::index::{Entry, EntryId, FileIndex};
+use crate::index::{Entry, EntryId, FileIndex, NO_TIME};
 use crate::names::{Places, display_name, slashed};
 use crate::shown_as_file;
 
@@ -266,42 +266,43 @@ pub fn search(index: &FileIndex, query: &str, limit: usize, signals: &Signals) -
 pub(crate) struct Scope {
     prefixes: Vec<PathBuf>,
     exclude: Vec<PathBuf>,
+    /// Nothing lies in it (iCloud with no iCloud roots).
+    nothing: bool,
 }
 
 impl Scope {
     /// The scope of a `Where`. Everywhere is empty (no test); Home is the home folder minus the
     /// iCloud roots; iCloud is the iCloud roots. A root or a chosen folder carries its path.
     #[allow(dead_code)] // the screen calls it in a later task
-    pub(crate) fn of(
-        where_: &Where,
-        _roots: &[PathBuf],
-        cloud: &[CloudRoot],
-        home: &Path,
-    ) -> Scope {
+    pub(crate) fn of(where_: &Where, cloud: &[CloudRoot], home: &Path) -> Scope {
         let cloud_paths = || cloud.iter().map(|r| r.path.clone()).collect();
         match where_ {
             Where::Everywhere => Scope::default(),
             Where::Home => Scope {
                 prefixes: vec![home.to_path_buf()],
                 exclude: cloud_paths(),
+                nothing: false,
             },
             Where::ICloud => Scope {
                 prefixes: cloud_paths(),
                 exclude: Vec::new(),
+                nothing: cloud.is_empty(),
             },
             Where::Root(p) | Where::Folder(p) => Scope {
                 prefixes: vec![p.clone()],
                 exclude: Vec::new(),
+                nothing: false,
             },
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.prefixes.is_empty() && self.exclude.is_empty()
+        self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
     fn contains(&self, path: &Path) -> bool {
-        (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
+        !self.nothing
+            && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
             && !self.exclude.iter().any(|p| path.starts_with(p))
     }
 }
@@ -369,11 +370,13 @@ impl Strict {
 }
 
 /// A candidate: what it is ordered by, then its relevance, then its id.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Hit {
     key: i64,
     rel: u32,
     id: EntryId,
+    /// Under a Name sort, the name as `natural_cmp_keys` compares it; else empty.
+    name: Vec<char>,
 }
 
 /// The `limit` first of `hits` in `order`; sorted.
@@ -468,8 +471,7 @@ fn run(
             return by_key(a, b);
         }
         let entry = |h: &Hit| &index.entries()[h.id as usize];
-        let text = |h: &Hit| match_text(index.name(entry(h)));
-        let ord = natural_cmp(&text(a), &text(b));
+        let ord = natural_cmp_keys(&a.name, &b.name);
         let ord = if sort.reversed { ord.reverse() } else { ord };
         ord.then(b.rel.cmp(&a.rel))
             .then_with(|| index.name(entry(a)).cmp(index.name(entry(b))))
@@ -544,7 +546,14 @@ fn run(
                                 Some(DateField::Created) => e.created,
                                 _ => e.mtime,
                             };
-                            if sort.reversed { !t } else { t }
+                            // No creation time sorts last in both directions.
+                            if t == NO_TIME {
+                                i64::MIN
+                            } else if sort.reversed {
+                                !t
+                            } else {
+                                t
+                            }
                         }
                         SortKey::Size => {
                             let n = e.size.min(i64::MAX as u64) as i64;
@@ -556,7 +565,12 @@ fn run(
                     } else {
                         rel
                     };
-                    out.push(Hit { key, rel, id });
+                    let name = if sort.key == SortKey::Name {
+                        natural_key(&match_text(index.name(e)))
+                    } else {
+                        Vec::new()
+                    };
+                    out.push(Hit { key, rel, id, name });
                 }
                 pick(out, limit, order)
             })
@@ -1503,7 +1517,7 @@ mod tests {
             shown: "iCloud Drive".into(),
         }];
         let f = sorted(SortKey::Date, false);
-        let of = |w: Where| Scope::of(&w, &[], &cloud, Path::new("/h"));
+        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
         let got = |w: Where| run_with(&idx, "a.txt", &f, &of(w));
         assert_eq!(got(Where::Home), [PathBuf::from("/h/a.txt")]);
         assert_eq!(
@@ -1522,7 +1536,7 @@ mod tests {
             ("/r/ab", true, 1, 0, None),
             file("/r/ab/x.txt", 6),
         ]);
-        let scope = Scope::of(&Where::Folder("/r/a".into()), &[], &[], Path::new("/h"));
+        let scope = Scope::of(&Where::Folder("/r/a".into()), &[], Path::new("/h"));
         let f = sorted(SortKey::Name, false);
         // `starts_with` compares whole components: `/r/ab` is not under `/r/a`.
         assert_eq!(
@@ -1627,6 +1641,77 @@ mod tests {
     }
 
     #[test]
+    fn oldest_under_created_without_range_puts_missing_last() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/a.txt", false, NOW - 10, 1, Some(NOW - 5000)),
+            ("/r/b.txt", false, NOW - 9000, 1, Some(NOW - 100)),
+            ("/r/none.txt", false, NOW - 5, 1, None),
+        ]);
+        let f = Filters {
+            date: DateFilter {
+                field: DateField::Created,
+                range: DateRange::Any,
+            },
+            sort: Sort {
+                key: SortKey::Date,
+                reversed: true,
+            },
+            ..Filters::default()
+        };
+        assert_eq!(names(&idx, "txt", &f), ["a.txt", "b.txt", "none.txt"]);
+        let all = names(&idx, "", &f);
+        assert_eq!(all.len(), 4);
+        assert_eq!(&all[..2], ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn icloud_scope_without_icloud_is_nothing() {
+        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/a.txt", 5)]);
+        let scope = Scope::of(&Where::ICloud, &[], Path::new("/h"));
+        let f = sorted(SortKey::Date, false);
+        assert!(run_with(&idx, "", &f, &scope).is_empty());
+        assert!(run_with(&idx, "a", &f, &scope).is_empty());
+    }
+
+    /// The scan with filters on (a size filter every file passes) finds what `search` finds,
+    /// in the same order with the same scores; the filter only leaves out folders.
+    #[test]
+    fn filtered_scan_equals_search_under_relevance() {
+        let tmp = crate::tempdir();
+        for (i, n) in generated_names(400).into_iter().enumerate() {
+            touch(&tmp.path().join(format!("d{}", i % 5)).join(n));
+        }
+        let idx = index_of(tmp.path());
+        let sig = Sig::new(tmp.path());
+        let f = Filters {
+            size: SizeFilter::Custom {
+                min_mb: Some(0),
+                max_mb: None,
+            },
+            ..Filters::default()
+        };
+        assert!(!f.is_default());
+        for q in ["fire", "report", "otchet", "jnxtn", "d1/notes"] {
+            let want: Vec<Found> = search(&idx, q, usize::MAX, &sig.get())
+                .into_iter()
+                .filter(|f| !idx.entry(f.id).is_dir)
+                .collect();
+            let got = search_with(
+                &idx,
+                q,
+                &f,
+                usize::MAX,
+                &sig.get(),
+                &Scope::default(),
+                &clock(),
+            );
+            assert!(!want.is_empty(), "nothing for {q:?}");
+            assert_eq!(got, want, "query {q:?}");
+        }
+    }
+
+    #[test]
     fn size_filter_with_text_under_relevance() {
         let idx = mem_index(&[
             ("/r", true, 1, 0, None),
@@ -1726,6 +1811,26 @@ mod tests {
             .len()
         });
         eprintln!("search: {plain:?}, search_with (Pdf, Newest): {filtered:?}");
+        let by_name = Filters {
+            sort: Sort {
+                key: SortKey::Name,
+                reversed: false,
+            },
+            ..Filters::default()
+        };
+        let name_sort = best_of(&|| {
+            search_with(
+                &idx,
+                "",
+                &by_name,
+                100,
+                &sig.get(),
+                &Scope::default(),
+                &clock(),
+            )
+            .len()
+        });
+        eprintln!("search_with (empty field, Name): {name_sort:?}");
         assert!(
             filtered.as_secs_f64() <= plain.as_secs_f64() * 1.5,
             "{filtered:?} vs {plain:?}"

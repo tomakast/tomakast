@@ -360,8 +360,17 @@ fn prefixes_match(
 /// Case-insensitive order in which digit runs compare as numbers (`file2` before `file10`).
 /// A preorder: names that differ only in case compare equal, so callers break ties.
 pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let a: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
-    let b: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
+    natural_cmp_keys(&natural_key(a), &natural_key(b))
+}
+
+/// A name as `natural_cmp_keys` compares it: lowercased. Computed once per name by callers
+/// that compare it many times.
+pub(crate) fn natural_key(s: &str) -> Vec<char> {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// [`natural_cmp`] on [`natural_key`]s.
+pub(crate) fn natural_cmp_keys(a: &[char], b: &[char]) -> Ordering {
     // The end of the digit run at `from`, and where its leading zeros stop.
     let run = |s: &[char], from: usize| {
         let end = s[from..]
@@ -374,8 +383,8 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
-            let (ie, is) = run(&a, i);
-            let (je, js) = run(&b, j);
+            let (ie, is) = run(a, i);
+            let (je, js) = run(b, j);
             let ord = (ie - is)
                 .cmp(&(je - js))
                 .then_with(|| a[is..ie].cmp(&b[js..je]));

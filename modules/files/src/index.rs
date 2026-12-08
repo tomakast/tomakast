@@ -160,7 +160,7 @@ const SNAPSHOT_MAGIC: &[u8] = b"TKFILES\0";
 const SNAPSHOT_VERSION: u32 = 3;
 
 /// A creation time the snapshot stores for "none".
-const NO_TIME: i64 = i64::MIN;
+pub(crate) const NO_TIME: i64 = i64::MIN;
 
 /// The fewest bytes of one snapshot entry: parent, flags, mtime, size, created, kind and name
 /// length (a name of no bytes).
