@@ -124,10 +124,11 @@ fn grown(tile: Tile, progress: f32) -> Tile {
     }
 }
 
-/// Tile `ix` of the view at its place `at`: its thumbnail filling it (a row with an aspect:
-/// the files module gives one only with a thumbnail), else its icon (a type icon too) centred
-/// on the panel's tile fill; the cloud mark on its corner for a file not downloaded. Grown
-/// `progress` (0 .. 1) of the way, as the selected one is, with a shadow as strong.
+/// Tile `ix` of the view at `at`: its thumbnail filling it (a row with an aspect: the files
+/// module gives one only with a thumbnail), else its icon (a type icon too) centred on the
+/// panel's tile fill; the cloud mark on its corner for a file not downloaded. `progress`
+/// (0 .. 1) of the way grown, as the selected one is. The selected one goes in its [`card`];
+/// one shrinking back has a shadow as strong as it is grown.
 fn tile(
     ix: usize,
     row: &ListRow,
@@ -136,7 +137,6 @@ fn tile(
     progress: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let at = grown(at, progress);
     let (icon, in_cloud) = match &row.icon {
         Some(Icon::InCloud(inner)) => (Some(&**inner), true),
         icon => (icon.as_ref(), false),
@@ -197,7 +197,7 @@ fn tile(
         .overflow_hidden()
         .rounded(px(theme::TILE_IMAGE_RADIUS))
         .bg(palette.chip)
-        .when(progress > 0., |tile| {
+        .when(progress > 0. && !selected, |tile| {
             tile.shadow(theme::selected_tile_shadow(progress))
         })
         .flex()
@@ -211,6 +211,20 @@ fn tile(
                 palette,
             ))
         })
+        .into_any_element()
+}
+
+/// The selected tile `ix`, grown to `at`, on an opaque card: its gap in the panel's colour
+/// made opaque (see [`theme::SELECTED_RING_GAP`]) under all of it, its ring and its shadow.
+/// The grown tile lies over its neighbours, and its fill (or a thumbnail with transparency)
+/// would let them through; on the card nothing of them shows.
+fn card(ix: usize, at: Tile, progress: f32, tile: AnyElement, palette: &Palette) -> AnyElement {
+    views::selection_ring(ix, at, theme::TILE_IMAGE_RADIUS, palette)
+        .bg(palette.panel.alpha(1.))
+        .when(progress > 0., |card| {
+            card.shadow(theme::selected_tile_shadow(progress))
+        })
+        .child(tile)
         .into_any_element()
 }
 
@@ -278,19 +292,22 @@ pub(crate) fn render(
         .filter_map(|(ix, (&row_ix, &at))| {
             let row = view.rows.get(row_ix)?;
             let progress = growth.progress(ix);
-            let element = tile(ix, row, at, ix == selected, progress, palette);
+            let at = grown(at, progress);
+            let element = match ix == selected {
+                // In its card, the gap's width inside the card's ring.
+                true => {
+                    let g = theme::SELECTED_RING_GAP;
+                    let inside = Tile { x: g, y: g, ..at };
+                    let tile = tile(ix, row, inside, true, progress, palette);
+                    card(ix, at, progress, tile, palette)
+                }
+                false => tile(ix, row, at, false, progress, palette),
+            };
             Some((growth.layer(ix), element))
         })
         .collect();
     // The larger tiles last, painted over their neighbours (a stable sort keeps the order).
     children.sort_by_key(|(layer, _)| *layer);
-    // The selected tile's ring, outside it, over its neighbours; it follows the growth.
-    if let Some(&at) = placed.get(selected) {
-        let at = grown(at, growth.progress(selected));
-        let gap = palette.panel.alpha(1.);
-        let ring = views::selection_ring(selected, at, theme::TILE_IMAGE_RADIUS, gap, palette);
-        children.push((3, ring));
-    }
     let height = tiles::height(&placed);
     state.placed.replace(Some(placed));
     let area = div()

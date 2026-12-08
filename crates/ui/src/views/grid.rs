@@ -187,11 +187,10 @@ fn picture(
             .h(px(at.h))
             .shadow(theme::selected_tile_shadow(progress))
     });
-    // Clear: nothing is next to the picture, and the tile's highlight shows through.
-    let gap = gpui_kit::transparent_black();
+    // Its gap clear: nothing is next to the picture, and the tile's highlight shows through.
     let ring = drawn
         .filter(|_| selected)
-        .map(|at| views::selection_ring(ix, at, 0., gap, palette));
+        .map(|at| views::selection_ring(ix, at, 0., palette).into_any_element());
     div()
         .id(("tile-image", ix))
         .test_support()

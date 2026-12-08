@@ -353,10 +353,11 @@ pub(crate) const SELECTED_TILE_SHADOW: (f32, f32, f32) = (2., 10., 0.35);
 
 /// The ring around the selected picture (Rows, Columns, a grid's thumbnail), in the text
 /// colour, and the gap between it and the picture, which keeps a light ring from running
-/// into a light picture: their widths, outside the picture. In Rows and Columns the gap lies
-/// over the neighbouring tiles, so it is the panel's colour made opaque (the panel itself is
-/// translucent over the blurred desktop): it must hide them. In a grid nothing is next to
-/// the picture, and the gap is clear.
+/// into a light picture: their widths, outside the picture. In Rows and Columns the gap is
+/// the fill of a card under the whole selected tile, which lies over its neighbours, so it is
+/// the panel's colour made opaque (the panel itself is translucent over the blurred desktop):
+/// it must hide them, also through the tile's translucent fill or a thumbnail's transparent
+/// parts. In a grid nothing is next to the picture, and the gap is clear.
 pub(crate) const SELECTED_RING_WIDTH: f32 = 2.;
 pub(crate) const SELECTED_RING_GAP: f32 = 2.;
 /// How far a selected tile of Rows and Columns grows past each side at most: what the area's

@@ -1247,3 +1247,64 @@ fn a_grid_ring_fits_the_picture_and_clears_the_caption(cx: &mut TestAppContext) 
     let tile = tile_bounds(cx)[1];
     assert!(caption.bottom() <= tile.bottom(), "{caption:?} in {tile:?}");
 }
+
+/// Twelve type-icon tiles (no thumbnail) in Rows: several rows of squares.
+fn push_icons() -> anyhow::Result<Vec<Effect>> {
+    push(ListLayout::Justified, pictures(&[None; 12]))
+}
+
+/// The selected tile, grown over the tile above it, lies on its card: the opaque gap under
+/// all of it (the tile is the card's child, so the card is painted first) and the ring.
+#[gpui_kit::test]
+fn the_selected_tile_lies_on_an_opaque_card(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_icons).with_view_events(nothing),
+    );
+    tiles_area(cx);
+    press(cx, "down");
+    settle(cx);
+    let tiles = tiles_in_order(cx);
+    let ix = (0..tiles.len())
+        .find(|&ix| bounds_of(cx, ("tile-ring", ix)).is_some())
+        .expect("a card");
+    let above = (0..ix)
+        .rev()
+        .find(|&j| tiles[j].left() < tiles[ix].right() && tiles[ix].left() < tiles[j].right())
+        .expect("a tile above");
+    assert!(
+        tiles[ix].top() < tiles[above].bottom(),
+        "grown over the tile above: {:?} over {:?}",
+        tiles[ix],
+        tiles[above]
+    );
+    let card = bounds_of(cx, ("tile-ring", ix)).unwrap();
+    assert!(ringed(card, tiles[ix]), "{card:?} around {:?}", tiles[ix]);
+    let w = window(cx);
+    let path = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find(gpui_kit::ElementId::from(("tile", ix)))
+                .path()
+                .to_vec()
+        })
+        .unwrap();
+    let on_card = gpui_kit::ElementId::from(("tile-ring", ix));
+    assert!(path.contains(&on_card), "the tile on its card: {path:?}");
+    // The others are not on a card.
+    let path = cx
+        .update_window(w, |_, window, _| {
+            window
+                .find(gpui_kit::ElementId::from(("tile", above)))
+                .path()
+                .to_vec()
+        })
+        .unwrap();
+    assert!(
+        !path
+            .iter()
+            .any(|id| format!("{id:?}").contains("tile-ring")),
+        "{path:?}"
+    );
+}

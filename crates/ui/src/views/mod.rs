@@ -448,16 +448,17 @@ pub(crate) fn with_image_cache(id: &'static str, body: impl gpui_kit::IntoElemen
 }
 
 /// The ring around selected picture `ix`, whose box (with corners of `radius`) is `at` in
-/// the parent: [`theme::SELECTED_RING_WIDTH`] in the text colour, outside a
-/// [`theme::SELECTED_RING_GAP`] in `gap` (the colour the picture lies on), both outside the
-/// box. Absolutely placed; paint it after the neighbours it covers.
+/// the parent: [`theme::SELECTED_RING_WIDTH`] in the text colour,
+/// [`theme::SELECTED_RING_GAP`] outside the box. Absolutely placed. Its inside is clear; give
+/// it a background to make it a card under the picture, which then goes in it at
+/// ([`theme::SELECTED_RING_GAP`], [`theme::SELECTED_RING_GAP`]): one shape, so nothing under
+/// it shows between the ring and the picture, not even at the rounded corners.
 pub(crate) fn selection_ring(
     ix: usize,
     at: tiles::Tile,
     radius: f32,
-    gap: Hsla,
     palette: &Palette,
-) -> AnyElement {
+) -> impl gpui_kit::IntoElement + gpui_kit::Styled + gpui_kit::ParentElement {
     let (g, r) = (theme::SELECTED_RING_GAP, theme::SELECTED_RING_WIDTH);
     div()
         .id(("tile-ring", ix))
@@ -470,15 +471,6 @@ pub(crate) fn selection_ring(
         .rounded(px(radius + g + r))
         .border(px(r))
         .border_color(palette.text)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius + g))
-                .border(px(g))
-                .border_color(gap),
-        )
-        .into_any_element()
 }
 
 /// What the cloud mark of a file not downloaded is drawn over.
