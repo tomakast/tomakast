@@ -170,6 +170,7 @@ fn push_files() -> anyhow::Result<Vec<Effect>> {
 /// Pushes the file list with `rows`.
 fn push_list(rows: Vec<ListRow>) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
+        filters: Vec::new(),
         id: ViewId("files/files".into()),
         title: "Files".into(),
         placeholder: "Search files…".into(),

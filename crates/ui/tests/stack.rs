@@ -69,6 +69,7 @@ fn row(id: &str, title: &str, section: Option<&str>) -> ListRow {
 
 fn list(title: &str, search: SearchMode, rows: Vec<ListRow>) -> ListView {
     ListView {
+        filters: Vec::new(),
         id: ViewId("fake/sub".into()),
         title: title.to_string(),
         placeholder: "Filter…".into(),

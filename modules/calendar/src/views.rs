@@ -306,6 +306,7 @@ pub fn event_view(o: &Occurrence, tz: Tz) -> DetailView {
 
 fn list(id: &str, title: &str, placeholder: &str, rows: Vec<ListRow>, detail: bool) -> ListView {
     ListView {
+        filters: Vec::new(),
         id: ViewId(id.into()),
         title: title.into(),
         placeholder: placeholder.into(),

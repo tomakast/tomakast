@@ -120,6 +120,7 @@ fn list_view(id: ViewId) -> View {
         })
         .collect();
     View::List(ListView {
+        filters: Vec::new(),
         id,
         title: "Demo: List".to_string(),
         placeholder: "Filter the demo rows".to_string(),

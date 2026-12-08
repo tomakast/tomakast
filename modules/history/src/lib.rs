@@ -54,6 +54,7 @@ impl HistoryModule {
             })
             .collect();
         View::List(ListView {
+            filters: Vec::new(),
             id: ViewId(VIEW.to_string()),
             title: TITLE.to_string(),
             placeholder: "Filter search history…".to_string(),

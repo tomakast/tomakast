@@ -66,6 +66,7 @@ fn rows(count: usize) -> Vec<ListRow> {
 
 fn list(layout: ListLayout, rows: Vec<ListRow>) -> ListView {
     ListView {
+        filters: Vec::new(),
         id: ViewId("fake/files".into()),
         title: "Search Files".into(),
         placeholder: "Search…".into(),

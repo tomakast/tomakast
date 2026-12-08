@@ -868,6 +868,7 @@ mod tests {
 
     fn list(rows: Vec<ListRow>) -> Effect {
         Effect::PushView(View::List(ListView {
+            filters: Vec::new(),
             id: ViewId("v".into()),
             title: "List".into(),
             placeholder: String::new(),
@@ -1018,6 +1019,7 @@ mod tests {
 
     fn option(id: &str) -> tomakast_core::MenuOption {
         tomakast_core::MenuOption {
+            picks_folder: false,
             id: id.into(),
             title: "Option".into(),
             subtitle: None,

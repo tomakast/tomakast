@@ -700,6 +700,7 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
         ],
     };
     Ok(vec![Effect::PushView(View::List(ListView {
+        filters: Vec::new(),
         id: ViewId("fake/list".into()),
         title: "List".into(),
         placeholder: String::new(),

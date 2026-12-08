@@ -42,6 +42,7 @@ pub fn view(
 ) -> ListView {
     rows.truncate(LIMIT);
     ListView {
+        filters: Vec::new(),
         id: ViewId(VIEW_ID.to_string()),
         title: "Search Files".to_string(),
         placeholder: "Search files…".to_string(),

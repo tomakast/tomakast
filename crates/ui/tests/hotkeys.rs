@@ -74,6 +74,7 @@ fn items() -> Vec<Item> {
 
 fn push_sub() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
+        filters: Vec::new(),
         id: ViewId("fake/sub".into()),
         title: "Sub".into(),
         placeholder: "Filter…".into(),

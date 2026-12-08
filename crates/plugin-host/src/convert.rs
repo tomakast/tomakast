@@ -228,6 +228,7 @@ impl From<wit::View> for core_view::View {
     fn from(view: wit::View) -> core_view::View {
         match view {
             wit::View::ListView(v) => core_view::View::List(core_view::ListView {
+                filters: Vec::new(),
                 id: ViewId(v.id),
                 title: v.title,
                 placeholder: v.placeholder,
@@ -286,6 +287,7 @@ impl From<wit::View> for core_view::View {
                                 .options
                                 .into_iter()
                                 .map(|o| core_view::MenuOption {
+                                    picks_folder: false,
                                     id: o.id,
                                     title: o.title,
                                     subtitle: o.subtitle,
@@ -1072,6 +1074,25 @@ mod tests {
             panic!("not a list");
         };
         assert_eq!(core.layout, core_view::ListLayout::Rows);
+    }
+
+    /// WIT has no filter bar: a plugin's list has none.
+    #[test]
+    fn list_view_from_plugin_has_no_filters() {
+        let list = wit::View::ListView(wit::ListView {
+            id: "list".into(),
+            title: "List".into(),
+            placeholder: String::new(),
+            search: wit::SearchMode::Module,
+            query: String::new(),
+            revision: 0,
+            rows: vec![],
+            show_detail: true,
+        });
+        let core_view::View::List(core) = core_view::View::from(list) else {
+            panic!("not a list");
+        };
+        assert!(core.filters.is_empty());
     }
 
     /// WIT has no aspect and no Justified/Masonry layout: a plugin's rows have no aspect and

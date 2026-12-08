@@ -74,6 +74,9 @@ pub struct ListView {
     /// launcher shows the busy line under the header, as for a busy pad. Internal, like
     /// `layout`: a plugin's list is never busy.
     pub busy: bool,
+    /// Menus drawn between the search field and the rows; internal, like `layout`: a
+    /// plugin's list has none.
+    pub filters: Vec<ToolbarButton>,
 }
 
 /// How a list view draws its rows. Internal, for built-in modules: there is no
@@ -244,6 +247,9 @@ pub struct MenuOption {
     pub icon: Option<Icon>,
     /// Matched by the filter as the title and the subtitle are.
     pub keywords: Vec<String>,
+    /// Choosing it opens the system folder dialog; the chosen folder's path is sent as the
+    /// row id instead of the option's id. Cancel sends nothing.
+    pub picks_folder: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
