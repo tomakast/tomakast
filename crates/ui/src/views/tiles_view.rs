@@ -19,8 +19,9 @@ use crate::views;
 /// What the Rows and Columns layouts keep between renders. Render takes the list's state
 /// shared, so the placement it makes is kept in a cell.
 pub(crate) struct TilesState {
-    /// Where the last render placed the tiles; `None` before the first and after the rows
-    /// change.
+    /// Where the last render placed the tiles; `None` before the first and after a switch
+    /// from another layout. A refresh of the rows keeps it until the next render places
+    /// them again, so the arrows keep moving meanwhile (over as many tiles as are placed).
     placed: RefCell<Option<Vec<Tile>>>,
     scroll: ScrollHandle,
     /// The selected tile is brought into view at the next render, once it is placed.
@@ -36,8 +37,8 @@ impl TilesState {
         }
     }
 
-    /// The rows changed: the placement is stale until the next render, which also brings
-    /// the selected tile into view.
+    /// The list switched to this layout: nothing is placed until the next render, which
+    /// also brings the selected tile into view.
     pub(crate) fn forget(&self) {
         self.placed.replace(None);
         self.reveal.set(true);

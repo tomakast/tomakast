@@ -152,7 +152,10 @@ impl ListState {
     /// stays at its index, clamped to the new length (the first row when `keep` is `None`).
     pub(crate) fn refilter(&mut self, view: &ListView, query: &str, keep: Option<&str>) {
         debug_assert_eq!(self.row_keys.len(), view.rows.len());
-        // An update may switch the layout.
+        // An update may switch the layout; the tiles placed for another layout are stale.
+        if self.layout != view.layout {
+            self.tiles.forget();
+        }
         self.layout = view.layout;
         let pattern = Pattern::across(
             match view.search {
@@ -198,7 +201,6 @@ impl ListState {
         if kept.is_none() {
             self.reset_detail_scroll();
         }
-        self.tiles.forget();
         self.scroll_to_selected(ScrollStrategy::Top);
     }
 

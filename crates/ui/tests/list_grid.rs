@@ -489,7 +489,7 @@ fn masonry_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effe
             Ok(vec![])
         }
         ViewEvent::ActionChosen { .. } => {
-            let mut update = list(ListLayout::Masonry { columns: 2 }, rows(4));
+            let mut update = list(ListLayout::Masonry { columns: 2 }, rows(7));
             update.id = view.clone();
             update.revision = REVISION.load(Ordering::SeqCst);
             Ok(vec![Effect::UpdateView(View::List(update))])
@@ -716,4 +716,39 @@ fn moving_down_keeps_the_selected_tile_in_view(cx: &mut TestAppContext) {
     }
     let tile = tiles_in_order(cx)[0];
     assert!(tile.top() >= area.top(), "{tile:?} in {area:?}");
+}
+
+/// Answers a chosen action with the same pictures as [`push_masonry`], as a thumbnail
+/// arriving does, at the current revision.
+fn refresh_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    match event {
+        ViewEvent::QueryChanged { revision, .. } => {
+            REVISION.store(revision, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut update = list(
+                ListLayout::Masonry { columns: 2 },
+                pictures(&[Some(0.5), Some(1.0), Some(1.0)]),
+            );
+            update.id = view.clone();
+            update.revision = REVISION.load(Ordering::SeqCst);
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+/// A refresh of the rows does not make the arrows wait for the next frame.
+#[gpui_kit::test]
+fn arrows_move_right_after_a_refresh(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_masonry).with_view_events(refresh_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    tiles_in_order(cx);
+    // The module answers with the same rows; no frame is drawn before the next key.
+    assert_eq!(enter(cx, &core, &events), "r0");
+    press(cx, "right");
+    assert_eq!(enter(cx, &core, &events), "r1");
 }
