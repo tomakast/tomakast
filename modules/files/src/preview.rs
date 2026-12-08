@@ -3,8 +3,8 @@
 //!
 //! An image is shown as a PNG rendition the `tomakast-raster` helper shrinks, under the
 //! thumbnailer's bounds, into `<data_dir>/previews`; text (by MIME type) as its first
-//! 200 KiB; a folder as its entries; a PDF or video as the freedesktop `large` thumbnail
-//! another app made; anything else, or a file not downloaded, as its type icon (the presenter
+//! 200 KiB; a folder as its entries; a PDF or video as the freedesktop `x-large` (else `large`)
+//! thumbnail the grid or another app made; anything else, or a file not downloaded, as its type icon (the presenter
 //! adds the size and dates). Files are opened as the thumbnailer opens them
 //! ([`open_regular`](crate::thumbs::open_regular)): never through a link, never a FIFO or a
 //! device.
@@ -83,7 +83,7 @@ pub(crate) fn body(
     if thumbnailed
         && let Some(thumb) = sources
             .thumbs
-            .and_then(|thumbs| thumbs.cached_large(path, mtime))
+            .and_then(|thumbs| thumbs.cached_for_preview(path, mtime))
     {
         return PreviewBody::Image(thumb);
     }

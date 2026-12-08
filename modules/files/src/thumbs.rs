@@ -30,7 +30,7 @@ const BATCH_EVERY: Duration = Duration::from_millis(250);
 const TRIED_CAP: usize = 10_000;
 /// Images over this many bytes on disk get no thumbnail.
 pub const MAX_BYTES: u64 = tomakast_raster::protocol::MAX_THUMBNAIL_BYTES as u64;
-/// The edge of a `large` thumbnail.
+/// The edge of a thumbnail: 512 px on the longer side, the freedesktop `x-large` size.
 pub const SIZE: u32 = 512;
 /// How long the helper may take for one thumbnail.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -38,7 +38,7 @@ const JOB_LIMIT: Duration = Duration::from_secs(5);
 /// The module's own cache (macOS) is kept under this many bytes.
 const CACHE_CAP: u64 = 300 * 1024 * 1024;
 /// The cache is pruned again after this many thumbnails are made, so that it stays bounded
-/// while the daemon runs (each is tens of KB).
+/// while the daemon runs (each is up to a few hundred KB at 512 px).
 const PRUNE_EVERY: usize = 500;
 
 /// Decodes an image file's bytes into the pixels of its thumbnail, at most `max_side` on a
@@ -346,12 +346,15 @@ impl Thumbs {
         cached_in(&self.root, path, mtime)
     }
 
-    /// The valid freedesktop `large` thumbnail of `path` another app or the grid made, for
-    /// the preview (Linux). `mtime` 0 (unknown) never matches.
+    /// The valid freedesktop `x-large` (else `large`) thumbnail of `path` another app or the
+    /// grid made, for the preview (Linux). `mtime` 0 (unknown) never matches.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn cached_large(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
-        let thumb = self.root.join("large").join(thumbnail_name(path));
-        (mtime != 0 && stored_mtime(&thumb) == Some(mtime)).then_some(thumb)
+    pub(crate) fn cached_for_preview(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
+        let name = thumbnail_name(path);
+        ["x-large", "large"]
+            .iter()
+            .map(|size| self.root.join(size).join(&name))
+            .find(|thumb| mtime != 0 && stored_mtime(thumb) == Some(mtime))
     }
 
     /// Queues generation for a supported file without one; `done` runs on the queue thread
@@ -930,6 +933,35 @@ mod tests {
         assert_eq!(found(&thumbs, &file, mtime), Some((at("large"), false)));
         thumbnail(&at("x-large"), &chunks);
         assert_eq!(found(&thumbs, &file, mtime), Some((at("x-large"), true)));
+    }
+
+    #[test]
+    fn preview_reads_x_large_first_then_large() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let file = tmp.path().join("a.png");
+        image(&file, 4, 4);
+        let mtime = mtime_of(&file);
+        let thumbs = Thumbs::new(root.clone());
+        let uri = file_uri(&file);
+        let mtime_text = mtime.to_string();
+        let chunks = [("Thumb::URI", uri.as_str()), ("Thumb::MTime", &mtime_text)];
+        let at = |size: &str| root.join(size).join(md5_name(&file));
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), None);
+        // Only `normal`: too small for the preview.
+        thumbnail(&at("normal"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), None);
+        thumbnail(&at("large"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("large")));
+        thumbnail(&at("x-large"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("x-large")));
+        // A stale x-large one falls back to the valid large one; an unknown time never matches.
+        thumbnail(
+            &at("x-large"),
+            &[("Thumb::URI", &uri), ("Thumb::MTime", "1")],
+        );
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("large")));
+        assert_eq!(thumbs.cached_for_preview(&file, 0), None);
     }
 
     #[test]
