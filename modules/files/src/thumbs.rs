@@ -1,5 +1,5 @@
 //! Thumbnails of the grid: read from the freedesktop cache other apps share
-//! (`$XDG_CACHE_HOME/thumbnails/{large,normal}`, named by the MD5 of the file's URI, valid
+//! (`$XDG_CACHE_HOME/thumbnails/{x-large,large,normal}`, named by the MD5 of the file's URI, valid
 //! while their `Thumb::MTime` is the file's modification time), and made in the background
 //! for images that have none, into `x-large` (512 px), so other apps reuse them (Linux). A
 //! `large` or `normal` one is shown too, until ours is made.
