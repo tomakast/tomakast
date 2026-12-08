@@ -101,16 +101,53 @@ pub(crate) struct Filters {
     pub sort: Sort,
 }
 
+impl DateRange {
+    /// A custom range with neither end is no range.
+    pub(crate) fn normalized(self) -> DateRange {
+        match self {
+            DateRange::Custom {
+                from: None,
+                to: None,
+            } => DateRange::Any,
+            r => r,
+        }
+    }
+}
+
+impl SizeFilter {
+    /// A custom range with neither end is no filter.
+    pub(crate) fn normalized(self) -> SizeFilter {
+        match self {
+            SizeFilter::Custom {
+                min_mb: None,
+                max_mb: None,
+            } => SizeFilter::Any,
+            s => s,
+        }
+    }
+}
+
 impl Filters {
+    /// The same filters with empty custom ranges turned into "any".
+    pub(crate) fn normalized(&self) -> Filters {
+        let mut f = self.clone();
+        f.date.range = f.date.range.normalized();
+        if f.date.range == DateRange::Any {
+            f.date.field = DateField::default();
+        }
+        f.size = f.size.normalized();
+        f
+    }
+
     pub(crate) fn is_default(&self) -> bool {
-        *self == Filters::default()
+        self.normalized() == Filters::default()
     }
 
     /// Whether any of Where, Kind, Date or Size is set; the sort does not count.
     pub(crate) fn any_filter(&self) -> bool {
         Filters {
             sort: Sort::default(),
-            ..self.clone()
+            ..self.normalized()
         } != Filters::default()
     }
 }
@@ -148,6 +185,7 @@ pub(crate) fn passes(
     package: impl FnOnce() -> bool,
     clock: &Clock,
 ) -> bool {
+    let f = &f.normalized();
     if f.size != SizeFilter::Any && e.is_dir {
         return false;
     }
@@ -265,14 +303,33 @@ pub(crate) fn strict_match(words: &[String], name: &str) -> bool {
         let w: Vec<char> = w.chars().collect();
         w.is_empty()
             || folded.windows(w.len()).any(|win| win == w.as_slice())
-            || prefixes_match(&w, &folded, &starts, 0)
+            || prefixes_match(
+                &w,
+                &folded,
+                &starts,
+                0,
+                &mut vec![false; w.len() * (starts.len() + 1)],
+            )
     })
 }
 
-/// Whether `word` is used up by prefixes of the parts at `starts[from..]`, in order.
-fn prefixes_match(word: &[char], name: &[char], starts: &[usize], from: usize) -> bool {
+/// Whether `word` is used up by prefixes of the parts at `starts[from..]`, in order. `dead`
+/// remembers the (word offset, part index) states that failed, so the walk is bounded by
+/// word length x parts x part length.
+fn prefixes_match(
+    word: &[char],
+    name: &[char],
+    starts: &[usize],
+    from: usize,
+    dead: &mut [bool],
+) -> bool {
     if word.is_empty() {
         return true;
+    }
+    let slot = |word: &[char], from: usize| (word.len() - 1) * (starts.len() + 1) + from;
+    // `word` is a suffix of the whole word, so its length identifies the offset.
+    if dead[slot(word, from)] {
+        return false;
     }
     for (k, &s) in starts.iter().enumerate().skip(from) {
         let end = starts.get(k + 1).copied().unwrap_or(name.len());
@@ -282,15 +339,17 @@ fn prefixes_match(word: &[char], name: &[char], starts: &[usize], from: usize) -
             .take_while(|(a, b)| a == b)
             .count();
         for len in (1..=max).rev() {
-            if prefixes_match(&word[len..], name, starts, k + 1) {
+            if prefixes_match(&word[len..], name, starts, k + 1, dead) {
                 return true;
             }
         }
     }
+    dead[slot(word, from)] = true;
     false
 }
 
 /// Case-insensitive order in which digit runs compare as numbers (`file2` before `file10`).
+/// A preorder: names that differ only in case compare equal, so callers break ties.
 pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let a: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
     let b: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
@@ -365,6 +424,7 @@ fn day_label(d: NaiveDate) -> String {
 
 /// The text of a filter bar button.
 pub(crate) fn label(button: Button, f: &Filters) -> String {
+    let f = &f.normalized();
     match button {
         Button::Where => match &f.where_ {
             Where::Everywhere => "Everywhere".into(),
@@ -617,9 +677,46 @@ mod tests {
         assert!(m("cafe", "Café.txt"));
         assert!(m("report q3", "Q3 Report.pdf"));
         assert!(!m("report q4", "Q3 Report.pdf"));
+        // A shorter prefix of a part is needed.
+        assert!(m("aab", "a_ab"));
+        assert!(m("abc", "ab_bc"));
+        assert!(m("отч", "Отчёт_2024.pdf"));
+        assert_eq!(part_starts("ОтчётГод"), vec![0, 5]);
+        assert!(m("год", "ОтчётГод"));
         assert_eq!(part_starts("IMG_vacation"), vec![0, 4]);
         assert_eq!(part_starts("VoucherOld"), vec![0, 7]);
         assert_eq!(part_starts("file2"), vec![0, 4]);
+    }
+
+    #[test]
+    fn strict_match_is_not_exponential() {
+        let name = vec!["a"; 100].join("_");
+        let words = strict_words("aaaaaaaaaaaaaaaab");
+        let t = std::time::Instant::now();
+        assert!(!strict_match(&words, &name));
+        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+    }
+
+    #[test]
+    fn empty_custom_ranges_are_no_filter() {
+        let f = Filters {
+            date: DateFilter {
+                field: DateField::Created,
+                range: DateRange::Custom {
+                    from: None,
+                    to: None,
+                },
+            },
+            size: SizeFilter::Custom {
+                min_mb: None,
+                max_mb: None,
+            },
+            ..Filters::default()
+        };
+        assert!(!f.any_filter());
+        let dir = entry("d", true, 0, 0, None);
+        assert!(pass(&f, &dir));
+        assert!(f.normalized().date.range == DateRange::Any);
     }
 
     #[test]
