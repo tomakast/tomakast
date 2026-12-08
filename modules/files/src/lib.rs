@@ -28,23 +28,25 @@ pub mod thumbs;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
-    Action, Effect, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext, PREVIEW_ACTION,
-    QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId, modified_label,
+    Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
+    PREVIEW_ACTION, QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
+    modified_label,
 };
 
+use crate::filter::{Clock, DateField, Filters, SortKey, Where};
 use crate::index::FileIndex;
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
 use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
-use crate::screen::Shown;
-use crate::search::{Signals, search};
+use crate::screen::{Choice, Shown, WhereChoices};
+use crate::search::{Scope, Signals, search};
 use crate::state::{Layout, State};
 
 /// Root answers only for queries of at least this many characters.
@@ -300,6 +302,8 @@ pub struct FilesModule {
     live: Option<Live>,
     /// `[files] in_root`, as the index thread last read it.
     in_root: Arc<AtomicBool>,
+    /// `[files] roots`, as the index thread last read it: the Where menu lists them.
+    roots: Arc<Mutex<Vec<String>>>,
     /// `[files] hidden`, as the index thread last read it: the preview lists a folder's dot
     /// entries only when it is on (Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -321,6 +325,8 @@ pub struct FilesModule {
     refresh: Arc<Refresh>,
     /// Unix seconds now (a test fixes it).
     clock: Box<dyn Fn() -> i64 + Send>,
+    /// Local time's offset from UTC at a Unix second, in seconds (a test fixes it).
+    utc_offset: fn(i64) -> i32,
     /// Whether the file at a path is not downloaded now, `None` when the disk cannot say
     /// (a test fakes it).
     dataless_at: fn(&Path) -> Option<bool>,
@@ -336,11 +342,13 @@ pub struct FilesModule {
     preview_decoder: Option<Box<dyn thumbs::Decode>>,
 }
 
-/// What the open "Search Files" screen holds: the typed text and its revision.
+/// What the open "Search Files" screen holds: the typed text, its revision and the filter
+/// bar's choices (back to the defaults each time the screen opens).
 #[derive(Default)]
 struct Screen {
     query: String,
     revision: u64,
+    filters: Filters,
 }
 
 impl FilesModule {
@@ -369,6 +377,7 @@ impl FilesModule {
             file_icons: None,
             live: None,
             in_root: Arc::new(AtomicBool::new(true)),
+            roots: Arc::new(Mutex::new(vec!["~".to_string()])),
             hidden: Arc::new(AtomicBool::new(false)),
             handed: Handed::default(),
             state: State::default(),
@@ -379,6 +388,7 @@ impl FilesModule {
             thumbs: None,
             refresh: Arc::new(Refresh::new(Box::new(|| {}))),
             clock: Box::new(unix_now),
+            utc_offset: local_offset,
             dataless_at: cloud::is_dataless_at,
             #[cfg(target_os = "linux")]
             open_with_backend: Box::new(open_with::SystemBackend),
@@ -412,7 +422,11 @@ impl FilesModule {
         self.state = State::load(&self.config.data_dir);
         self.recent.refresh();
         self.thumbs = Some(thumbs::Thumbs::new(self.config.thumbnail_root.clone()));
-        let (in_root, hidden) = (self.in_root.clone(), self.hidden.clone());
+        let (in_root, hidden, roots) = (
+            self.in_root.clone(),
+            self.hidden.clone(),
+            self.roots.clone(),
+        );
         let refresh = self.refresh.clone();
         // A screen opened before the first walk ended is empty until then.
         let opts = Options {
@@ -427,6 +441,9 @@ impl FilesModule {
             move |files| {
                 in_root.store(files.in_root, Ordering::Relaxed);
                 hidden.store(files.hidden, Ordering::Relaxed);
+                files
+                    .roots
+                    .clone_into(&mut roots.lock().unwrap_or_else(PoisonError::into_inner));
             },
         ));
     }
@@ -590,28 +607,118 @@ impl FilesModule {
         }
     }
 
-    /// The screen for its current field, in the saved layout.
+    /// The screen for its current field and filters, in the saved layout.
     fn screen_view(&mut self) -> View {
-        let (query, revision) = match &self.screen {
-            Some(screen) => (screen.query.clone(), screen.revision),
-            None => (String::new(), 0),
+        let (query, revision, filters) = match &self.screen {
+            Some(screen) => (
+                screen.query.clone(),
+                screen.revision,
+                screen.filters.clone(),
+            ),
+            None => (String::new(), 0, Filters::default()),
         };
-        let rows = self.screen_rows(&query);
+        let rows = self.screen_rows(&query, &filters);
         let busy = self.live.as_ref().is_some_and(|live| !live.is_ready());
+        let bar = screen::bar(&filters, &self.where_choices());
         View::List(screen::view(
             &query,
             revision,
             rows,
             self.state.layout,
             busy,
+            bar,
         ))
+    }
+
+    /// What the Where menu lists: iCloud Drive when it is indexed, and the `[files] roots`
+    /// when there is more than `~` (`~` itself is the Home folder, listed already).
+    fn where_choices(&self) -> WhereChoices {
+        let places = self.places();
+        let home = &self.config.home;
+        let roots: Vec<PathBuf> = self
+            .roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|root| rules::resolve(rules::expand(root, home)))
+            .collect();
+        WhereChoices {
+            icloud: !places.cloud.is_empty(),
+            roots: roots
+                .into_iter()
+                .enumerate()
+                .filter(|(_, root)| root != home)
+                .map(|(n, root)| {
+                    let title = places.shown_path(&root);
+                    (n, root, title)
+                })
+                .collect(),
+        }
+    }
+
+    /// The time the date filters are tested at: now, in local time.
+    fn filter_clock(&self) -> Clock {
+        let now = (self.clock)();
+        Clock {
+            now,
+            utc_offset: (self.utc_offset)(now),
+        }
+    }
+
+    /// The filter option `option` of the menu `button` was chosen: the screen is sent again
+    /// for the new filters, or a custom range form opens.
+    fn choose_filter(&mut self, button: &str, option: &str) -> anyhow::Result<Vec<Effect>> {
+        let choices = self.where_choices();
+        let Some(screen) = &mut self.screen else {
+            return Ok(Vec::new());
+        };
+        let Some(choice) = screen::choose(&screen.filters, button, option, &choices) else {
+            anyhow::bail!("files: unknown filter option {option:?} of {button:?}");
+        };
+        Ok(vec![match choice {
+            Choice::Set(filters) => {
+                screen.filters = filters;
+                Effect::UpdateView(self.screen_view())
+            }
+            Choice::DateForm => {
+                Effect::PushView(View::Form(screen::date_form(screen.filters.date.range)))
+            }
+            Choice::SizeForm => {
+                Effect::PushView(View::Form(screen::size_form(screen.filters.size)))
+            }
+        }])
+    }
+
+    /// A custom range form was submitted: a valid range is set and the form goes, and the
+    /// screen below is sent again by the refresh (a reply to the form cannot update the
+    /// screen). An invalid one shows the form again with what is wrong.
+    fn submit_range(
+        &mut self,
+        form: &str,
+        values: &[(String, FieldValue)],
+    ) -> anyhow::Result<Vec<Effect>> {
+        let Some(screen) = &mut self.screen else {
+            return Ok(vec![Effect::PopView]);
+        };
+        let read = if form == screen::DATE_FORM {
+            screen::read_date_form(values).map(|range| screen.filters.date.range = range)
+        } else {
+            screen::read_size_form(values).map(|size| screen.filters.size = size)
+        };
+        Ok(vec![match read {
+            Ok(()) => {
+                self.refresh.ask();
+                Effect::PopView
+            }
+            Err(form) => Effect::UpdateView(View::Form(form)),
+        }])
     }
 
     /// The screen's rows for `query`: up to [`screen::LIMIT`], the recent files for a blank
     /// one. Their paths are remembered for their actions. In Grid, Rows and Columns, a file
     /// (a package too) shows its cached thumbnail, with its aspect, and one is asked for when
     /// it has none (Linux: an image).
-    fn screen_rows(&mut self, query: &str) -> Vec<ListRow> {
+    fn screen_rows(&mut self, query: &str, filters: &Filters) -> Vec<ListRow> {
         // The rows asked for before are gone (or asked for again below).
         if let Some(thumbs) = &self.thumbs {
             thumbs.cancel_pending();
@@ -621,6 +728,7 @@ impl FilesModule {
         };
         self.recent.refresh();
         let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
+        let clock = self.filter_clock();
         // Only the paths under the lock; the rows are built after it.
         let (places, hits) = live.read(|index| {
             let places = places_in(&self.config.home, index);
@@ -630,21 +738,48 @@ impl FilesModule {
                 places: &places,
                 now,
             };
-            let hits: Vec<(PathBuf, OsString, EntryInfo)> =
-                search(index, query, screen::LIMIT, &signals)
-                    .into_iter()
-                    .map(|found| {
-                        let entry = index.entry(found.id);
-                        let info = EntryInfo {
-                            is_dir: entry.is_dir,
-                            mtime: entry.mtime,
-                            cloud: entry.cloud,
-                        };
-                        (index.path(found.id), entry.name.to_os_string(), info)
-                    })
-                    .collect();
+            let scope = match &filters.where_ {
+                // Task 6: a folder the index does not hold is walked on the fly; until then
+                // nothing is found in it.
+                Where::Folder(folder) if !index.is_folder(folder) => Scope::nothing(),
+                place => Scope::of(place, index.cloud(), &self.config.home),
+            };
+            let found = search::search_with(
+                index,
+                query,
+                filters,
+                screen::LIMIT,
+                &signals,
+                &scope,
+                &clock,
+            );
+            let hits: Vec<(PathBuf, OsString, EntryInfo)> = found
+                .into_iter()
+                .map(|found| {
+                    let entry = index.entry(found.id);
+                    let info = EntryInfo {
+                        is_dir: entry.is_dir,
+                        mtime: entry.mtime,
+                        cloud: entry.cloud,
+                        size: entry.size,
+                        created: entry.created,
+                    };
+                    (index.path(found.id), entry.name.to_os_string(), info)
+                })
+                .collect();
             (places, hits)
         });
+        // The accessory shows what the rows are ordered by: the size, or the date the Date
+        // switch reads (an empty field with a filter set lists the newest).
+        let newest = filters.sort.key == SortKey::Relevance
+            && query.trim().is_empty()
+            && filters.any_filter();
+        let shows = match filters.sort.key {
+            SortKey::Size => RowEnd::Size,
+            SortKey::Date => RowEnd::Date(filters.date.field),
+            _ if newest => RowEnd::Date(filters.date.field),
+            _ => RowEnd::Date(DateField::Modified),
+        };
         let layout = self.state.layout;
         hits.into_iter()
             .map(|(path, name, info)| {
@@ -652,6 +787,8 @@ impl FilesModule {
                     is_dir,
                     mtime,
                     cloud,
+                    size,
+                    created,
                 } = info;
                 let dataless = self.is_dataless(&path, cloud);
                 let id = item_id(&path);
@@ -674,7 +811,14 @@ impl FilesModule {
                     subtitle: places.shown_parent(&path),
                     icon: in_cloud(icon, dataless),
                     aspect,
-                    modified: modified_label(mtime, now, &chrono::Local),
+                    accessory: match shows {
+                        RowEnd::Size => screen::size_label(size),
+                        RowEnd::Date(DateField::Modified) => {
+                            modified_label(mtime, now, &chrono::Local)
+                        }
+                        RowEnd::Date(DateField::Created) => created
+                            .map_or(String::new(), |t| modified_label(t, now, &chrono::Local)),
+                    },
                 };
                 self.handed.remember(id, path);
                 screen::row(shown, layout)
@@ -966,6 +1110,15 @@ fn command_item() -> Item {
     }
 }
 
+/// Local time's offset from UTC at `at` (Unix seconds), in seconds.
+fn local_offset(at: i64) -> i32 {
+    use chrono::{Offset, TimeZone};
+    chrono::Local
+        .timestamp_opt(at, 0)
+        .earliest()
+        .map_or(0, |t| t.offset().fix().local_minus_utc())
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1020,7 +1173,7 @@ impl Module for FilesModule {
         if item.id == ItemId::new(PROVIDER, MORE) {
             self.screen = Some(Screen {
                 query: self.root_query.clone(),
-                revision: 0,
+                ..Screen::default()
             });
             return Ok(vec![Effect::PushView(self.screen_view())]);
         }
@@ -1044,15 +1197,21 @@ impl Module for FilesModule {
                 _ => Ok(Vec::new()),
             };
         }
+        if view.0 == screen::DATE_FORM || view.0 == screen::SIZE_FORM {
+            return match event {
+                ViewEvent::FormSubmitted { values } => self.submit_range(&view.0, &values),
+                _ => Ok(Vec::new()),
+            };
+        }
         if view.0 != screen::VIEW_ID {
             return Ok(Vec::new());
         }
         match event {
             ViewEvent::QueryChanged { revision, text, .. } => {
-                self.screen = Some(Screen {
-                    query: text,
-                    revision,
-                });
+                // The filters stay as they are.
+                let screen = self.screen.get_or_insert_with(Screen::default);
+                screen.query = text;
+                screen.revision = revision;
                 Ok(vec![Effect::UpdateView(self.screen_view())])
             }
             ViewEvent::ActionChosen { action_id, .. }
@@ -1062,6 +1221,11 @@ impl Module for FilesModule {
                     screen::shown_by(&action_id).unwrap_or_else(|| self.state.layout.next());
                 self.save_state();
                 Ok(vec![Effect::UpdateView(self.screen_view())])
+            }
+            ViewEvent::ActionChosen { row_id, action_id }
+                if screen::FILTER_BUTTONS.contains(&action_id.as_str()) =>
+            {
+                self.choose_filter(&action_id, &row_id)
             }
             ViewEvent::ActionChosen { row_id, action_id } => {
                 let id = ItemId::new(PROVIDER, &row_id);
@@ -1128,6 +1292,15 @@ struct EntryInfo {
     mtime: i64,
     /// Not downloaded at the index's last look.
     cloud: bool,
+    size: u64,
+    created: Option<i64>,
+}
+
+/// What a screen row shows at its end.
+#[derive(Clone, Copy)]
+enum RowEnd {
+    Size,
+    Date(DateField),
 }
 
 /// How paths read: `~`, and the iCloud roots `index` holds.
@@ -1852,7 +2025,10 @@ mod tests {
         use super::*;
         use crate::screen::{TOGGLE, VIEW_ID};
         use crate::state::{Layout, State};
-        use tomakast_core::{Accessory, ListLayout, ListView, View, ViewEvent, ViewId};
+        use tomakast_core::{
+            Accessory, FieldKind, FieldValue, FormView, ListLayout, ListView, View, ViewEvent,
+            ViewId,
+        };
 
         fn view_id() -> ViewId {
             ViewId(VIEW_ID.to_string())
@@ -2529,6 +2705,441 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        // The filter bar.
+
+        fn button<'a>(view: &'a ListView, id: &str) -> &'a tomakast_core::ToolbarButton {
+            view.filters.iter().find(|b| b.id == id).unwrap()
+        }
+
+        fn option_title<'a>(view: &'a ListView, id: &str, option: &str) -> &'a str {
+            let b = button(view, id);
+            &b.options.iter().find(|o| o.id == option).unwrap().title
+        }
+
+        fn labels(view: &ListView) -> Vec<&str> {
+            view.filters.iter().map(|b| b.label.as_str()).collect()
+        }
+
+        /// The file's modification time set to `secs`.
+        fn modified_at(path: &Path, secs: i64) {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs as u64))
+                .unwrap();
+        }
+
+        /// 2023-11-14 22:13:20 UTC.
+        const THEN: i64 = 1_700_000_000;
+
+        impl FilesModule {
+            /// Chooses `option` in the menu of `button`: the screen comes back.
+            fn pick(&mut self, button: &str, option: &str) -> ListView {
+                let effects = self.choose(option, button).unwrap();
+                assert_eq!(effects.len(), 1, "{effects:?}");
+                assert!(matches!(effects[0], Effect::UpdateView(_)), "{effects:?}");
+                list(&effects[0]).clone()
+            }
+
+            fn submit(&mut self, form: &str, values: &[(&str, FieldValue)]) -> Vec<Effect> {
+                let values = values
+                    .iter()
+                    .map(|(id, v)| (id.to_string(), v.clone()))
+                    .collect();
+                self.on_view_event(&ViewId(form.into()), ViewEvent::FormSubmitted { values })
+                    .unwrap()
+            }
+
+            /// The screen as the refresh after a form sends it.
+            fn refreshed(&mut self) -> ListView {
+                let effects = self.on_wake(REFRESH).unwrap();
+                assert_eq!(effects.len(), 1, "{effects:?}");
+                assert!(matches!(effects[0], Effect::UpdateView(_)), "{effects:?}");
+                list(&effects[0]).clone()
+            }
+        }
+
+        fn pushed_form(effects: &[Effect]) -> &FormView {
+            match effects {
+                [Effect::PushView(View::Form(form))] => form,
+                other => panic!("not a pushed form: {other:?}"),
+            }
+        }
+
+        fn updated_form(effects: &[Effect]) -> &FormView {
+            match effects {
+                [Effect::UpdateView(View::Form(form))] => form,
+                other => panic!("not a form update: {other:?}"),
+            }
+        }
+
+        fn text(s: &str) -> FieldValue {
+            FieldValue::Text(s.into())
+        }
+
+        fn date(s: Option<&str>) -> FieldValue {
+            FieldValue::Date(s.map(str::to_string))
+        }
+
+        #[test]
+        fn choosing_kind_pdf_resends_rows_of_pdfs_only() {
+            let env = Env::new();
+            let a = env.touch("a.pdf");
+            let b = env.touch("notes/b.pdf");
+            let txt = env.touch("a.txt");
+            let mut module = env.start(&a);
+            wait_for("every file", || module.indexed(&b) && module.indexed(&txt));
+            let pushed = module.push_screen();
+            assert_eq!(pushed.filters.len(), 5);
+
+            let shown = module.pick(screen::KIND, "kind:pdf");
+            let mut ids = row_ids(&shown);
+            ids.sort_unstable();
+            let mut pdfs = [local(&a), local(&b)];
+            pdfs.sort_unstable();
+            assert_eq!(ids, pdfs);
+            let kind = button(&shown, screen::KIND);
+            assert_eq!(kind.label, "PDF");
+            assert_eq!(kind.selected.as_deref(), Some("kind:pdf"));
+            assert!(kind.active);
+            // Typing keeps the filter.
+            assert_eq!(row_ids(&module.type_in(1, "a")), [local(&a)]);
+            let again = module.type_in(2, "a");
+            assert_eq!(button(&again, screen::KIND).label, "PDF");
+        }
+
+        #[test]
+        fn choosing_sort_date_twice_reverses_it_and_the_label() {
+            let env = Env::new();
+            let old = env.touch("old.txt");
+            let new = env.touch("new.txt");
+            modified_at(&old, THEN);
+            let mut module = env.start(&old);
+            wait_for("both files", || module.indexed(&new));
+            module.push_screen();
+            module.type_in(1, "txt");
+            let at = |view: &ListView, path: &Path| {
+                row_ids(view)
+                    .iter()
+                    .position(|id| *id == local(path))
+                    .unwrap()
+            };
+
+            let newest = module.pick(screen::SORT, "sort:date");
+            assert_eq!(button(&newest, screen::SORT).label, "Newest ↓");
+            assert!(at(&newest, &new) < at(&newest, &old));
+            let oldest = module.pick(screen::SORT, "sort:date");
+            assert_eq!(button(&oldest, screen::SORT).label, "Oldest ↑");
+            assert!(at(&oldest, &old) < at(&oldest, &new));
+            assert_eq!(oldest.revision, 1);
+            // Another key starts unreversed.
+            let name = module.pick(screen::SORT, "sort:name");
+            assert_eq!(button(&name, screen::SORT).label, "Name A–Z");
+            assert_eq!(row_ids(&name), [local(&new), local(&old)]);
+        }
+
+        #[test]
+        fn date_switch_flips_field_and_label() {
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            module.push_screen();
+
+            let created = module.pick(screen::DATE, "date:switch");
+            assert_eq!(button(&created, screen::DATE).label, "Created: Any time");
+            assert!(button(&created, screen::DATE).active);
+            assert_eq!(
+                option_title(&created, screen::DATE, "date:switch"),
+                "Use Modified date"
+            );
+            let modified = module.pick(screen::DATE, "date:switch");
+            assert_eq!(button(&modified, screen::DATE).label, "Any time");
+            assert!(!button(&modified, screen::DATE).active);
+            assert_eq!(
+                option_title(&modified, screen::DATE, "date:switch"),
+                "Use Created date"
+            );
+            // A range keeps the switch, and the switch keeps the range.
+            module.pick(screen::DATE, "date:switch");
+            let week = module.pick(screen::DATE, "date:7");
+            assert_eq!(button(&week, screen::DATE).label, "Created: Last 7 days");
+            assert_eq!(
+                button(&week, screen::DATE).selected.as_deref(),
+                Some("date:7")
+            );
+            let back = module.pick(screen::DATE, "date:switch");
+            assert_eq!(button(&back, screen::DATE).label, "Last 7 days");
+        }
+
+        #[test]
+        fn custom_date_range_form_sets_the_filter() {
+            let env = Env::new();
+            let old = env.touch("old.txt");
+            let new = env.touch("new.txt");
+            modified_at(&old, THEN);
+            let mut module = env.start(&old);
+            wait_for("both files", || module.indexed(&new));
+            module.utc_offset = |_| 0;
+            module.push_screen();
+            // The refresh the first walk asked for is served.
+            module.on_wake(REFRESH).unwrap();
+
+            let effects = module.choose("date:custom", screen::DATE).unwrap();
+            let form = pushed_form(&effects);
+            assert_eq!(form.id, ViewId(screen::DATE_FORM.into()));
+            let fields: Vec<(&str, &FieldKind)> = form
+                .fields
+                .iter()
+                .map(|f| (f.id.as_str(), &f.kind))
+                .collect();
+            assert_eq!(
+                fields,
+                [
+                    ("from", &FieldKind::Date { value: None }),
+                    ("to", &FieldKind::Date { value: None })
+                ]
+            );
+
+            // An empty `from`: up to the end of that day.
+            let wakes = env.wakes.load(Ordering::SeqCst);
+            let effects = module.submit(
+                screen::DATE_FORM,
+                &[("from", date(None)), ("to", date(Some("2023-11-14")))],
+            );
+            assert_eq!(effects, [Effect::PopView]);
+            assert_eq!(env.wakes.load(Ordering::SeqCst), wakes + 1);
+            let until = module.refreshed();
+            assert_eq!(button(&until, screen::DATE).label, "Until 14 Nov");
+            assert_eq!(
+                button(&until, screen::DATE).selected.as_deref(),
+                Some("date:custom")
+            );
+            assert_eq!(row_ids(&until), [local(&old)]);
+
+            // The form opens on the range set.
+            let effects = module.choose("date:custom", screen::DATE).unwrap();
+            assert_eq!(
+                pushed_form(&effects).fields[1].kind,
+                FieldKind::Date {
+                    value: Some("2023-11-14".into())
+                }
+            );
+            module.submit(
+                screen::DATE_FORM,
+                &[("from", date(Some("2023-11-15"))), ("to", date(None))],
+            );
+            let from = module.refreshed();
+            assert_eq!(button(&from, screen::DATE).label, "From 15 Nov");
+            assert!(row_ids(&from).contains(&local(&new).as_str()));
+            assert!(!row_ids(&from).contains(&local(&old).as_str()));
+
+            // `to` before `from` is refused.
+            let effects = module.submit(
+                screen::DATE_FORM,
+                &[
+                    ("from", date(Some("2023-11-15"))),
+                    ("to", date(Some("2023-11-14"))),
+                ],
+            );
+            let form = updated_form(&effects);
+            assert!(form.fields[1].error.is_some(), "{form:?}");
+            assert_eq!(
+                form.fields[0].kind,
+                FieldKind::Date {
+                    value: Some("2023-11-15".into())
+                }
+            );
+        }
+
+        #[test]
+        fn custom_size_range_rejects_min_above_max_with_a_form_error() {
+            let env = Env::new();
+            let big = env.home.join("big.bin");
+            fs::write(&big, vec![0u8; 2_000_000]).unwrap();
+            let small = env.touch("small.txt");
+            let mut module = env.start(&big);
+            wait_for("both files", || module.indexed(&small));
+            module.push_screen();
+
+            let effects = module.choose("size:custom", screen::SIZE).unwrap();
+            let form = pushed_form(&effects);
+            assert_eq!(form.id, ViewId(screen::SIZE_FORM.into()));
+            let ids: Vec<&str> = form.fields.iter().map(|f| f.id.as_str()).collect();
+            assert_eq!(ids, ["min", "max"]);
+            assert!(
+                form.fields
+                    .iter()
+                    .all(|f| matches!(&f.kind, FieldKind::Text { value, .. } if value.is_empty()))
+            );
+
+            let effects =
+                module.submit(screen::SIZE_FORM, &[("min", text("5")), ("max", text("2"))]);
+            let form = updated_form(&effects);
+            assert_eq!(form.id, ViewId(screen::SIZE_FORM.into()));
+            assert_eq!(form.fields[0].error, None);
+            assert!(form.fields[1].error.is_some(), "{form:?}");
+            assert!(matches!(&form.fields[0].kind, FieldKind::Text { value, .. } if value == "5"));
+            // Nothing changed.
+            let toggled = module.choose(&local(&big), TOGGLE).unwrap();
+            assert_eq!(button(list(&toggled[0]), screen::SIZE).label, "Any size");
+
+            let effects = module.submit(
+                screen::SIZE_FORM,
+                &[("min", text("1.5")), ("max", text(""))],
+            );
+            assert!(updated_form(&effects).fields[0].error.is_some());
+
+            let effects = module.submit(
+                screen::SIZE_FORM,
+                &[("min", text(" 1 ")), ("max", text(""))],
+            );
+            assert_eq!(effects, [Effect::PopView]);
+            let over = module.refreshed();
+            assert_eq!(button(&over, screen::SIZE).label, "Over 1 MB");
+            assert!(button(&over, screen::SIZE).active);
+            assert_eq!(row_ids(&over), [local(&big)]);
+        }
+
+        #[test]
+        fn choose_folder_with_an_indexed_path_scopes_results() {
+            let env = Env::new();
+            let inside = env.touch("docs/a.txt");
+            let outside = env.touch("b.txt");
+            let elsewhere = env.tmp.path().join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::write(elsewhere.join("c.txt"), b"x").unwrap();
+            let mut module = env.start(&inside);
+            wait_for("both files", || module.indexed(&outside));
+            module.push_screen();
+
+            // The UI sends the folder picked as the row id.
+            let docs = env.home.join("docs");
+            let shown = module.pick(screen::WHERE, docs.to_str().unwrap());
+            assert_eq!(row_ids(&shown), [local(&inside)]);
+            let place = button(&shown, screen::WHERE);
+            assert_eq!(place.label, "docs");
+            assert_eq!(place.selected.as_deref(), Some("where:choose"));
+            assert!(place.active);
+            let typed = module.type_in(1, "txt");
+            assert_eq!(row_ids(&typed), [local(&inside)]);
+
+            // A folder the index does not hold (walked on the fly in Task 6): nothing yet.
+            let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            assert!(shown.rows.is_empty(), "{:?}", row_ids(&shown));
+            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert_eq!(all.rows.len(), 2, "{:?}", row_ids(&all));
+            assert!(!button(&all, screen::WHERE).active);
+        }
+
+        #[test]
+        fn filters_reset_when_the_screen_opens_again() {
+            let env = Env::new();
+            let fire = env.touch("fire.pdf");
+            let mut module = env.start(&fire);
+            let defaults = labels(&module.push_screen()).join("|");
+            assert_eq!(defaults, "Everywhere|Any kind|Any time|Any size|Relevance");
+
+            module.pick(screen::KIND, "kind:pdf");
+            module.pick(screen::SORT, "sort:name");
+            module.send(ViewEvent::Closed).unwrap();
+            let pushed = module.push_screen();
+            assert_eq!(labels(&pushed).join("|"), defaults);
+            assert!(pushed.filters.iter().all(|b| !b.active));
+
+            // Opened again without closing (from the root list's fallback): reset too.
+            module.pick(screen::KIND, "kind:pdf");
+            let effects = module.run_action(&more_item("fire"), "open").unwrap();
+            assert_eq!(labels(list(&effects[0])).join("|"), defaults);
+        }
+
+        #[test]
+        fn accessory_follows_the_sort() {
+            let env = Env::new();
+            let photo = env.home.join("photo.jpg");
+            fs::write(&photo, vec![0u8; 3_400_000]).unwrap();
+            // Modified after it was made: set earlier, macOS moves the creation time back
+            // with it.
+            let later = unix_now() + 3 * 86_400;
+            modified_at(&photo, later);
+            let mut module = env.start(&photo);
+            module.push_screen();
+            let accessory = |view: &ListView| {
+                let row = view.rows.iter().find(|r| r.id == local(&photo)).unwrap();
+                row.accessories.clone()
+            };
+            let now = (module.clock)();
+            let modified = modified_label(later, now, &chrono::Local);
+
+            let by_size = module.pick(screen::SORT, "sort:size");
+            assert_eq!(accessory(&by_size), [Accessory::Text("3.4 MB".into())]);
+            let by_date = module.pick(screen::SORT, "sort:date");
+            assert_eq!(accessory(&by_date), [Accessory::Text(modified.clone())]);
+            let by_name = module.pick(screen::SORT, "sort:name");
+            assert_eq!(accessory(&by_name), [Accessory::Text(modified.clone())]);
+
+            let created = module
+                .live
+                .as_ref()
+                .unwrap()
+                .read(|i| i.entry(i.id_of(&photo).unwrap()).created);
+            module.pick(screen::DATE, "date:switch");
+            let by_created = module.pick(screen::SORT, "sort:date");
+            let expected = created.map_or(Vec::new(), |t| {
+                vec![Accessory::Text(modified_label(t, now, &chrono::Local))]
+            });
+            if cfg!(target_os = "macos") {
+                assert!(created.is_some());
+            }
+            assert_eq!(accessory(&by_created), expected);
+            assert_ne!(accessory(&by_created), [Accessory::Text(modified)]);
+        }
+
+        #[test]
+        fn where_lists_roots_only_when_more_than_home() {
+            let root_ids = |view: &ListView| -> Vec<String> {
+                button(view, screen::WHERE)
+                    .options
+                    .iter()
+                    .filter(|o| o.id.starts_with("where:root:"))
+                    .map(|o| format!("{} {}", o.id, o.title))
+                    .collect()
+            };
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            assert!(root_ids(&module.push_screen()).is_empty());
+
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let work = env.tmp.path().join("work");
+            fs::create_dir_all(&work).unwrap();
+            let plan = work.join("plan.txt");
+            fs::write(&plan, b"x").unwrap();
+            fs::write(
+                env.config_file(),
+                format!("[files]\nroots = [\"~\", {:?}]\n", work.to_str().unwrap()),
+            )
+            .unwrap();
+            let mut module = env.start(&plan);
+            wait_for("home", || module.indexed(&fire));
+            let pushed = module.push_screen();
+            // `~` is the Home folder, listed already.
+            assert_eq!(
+                root_ids(&pushed),
+                [format!("where:root:1 {}", work.display())]
+            );
+            let shown = module.pick(screen::WHERE, "where:root:1");
+            assert_eq!(row_ids(&shown), [local(&plan)]);
+            let place = button(&shown, screen::WHERE);
+            assert_eq!(place.label, "work");
+            assert_eq!(place.selected.as_deref(), Some("where:root:1"));
+            let home = module.pick(screen::WHERE, "where:home");
+            assert_eq!(row_ids(&home), [local(&fire)]);
         }
     }
     #[cfg(target_os = "linux")]

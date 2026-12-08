@@ -229,7 +229,8 @@ pub(crate) fn resolve(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-fn expand(entry: &str, home: &Path) -> PathBuf {
+/// A `[files]` entry with `~` read as `home`.
+pub(crate) fn expand(entry: &str, home: &Path) -> PathBuf {
     if entry == "~" {
         return home.to_path_buf();
     }

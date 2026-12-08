@@ -940,6 +940,7 @@ fn toolbar_pad(revision: u64, output: &str) -> ScratchpadView {
             shortcut: Some("ctrl+s".into()),
             options: vec![],
             selected: None,
+            active: false,
         },
         ToolbarButton {
             id: "lang".into(),
@@ -952,6 +953,7 @@ fn toolbar_pad(revision: u64, output: &str) -> ScratchpadView {
                 option("fr", "French", "Français", "французский"),
             ],
             selected: Some("en".into()),
+            active: false,
         },
     ];
     view

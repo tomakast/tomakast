@@ -94,6 +94,7 @@ pub fn view(file: &Path, rows: Vec<ListRow>) -> ListView {
         layout: ListLayout::Rows,
         footer_action: None,
         busy: false,
+        filters: Vec::new(),
     }
 }
 

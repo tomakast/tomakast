@@ -296,6 +296,7 @@ impl From<wit::View> for core_view::View {
                                 })
                                 .collect(),
                             selected: b.selected,
+                            active: false,
                         })
                         .collect(),
                     busy: v.busy,

@@ -273,7 +273,6 @@ pub(crate) struct Scope {
 impl Scope {
     /// The scope of a `Where`. Everywhere is empty (no test); Home is the home folder minus the
     /// iCloud roots; iCloud is the iCloud roots. A root or a chosen folder carries its path.
-    #[allow(dead_code)] // the screen calls it in a later task
     pub(crate) fn of(where_: &Where, cloud: &[CloudRoot], home: &Path) -> Scope {
         let cloud_paths = || cloud.iter().map(|r| r.path.clone()).collect();
         match where_ {
@@ -296,13 +295,27 @@ impl Scope {
         }
     }
 
+    /// A scope nothing lies in.
+    pub(crate) fn nothing() -> Scope {
+        Scope {
+            nothing: true,
+            ..Scope::default()
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
+    /// Whether `path` lies under the scope's folders; a folder itself is not in its scope (a
+    /// search in `docs` lists what is in it, not `docs`).
     fn contains(&self, path: &Path) -> bool {
         !self.nothing
-            && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
+            && (self.prefixes.is_empty()
+                || self
+                    .prefixes
+                    .iter()
+                    .any(|p| path != p && path.starts_with(p)))
             && !self.exclude.iter().any(|p| path.starts_with(p))
     }
 }
@@ -393,7 +406,6 @@ fn pick(mut hits: Vec<Hit>, limit: usize, order: impl Fn(&Hit, &Hit) -> Ordering
 /// text is matched as `search` does; under another sort every word must be found in the name
 /// (see [`strict_match`]) and rows are ordered by the sort, ties by relevance. With the
 /// default filters it is `search`.
-#[allow(dead_code)] // the screen calls it in a later task
 pub(crate) fn search_with(
     index: &FileIndex,
     query: &str,
@@ -1543,6 +1555,8 @@ mod tests {
             run_with(&idx, "x.txt", &f, &scope),
             [PathBuf::from("/r/a/x.txt")]
         );
+        // The folder itself is not in it.
+        assert!(run_with(&idx, "a", &f, &scope).is_empty());
     }
 
     #[test]

@@ -1,7 +1,17 @@
 //! The "Search Files" screen: a list the module filters itself, drawn as rows or as a grid.
 
-use tomakast_core::{Accessory, Action, Icon, ListLayout, ListRow, ListView, SearchMode, ViewId};
+use std::path::{Path, PathBuf};
 
+use chrono::NaiveDate;
+use tomakast_core::{
+    Accessory, Action, FieldKind, FieldValue, FormField, FormView, Icon, ListLayout, ListRow,
+    ListView, MenuOption, SearchMode, ToolbarButton, ViewId,
+};
+
+use crate::filter::{
+    Button, DateField, DateRange, Filters, KindFilter, SizeFilter, Sort, SortKey, Where, label,
+};
+use crate::kinds::FileKind;
 use crate::state::Layout;
 
 /// The screen's view id.
@@ -20,6 +30,416 @@ pub const SHOW_GRID: &str = "show-grid";
 pub const SHOW_ROWS: &str = "show-rows";
 pub const SHOW_COLUMNS: &str = "show-columns";
 
+/// The filter bar's buttons, in their order: `mod+1` … `mod+5`.
+pub(crate) const WHERE: &str = "filter-where";
+pub(crate) const KIND: &str = "filter-kind";
+pub(crate) const DATE: &str = "filter-date";
+pub(crate) const SIZE: &str = "filter-size";
+pub(crate) const SORT: &str = "sort";
+/// The five, in order.
+pub(crate) const FILTER_BUTTONS: [&str; 5] = [WHERE, KIND, DATE, SIZE, SORT];
+/// The custom range forms.
+pub(crate) const DATE_FORM: &str = "files/date-range";
+pub(crate) const SIZE_FORM: &str = "files/size-range";
+
+/// What the Where menu offers besides Everywhere, Home folder and Choose Folder….
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WhereChoices {
+    /// iCloud Drive is indexed.
+    pub icloud: bool,
+    /// The `[files] roots` entries listed, as `(n, path, title)`: `n` is the entry's place
+    /// in the setting, its option id `where:root:<n>`.
+    pub roots: Vec<(usize, PathBuf, String)>,
+}
+
+/// What choosing a filter option does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Choice {
+    /// The filters are now these.
+    Set(Filters),
+    /// Custom range…: the form opens.
+    DateForm,
+    SizeForm,
+}
+
+const KINDS: [(&str, &str, FileKind); 10] = [
+    ("folder", "Folder", FileKind::Folder),
+    ("document", "Document", FileKind::Document),
+    ("pdf", "PDF", FileKind::Pdf),
+    ("image", "Image", FileKind::Image),
+    ("video", "Video", FileKind::Video),
+    ("audio", "Audio", FileKind::Audio),
+    ("archive", "Archive", FileKind::Archive),
+    ("spreadsheet", "Spreadsheet", FileKind::Spreadsheet),
+    ("presentation", "Presentation", FileKind::Presentation),
+    ("text", "Text & Code", FileKind::TextCode),
+];
+
+const DATES: [(&str, &str, DateRange); 5] = [
+    ("any", "Any time", DateRange::Any),
+    ("today", "Today", DateRange::Today),
+    ("7", "Last 7 days", DateRange::Last7),
+    ("30", "Last 30 days", DateRange::Last30),
+    ("year", "This year", DateRange::ThisYear),
+];
+
+const SIZES: [(&str, &str, SizeFilter); 5] = [
+    ("any", "Any size", SizeFilter::Any),
+    ("lt1m", "Under 1 MB", SizeFilter::Under1M),
+    ("1m-100m", "1–100 MB", SizeFilter::M1To100),
+    ("100m-1g", "100 MB – 1 GB", SizeFilter::M100To1G),
+    ("gt1g", "Over 1 GB", SizeFilter::Over1G),
+];
+
+const SORTS: [(&str, &str, SortKey); 4] = [
+    ("relevance", "Relevance", SortKey::Relevance),
+    ("date", "Date", SortKey::Date),
+    ("name", "Name", SortKey::Name),
+    ("size", "Size", SortKey::Size),
+];
+
+fn option(id: String, title: &str) -> MenuOption {
+    MenuOption {
+        id,
+        title: title.to_string(),
+        subtitle: None,
+        icon: None,
+        keywords: Vec::new(),
+        picks_folder: false,
+    }
+}
+
+/// The id of the option `f` has chosen in the menu of `prefix`, among `table`.
+fn chosen<T: PartialEq>(prefix: &str, table: &[(&str, &str, T)], value: &T) -> Option<String> {
+    table
+        .iter()
+        .find(|(_, _, v)| v == value)
+        .map(|(id, _, _)| format!("{prefix}:{id}"))
+}
+
+fn options<T>(prefix: &str, table: &[(&str, &str, T)]) -> Vec<MenuOption> {
+    table
+        .iter()
+        .map(|(id, title, _)| option(format!("{prefix}:{id}"), title))
+        .collect()
+}
+
+/// The filter bar for `f`: Where, Kind, Date, Size and Sort on `mod+1` … `mod+5`, each
+/// labelled with its choice ([`label`]), its menu's current option selected, and active when
+/// it is off its default.
+pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
+    let n = f.normalized();
+    let defaults = Filters::default();
+
+    let mut places = vec![
+        option("where:everywhere".into(), "Everywhere"),
+        option("where:home".into(), "Home folder"),
+    ];
+    if choices.icloud {
+        places.push(option("where:icloud".into(), "iCloud Drive"));
+    }
+    places.extend(
+        choices
+            .roots
+            .iter()
+            .map(|(k, _, title)| option(format!("where:root:{k}"), title)),
+    );
+    places.push(MenuOption {
+        picks_folder: true,
+        ..option("where:choose".into(), "Choose Folder…")
+    });
+    let place = match &f.where_ {
+        Where::Everywhere => Some("where:everywhere".to_string()),
+        Where::Home => Some("where:home".into()),
+        Where::ICloud => Some("where:icloud".into()),
+        Where::Root(p) => choices
+            .roots
+            .iter()
+            .find(|(_, path, _)| path == p)
+            .map(|(k, _, _)| format!("where:root:{k}")),
+        Where::Folder(_) => Some("where:choose".into()),
+    };
+
+    let mut kinds = vec![option("kind:any".into(), "Any")];
+    kinds.extend(options("kind", &KINDS));
+    let kind = match f.kind {
+        KindFilter::Any => Some("kind:any".to_string()),
+        KindFilter::Is(k) => KINDS
+            .iter()
+            .find(|(_, _, v)| *v == k)
+            .map(|(id, _, _)| format!("kind:{id}")),
+    };
+
+    let mut dates = options("date", &DATES);
+    dates.push(option("date:custom".into(), "Custom range…"));
+    dates.push(option(
+        "date:switch".into(),
+        match f.date.field {
+            DateField::Modified => "Use Created date",
+            DateField::Created => "Use Modified date",
+        },
+    ));
+    let date = match n.date.range {
+        DateRange::Custom { .. } => Some("date:custom".to_string()),
+        range => chosen("date", &DATES, &range),
+    };
+
+    let mut sizes = options("size", &SIZES);
+    sizes.push(option("size:custom".into(), "Custom range…"));
+    let size = match n.size {
+        SizeFilter::Custom { .. } => Some("size:custom".to_string()),
+        size => chosen("size", &SIZES, &size),
+    };
+
+    let sort = chosen("sort", &SORTS, &f.sort.key);
+
+    let button = |id: &str, which: Button, key: u8, options, selected, active| ToolbarButton {
+        id: id.to_string(),
+        label: label(which, f),
+        icon: None,
+        shortcut: Some(format!("mod+{key}")),
+        options,
+        selected,
+        active,
+    };
+    vec![
+        button(
+            WHERE,
+            Button::Where,
+            1,
+            places,
+            place,
+            n.where_ != defaults.where_,
+        ),
+        button(KIND, Button::Kind, 2, kinds, kind, n.kind != defaults.kind),
+        // The Created switch shows in the label, so it counts.
+        button(
+            DATE,
+            Button::Date,
+            3,
+            dates,
+            date,
+            n.date.range != DateRange::Any || f.date.field != DateField::Modified,
+        ),
+        button(SIZE, Button::Size, 4, sizes, size, n.size != defaults.size),
+        button(
+            SORT,
+            Button::Sort,
+            5,
+            sort_options(),
+            sort,
+            n.sort != defaults.sort,
+        ),
+    ]
+}
+
+fn sort_options() -> Vec<MenuOption> {
+    options("sort", &SORTS)
+}
+
+/// What choosing `option` in the menu of `button` does to `f`; `None` for an option that is
+/// not in the menu. Under Where, an option that is no menu id is the path of the folder
+/// picked by Choose Folder…; it is resolved as the index's paths are.
+pub(crate) fn choose(
+    f: &Filters,
+    button: &str,
+    option: &str,
+    choices: &WhereChoices,
+) -> Option<Choice> {
+    let mut f = f.clone();
+    match button {
+        WHERE => {
+            f.where_ = match option.strip_prefix("where:") {
+                Some("everywhere") => Where::Everywhere,
+                Some("home") => Where::Home,
+                Some("icloud") => Where::ICloud,
+                Some(rest) => {
+                    let k: usize = rest.strip_prefix("root:")?.parse().ok()?;
+                    let (_, path, _) = choices.roots.iter().find(|(n, _, _)| *n == k)?;
+                    Where::Root(path.clone())
+                }
+                None => {
+                    let path = Path::new(option);
+                    if !path.is_absolute() {
+                        return None;
+                    }
+                    Where::Folder(crate::rules::resolve(path.to_path_buf()))
+                }
+            };
+        }
+        KIND => {
+            let id = option.strip_prefix("kind:")?;
+            f.kind = if id == "any" {
+                KindFilter::Any
+            } else {
+                KindFilter::Is(KINDS.iter().find(|(k, _, _)| *k == id)?.2)
+            };
+        }
+        DATE => match option.strip_prefix("date:")? {
+            "custom" => return Some(Choice::DateForm),
+            "switch" => {
+                f.date.field = match f.date.field {
+                    DateField::Modified => DateField::Created,
+                    DateField::Created => DateField::Modified,
+                }
+            }
+            id => f.date.range = DATES.iter().find(|(k, _, _)| *k == id)?.2,
+        },
+        SIZE => match option.strip_prefix("size:")? {
+            "custom" => return Some(Choice::SizeForm),
+            id => f.size = SIZES.iter().find(|(k, _, _)| *k == id)?.2,
+        },
+        SORT => {
+            let id = option.strip_prefix("sort:")?;
+            let key = SORTS.iter().find(|(k, _, _)| *k == id)?.2;
+            // The current key again turns it round; Relevance has no direction.
+            f.sort = Sort {
+                key,
+                reversed: key == f.sort.key && key != SortKey::Relevance && !f.sort.reversed,
+            };
+        }
+        _ => return None,
+    }
+    Some(Choice::Set(f))
+}
+
+fn form_field(id: &str, label: &str, kind: FieldKind, error: Option<String>) -> FormField {
+    FormField {
+        id: id.to_string(),
+        label: label.to_string(),
+        kind,
+        error,
+    }
+}
+
+/// The values of a submitted form by field id.
+fn submitted<'a>(values: &'a [(String, FieldValue)], id: &str) -> Option<&'a FieldValue> {
+    values.iter().find(|(k, _)| k == id).map(|(_, v)| v)
+}
+
+fn date_fields(from: Option<String>, to: Option<String>, errors: [Option<String>; 2]) -> FormView {
+    let [from_error, to_error] = errors;
+    FormView {
+        id: ViewId(DATE_FORM.to_string()),
+        title: "Custom Date Range".to_string(),
+        fields: vec![
+            form_field("from", "From", FieldKind::Date { value: from }, from_error),
+            form_field("to", "To", FieldKind::Date { value: to }, to_error),
+        ],
+        submit_title: "Apply".to_string(),
+    }
+}
+
+/// The custom date range form, on `range` when it is a custom one. Either end may be left
+/// empty.
+pub(crate) fn date_form(range: DateRange) -> FormView {
+    let iso = |d: Option<NaiveDate>| d.map(|d| d.format("%Y-%m-%d").to_string());
+    let (from, to) = match range {
+        DateRange::Custom { from, to } => (iso(from), iso(to)),
+        _ => (None, None),
+    };
+    date_fields(from, to, [None, None])
+}
+
+/// The range the date form was submitted with, or the form again with what is wrong: a date
+/// that does not read, or `to` before `from`.
+pub(crate) fn read_date_form(values: &[(String, FieldValue)]) -> Result<DateRange, FormView> {
+    let raw = |id: &str| match submitted(values, id) {
+        Some(FieldValue::Date(Some(d))) | Some(FieldValue::Text(d)) if !d.trim().is_empty() => {
+            Some(d.trim().to_string())
+        }
+        _ => None,
+    };
+    let (from_raw, to_raw) = (raw("from"), raw("to"));
+    let parse = |d: &Option<String>| match d {
+        None => Ok(None),
+        Some(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .map(Some)
+            .map_err(|_| "Not a date".to_string()),
+    };
+    let (from, to) = (parse(&from_raw), parse(&to_raw));
+    let errors = match (&from, &to) {
+        (Ok(Some(a)), Ok(Some(b))) if b < a => [None, Some("Must not be before From".into())],
+        _ => [from.as_ref().err().cloned(), to.as_ref().err().cloned()],
+    };
+    match (from, to) {
+        (Ok(from), Ok(to)) if errors == [None, None] => Ok(DateRange::Custom { from, to }),
+        _ => Err(date_fields(from_raw, to_raw, errors)),
+    }
+}
+
+fn size_fields(min: String, max: String, errors: [Option<String>; 2]) -> FormView {
+    let [min_error, max_error] = errors;
+    let text = |value: String, placeholder: &str| FieldKind::Text {
+        value,
+        placeholder: placeholder.to_string(),
+    };
+    FormView {
+        id: ViewId(SIZE_FORM.to_string()),
+        title: "Custom Size Range".to_string(),
+        fields: vec![
+            form_field("min", "Min (MB)", text(min, "No minimum"), min_error),
+            form_field("max", "Max (MB)", text(max, "No maximum"), max_error),
+        ],
+        submit_title: "Apply".to_string(),
+    }
+}
+
+/// The custom size range form, on `size` when it is a custom one. Either end may be left
+/// empty.
+pub(crate) fn size_form(size: SizeFilter) -> FormView {
+    let text = |mb: Option<u64>| mb.map_or(String::new(), |mb| mb.to_string());
+    let (min, max) = match size {
+        SizeFilter::Custom { min_mb, max_mb } => (text(min_mb), text(max_mb)),
+        _ => (String::new(), String::new()),
+    };
+    size_fields(min, max, [None, None])
+}
+
+/// The range the size form was submitted with, or the form again with what is wrong: a value
+/// that is not a whole number of MB, or Min above Max.
+pub(crate) fn read_size_form(values: &[(String, FieldValue)]) -> Result<SizeFilter, FormView> {
+    let raw = |id: &str| match submitted(values, id) {
+        Some(FieldValue::Text(t)) => t.clone(),
+        _ => String::new(),
+    };
+    let (min_raw, max_raw) = (raw("min"), raw("max"));
+    let parse = |t: &str| match t.trim() {
+        "" => Ok(None),
+        t => t
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| "Enter a whole number of MB".to_string()),
+    };
+    let (min, max) = (parse(&min_raw), parse(&max_raw));
+    let errors = match (&min, &max) {
+        (Ok(Some(a)), Ok(Some(b))) if b < a => [None, Some("Must not be below Min".into())],
+        _ => [min.as_ref().err().cloned(), max.as_ref().err().cloned()],
+    };
+    match (min, max) {
+        (Ok(min_mb), Ok(max_mb)) if errors == [None, None] => {
+            Ok(SizeFilter::Custom { min_mb, max_mb })
+        }
+        _ => Err(size_fields(min_raw, max_raw, errors)),
+    }
+}
+
+/// A file size in decimal units: "512 B", "512 KB", "3.4 MB", "1.2 GB".
+pub(crate) fn size_label(bytes: u64) -> String {
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    let kb = (bytes as f64 / 1e3).round();
+    if kb < 1_000.0 {
+        return format!("{kb} KB");
+    }
+    let mb = bytes as f64 / 1e6;
+    if (mb * 10.0).round() < 10_000.0 {
+        return format!("{mb:.1} MB");
+    }
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
 /// The layout the action `id` shows, when it is one of the four explicit ones.
 pub(crate) fn shown_by(id: &str) -> Option<Layout> {
     match id {
@@ -31,18 +451,20 @@ pub(crate) fn shown_by(id: &str) -> Option<Layout> {
     }
 }
 
-/// The screen with `rows` (at most [`LIMIT`]) for `query` at `revision`; `busy` while there
-/// is no index yet (the busy line shows under the header).
+/// The screen with `rows` (at most [`LIMIT`]) for `query` at `revision`, under the filter
+/// bar `filters` (see [`bar`]); `busy` while there is no index yet (the busy line shows under
+/// the header).
 pub fn view(
     query: &str,
     revision: u64,
     mut rows: Vec<ListRow>,
     layout: Layout,
     busy: bool,
+    filters: Vec<ToolbarButton>,
 ) -> ListView {
     rows.truncate(LIMIT);
     ListView {
-        filters: Vec::new(),
+        filters,
         id: ViewId(VIEW_ID.to_string()),
         title: "Search Files".to_string(),
         placeholder: "Search files…".to_string(),
@@ -104,8 +526,9 @@ pub(crate) struct Shown {
     pub icon: Icon,
     /// Width over height of the thumbnail when `icon` is one; otherwise `None`.
     pub aspect: Option<f32>,
-    /// Empty when the time is unknown: then the row shows no date.
-    pub modified: String,
+    /// The text at the row's end: the date the sort reads, or the size under a size sort
+    /// (see `FilesModule::screen_rows`). Empty when unknown: then the row shows none.
+    pub accessory: String,
 }
 
 pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
@@ -116,10 +539,10 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
         subtitle: Some(shown.subtitle),
         icon: Some(shown.icon),
         // No date when the time is unknown.
-        accessories: if shown.modified.is_empty() {
+        accessories: if shown.accessory.is_empty() {
             Vec::new()
         } else {
-            vec![Accessory::Text(shown.modified)]
+            vec![Accessory::Text(shown.accessory)]
         },
         detail_markdown: None,
         detail_fields: Vec::new(),
@@ -140,7 +563,7 @@ mod tests {
             subtitle: "~".into(),
             icon: Icon::Named("text-plain".into()),
             aspect: None,
-            modified: String::new(),
+            accessory: String::new(),
         };
         assert!(row(shown, Layout::List).accessories.is_empty());
     }
@@ -153,12 +576,12 @@ mod tests {
             subtitle: "~".into(),
             icon: Icon::Named("text-plain".into()),
             aspect: None,
-            modified: "Today 14:05".into(),
+            accessory: "Today 14:05".into(),
         };
         let rows: Vec<ListRow> = (0..LIMIT + 5)
             .map(|n| row(shown(n), Layout::List))
             .collect();
-        let list = view("fire", 7, rows, Layout::List, false);
+        let list = view("fire", 7, rows, Layout::List, false, Vec::new());
         assert_eq!(list.id, ViewId(VIEW_ID.into()));
         assert_eq!(list.title, "Search Files");
         assert_eq!(list.placeholder, "Search files…");
@@ -182,6 +605,7 @@ mod tests {
             vec![row(shown(1), Layout::Grid)],
             Layout::Grid,
             false,
+            Vec::new(),
         );
         assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
     }
@@ -242,9 +666,183 @@ mod tests {
 
     #[test]
     fn rows_and_columns_map_to_their_list_layouts() {
-        let rows = view("", 0, Vec::new(), Layout::Rows, false);
+        let rows = view("", 0, Vec::new(), Layout::Rows, false, Vec::new());
         assert_eq!(rows.layout, ListLayout::Justified);
-        let columns = view("", 0, Vec::new(), Layout::Columns, false);
+        let columns = view("", 0, Vec::new(), Layout::Columns, false, Vec::new());
         assert_eq!(columns.layout, ListLayout::Masonry { columns: 5 });
+    }
+
+    #[test]
+    fn screen_has_five_filter_buttons_with_labels_and_shortcuts() {
+        let buttons = bar(&Filters::default(), &WhereChoices::default());
+        let ids: Vec<&str> = buttons.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, [WHERE, KIND, DATE, SIZE, SORT]);
+        assert_eq!(
+            ids,
+            [
+                "filter-where",
+                "filter-kind",
+                "filter-date",
+                "filter-size",
+                "sort"
+            ]
+        );
+        let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Everywhere",
+                "Any kind",
+                "Any time",
+                "Any size",
+                "Relevance"
+            ]
+        );
+        for (n, b) in buttons.iter().enumerate() {
+            let keys = format!("mod+{}", n + 1);
+            assert_eq!(b.shortcut.as_deref(), Some(keys.as_str()));
+            // The keys are ones an action may take.
+            let action = Action {
+                id: b.id.clone(),
+                title: b.label.clone(),
+                shortcut: b.shortcut.clone(),
+            };
+            assert!(matches!(action.hotkey(), Some(Ok(_))), "{keys}");
+            assert!(!b.active, "{}", b.id);
+        }
+        let selected: Vec<Option<&str>> = buttons.iter().map(|b| b.selected.as_deref()).collect();
+        assert_eq!(
+            selected,
+            [
+                Some("where:everywhere"),
+                Some("kind:any"),
+                Some("date:any"),
+                Some("size:any"),
+                Some("sort:relevance")
+            ]
+        );
+        let options = |n: usize| -> Vec<(&str, &str)> {
+            buttons[n]
+                .options
+                .iter()
+                .map(|o| (o.id.as_str(), o.title.as_str()))
+                .collect()
+        };
+        assert_eq!(
+            options(0),
+            [
+                ("where:everywhere", "Everywhere"),
+                ("where:home", "Home folder"),
+                ("where:choose", "Choose Folder…")
+            ]
+        );
+        assert!(buttons[0].options[2].picks_folder);
+        assert!(
+            buttons
+                .iter()
+                .flat_map(|b| &b.options)
+                .filter(|o| o.picks_folder)
+                .count()
+                == 1
+        );
+        let ids = |n: usize| -> Vec<&str> { options(n).into_iter().map(|(id, _)| id).collect() };
+        assert_eq!(
+            ids(1),
+            [
+                "kind:any",
+                "kind:folder",
+                "kind:document",
+                "kind:pdf",
+                "kind:image",
+                "kind:video",
+                "kind:audio",
+                "kind:archive",
+                "kind:spreadsheet",
+                "kind:presentation",
+                "kind:text"
+            ]
+        );
+        assert_eq!(options(1)[0].1, "Any");
+        assert_eq!(options(1)[10].1, "Text & Code");
+        assert_eq!(
+            options(2),
+            [
+                ("date:any", "Any time"),
+                ("date:today", "Today"),
+                ("date:7", "Last 7 days"),
+                ("date:30", "Last 30 days"),
+                ("date:year", "This year"),
+                ("date:custom", "Custom range…"),
+                ("date:switch", "Use Created date")
+            ]
+        );
+        assert_eq!(
+            options(3),
+            [
+                ("size:any", "Any size"),
+                ("size:lt1m", "Under 1 MB"),
+                ("size:1m-100m", "1–100 MB"),
+                ("size:100m-1g", "100 MB – 1 GB"),
+                ("size:gt1g", "Over 1 GB"),
+                ("size:custom", "Custom range…")
+            ]
+        );
+        assert_eq!(
+            options(4),
+            [
+                ("sort:relevance", "Relevance"),
+                ("sort:date", "Date"),
+                ("sort:name", "Name"),
+                ("sort:size", "Size")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_button_off_its_default_is_active() {
+        use crate::filter::{DateField, KindFilter, Sort, SortKey, Where};
+        use crate::kinds::FileKind;
+        let active = |f: &Filters| -> Vec<bool> {
+            bar(f, &WhereChoices::default())
+                .iter()
+                .map(|b| b.active)
+                .collect()
+        };
+        let mut f = Filters {
+            where_: Where::Home,
+            kind: KindFilter::Is(FileKind::Pdf),
+            ..Filters::default()
+        };
+        assert_eq!(active(&f), [true, true, false, false, false]);
+        f = Filters::default();
+        // The switch alone shows in the label, so the button is set.
+        f.date.field = DateField::Created;
+        f.size = SizeFilter::Custom {
+            min_mb: None,
+            max_mb: None,
+        };
+        f.sort = Sort {
+            key: SortKey::Name,
+            reversed: false,
+        };
+        assert_eq!(active(&f), [false, false, true, false, true]);
+    }
+
+    #[test]
+    fn sizes_read_in_decimal_units() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1_000, "1 KB"),
+            (512_000, "512 KB"),
+            (999_499, "999 KB"),
+            (999_500, "1.0 MB"),
+            (3_400_000, "3.4 MB"),
+            (999_949_999, "999.9 MB"),
+            (999_950_000, "1.0 GB"),
+            (1_200_000_000, "1.2 GB"),
+        ] {
+            assert_eq!(size_label(bytes), text, "{bytes}");
+        }
     }
 }

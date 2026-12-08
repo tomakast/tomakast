@@ -1,6 +1,5 @@
 //! The filters and sort of Search Files: their model, the test an entry must pass, the strict
 //! text match used under a sort other than relevance, and the button labels.
-#![allow(dead_code)] // the screen does not use all of it yet
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -358,7 +357,9 @@ fn prefixes_match(
 }
 
 /// Case-insensitive order in which digit runs compare as numbers (`file2` before `file10`).
-/// A preorder: names that differ only in case compare equal, so callers break ties.
+/// A preorder: names that differ only in case compare equal, so callers break ties. The
+/// search compares [`natural_key`]s with [`natural_cmp_keys`] instead.
+#[cfg(test)]
 pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp_keys(&natural_key(a), &natural_key(b))
 }
@@ -369,7 +370,7 @@ pub(crate) fn natural_key(s: &str) -> Vec<char> {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-/// [`natural_cmp`] on [`natural_key`]s.
+/// `natural_cmp` on [`natural_key`]s: digit runs compare as numbers.
 pub(crate) fn natural_cmp_keys(a: &[char], b: &[char]) -> Ordering {
     // The end of the digit run at `from`, and where its leading zeros stop.
     let run = |s: &[char], from: usize| {

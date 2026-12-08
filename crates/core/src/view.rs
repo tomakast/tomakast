@@ -236,6 +236,10 @@ pub struct ToolbarButton {
     pub options: Vec<MenuOption>,
     /// The option shown as current.
     pub selected: Option<String>,
+    /// Drawn as set: the button's choice is not its default (a list's filter is on).
+    /// Internal, like `ListView::filters`: there is no WIT field, so a plugin's buttons are
+    /// never active.
+    pub active: bool,
 }
 
 /// One choice in a toolbar button's menu.

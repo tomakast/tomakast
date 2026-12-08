@@ -1014,6 +1014,7 @@ mod tests {
             shortcut: None,
             options: vec![],
             selected: None,
+            active: false,
         }
     }
 
