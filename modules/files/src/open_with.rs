@@ -68,6 +68,7 @@ pub fn rows(found: &[(Item, AppEntry)]) -> Vec<ListRow> {
             icon: item.icon.clone(),
             accessories: Vec::new(),
             detail_markdown: None,
+            detail_fields: Vec::new(),
             actions: vec![Action {
                 id: "open".to_string(),
                 title: "Open".to_string(),
