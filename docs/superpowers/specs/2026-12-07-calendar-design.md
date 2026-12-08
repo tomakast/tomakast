@@ -176,10 +176,15 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   Results 4) found that `calendarItemExternalIdentifier` in that URL only brings Calendar.app
   to the front.
 - ICS event: there is no reliable URL to the event in a feed. "Open event" pushes a detail
-  view: title, time, calendar, location, meeting link, notes as plain text (no HTML, no remote
-  images; the view's markdown is inert already). The one exception: http, https and
-  `mailto:` URLs found (linkify) in the location, meeting line and notes become markdown links
-  whose text is the URL itself, so they can be clicked; the text around them stays escaped.
+  view: the title as a heading; then one block of attributes, a line each (hard breaks) with
+  a bold label: **When**, **Meeting** (first after the time: it is what the user looks for),
+  **Location**, **Calendar**, each value on one line, absent ones left out; then, only when
+  there are notes, a horizontal rule and the notes as plain text (no HTML, no remote images;
+  the view's markdown is inert already). The labels are the module's own; the event's text
+  is escaped. The one exception: http, https and `mailto:` URLs found (linkify) in the
+  location, meeting line and notes become markdown links whose text is the URL itself, so
+  they can be clicked; the text around them stays escaped. My Schedule's detail pane shows
+  the same markdown; it scrolls, and starts at the top for each row.
 
 ### Commands
 

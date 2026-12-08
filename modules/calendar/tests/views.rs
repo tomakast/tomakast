@@ -661,14 +661,14 @@ fn location_and_meeting_lines_have_links() {
     let dests: Vec<&str> = links.iter().map(|(_, d)| d.as_str()).collect();
     assert_eq!(
         dests,
-        ["https://maps.example.com/r4", "https://meet.google.com/abc"]
+        ["https://meet.google.com/abc", "https://maps.example.com/r4"]
     );
     assert!(
-        text.contains("Location: Room 4, https://maps.example.com/r4"),
+        text.contains("Location Room 4, https://maps.example.com/r4"),
         "{text}"
     );
     assert!(
-        text.contains("Meeting: https://meet.google.com/abc"),
+        text.contains("Meeting https://meet.google.com/abc"),
         "{text}"
     );
     // The title is never linked.
@@ -676,6 +676,118 @@ fn location_and_meeting_lines_have_links() {
     o.location = None;
     o.meeting = None;
     assert!(parsed(&detail_markdown(&o, Berlin)).0.is_empty());
+}
+
+/// The blocks of `md` as the UI's parser sees them: each heading, paragraph and rule as a
+/// line of its text, "---" for a rule; the bold runs as `<b>text</b>`.
+fn blocks(md: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut blocks = Vec::new();
+    let mut block = String::new();
+    for event in Parser::new(md) {
+        match event {
+            Event::Start(Tag::Heading { .. }) => block.push_str("# "),
+            Event::Start(Tag::Strong) => block.push_str("<b>"),
+            Event::End(TagEnd::Strong) => block.push_str("</b>"),
+            Event::Text(t) | Event::Code(t) => block.push_str(&t),
+            Event::SoftBreak => block.push(' '),
+            Event::HardBreak => block.push('\n'),
+            Event::End(TagEnd::Heading(_) | TagEnd::Paragraph) => {
+                blocks.push(std::mem::take(&mut block));
+            }
+            Event::Rule => blocks.push("---".into()),
+            Event::Start(Tag::Image { .. }) | Event::Html(_) | Event::InlineHtml(_) => {
+                panic!("{event:?} in {md}")
+            }
+            Event::Start(Tag::Paragraph | Tag::Link { .. }) | Event::End(TagEnd::Link) => {}
+            other => panic!("{other:?} in {md}"),
+        }
+    }
+    blocks
+}
+
+#[test]
+fn the_detail_is_a_heading_a_block_of_attributes_and_the_notes() {
+    let mut o = occ("x", "Sync", now(), 30);
+    o.location = Some("Room 4".into());
+    o.meeting = Some("https://meet.google.com/abc".into());
+    o.notes = Some("Agenda\nNumbers".into());
+    assert_eq!(
+        blocks(&detail_markdown(&o, Berlin)),
+        [
+            "# Sync",
+            "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n\
+             <b>Meeting</b> https://meet.google.com/abc\n\
+             <b>Location</b> Room 4\n\
+             <b>Calendar</b> Work",
+            "---",
+            "Agenda\nNumbers",
+        ]
+    );
+
+    // No notes: no rule. Only the attributes the event has.
+    o.notes = None;
+    o.meeting = None;
+    o.location = Some("   ".into());
+    assert_eq!(
+        blocks(&detail_markdown(&o, Berlin)),
+        [
+            "# Sync",
+            "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n<b>Calendar</b> Work",
+        ]
+    );
+}
+
+#[test]
+fn a_location_on_several_lines_stays_one_attribute() {
+    let mut o = occ("x", "Sync", now(), 30);
+    o.meeting = None;
+    o.location = Some("Room 4\n\nBuilding B\nhttps://maps.example.com/b".into());
+    o.notes = None;
+    let md = detail_markdown(&o, Berlin);
+    assert_eq!(
+        blocks(&md)[1],
+        "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n\
+         <b>Location</b> Room 4 Building B https://maps.example.com/b\n\
+         <b>Calendar</b> Work"
+    );
+    assert_eq!(parsed(&md).0.len(), 1, "{md}");
+}
+
+/// The event's own text makes no bold label, heading, rule or link of its own.
+#[test]
+fn event_text_makes_no_attribute() {
+    let evil = "**Meeting** [x](http://evil)\n---\n# Big";
+    let mut o = occ("x", evil, now(), 30);
+    o.location = Some(evil.into());
+    o.meeting = Some(evil.into());
+    o.calendar.name = evil.into();
+    o.notes = Some(evil.into());
+    let md = detail_markdown(&o, Berlin);
+    let blocks = blocks(&md);
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert!(blocks[0].starts_with("# ") && !blocks[0][2..].starts_with('#'));
+    assert_eq!(blocks.iter().filter(|b| b.starts_with("# ")).count(), 1);
+    assert_eq!(blocks[2], "---");
+    // Four labels, each bold run one of them.
+    let labels: Vec<&str> = blocks[1]
+        .split("<b>")
+        .skip(1)
+        .map(|s| s.split("</b>").next().unwrap())
+        .collect();
+    assert_eq!(labels, ["When", "Meeting", "Location", "Calendar"]);
+    assert!(
+        !blocks[0].contains("<b>") && !blocks[3].contains("<b>"),
+        "{blocks:?}"
+    );
+    // Only the bare URL is a link, wherever it is.
+    let (links, _) = parsed(&md);
+    assert!(
+        links
+            .iter()
+            .all(|(text, dest)| text == dest && dest == "http://evil"),
+        "{links:?}"
+    );
 }
 
 #[test]

@@ -190,24 +190,44 @@ pub fn details_text(o: &Occurrence, tz: Tz) -> String {
     text
 }
 
-/// The event as markdown, for the detail view and the schedule's detail pane: title, time,
-/// calendar, location, meeting link and notes, the feed's text as plain text.
+/// The event as markdown, for the detail view and the schedule's detail pane: the title as a
+/// heading, then one block of attributes, a line each with a bold label (When, Meeting,
+/// Location, Calendar), then a rule and the notes when there are any. The feed's text is
+/// plain text; each attribute is on one line.
 pub fn detail_markdown(o: &Occurrence, tz: Tz) -> String {
-    let title = o.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut paragraphs = vec![format!("# {}", escape(&title)), escape(&when(o, tz))];
-    if !o.calendar.name.is_empty() {
-        paragraphs.push(format!("Calendar: {}", escape(&o.calendar.name)));
+    let mut attributes = vec![format!("**When** {}", escape(&when(o, tz)))];
+    if let Some(meeting) = o.meeting.as_deref().map(one_line).filter(|m| !m.is_empty()) {
+        attributes.push(format!("**Meeting** {}", escape_linked(&meeting)));
     }
-    if let Some(location) = o.location.as_deref().filter(|l| !l.trim().is_empty()) {
-        paragraphs.push(format!("Location: {}", escape_linked(location)));
+    if let Some(location) = o
+        .location
+        .as_deref()
+        .map(one_line)
+        .filter(|l| !l.is_empty())
+    {
+        attributes.push(format!("**Location** {}", escape_linked(&location)));
     }
-    if let Some(meeting) = &o.meeting {
-        paragraphs.push(format!("Meeting: {}", escape_linked(meeting)));
+    let calendar = one_line(&o.calendar.name);
+    if !calendar.is_empty() {
+        attributes.push(format!("**Calendar** {}", escape(&calendar)));
     }
+    let mut md = format!(
+        "# {}\n\n{}",
+        escape(&one_line(&o.title)),
+        // Hard breaks: one paragraph, a line each.
+        attributes.join("\\\n")
+    );
     if let Some(notes) = plain_notes(o) {
-        paragraphs.push(escape_linked(&notes));
+        // The empty line keeps the rule from making the attributes a heading.
+        md.push_str("\n\n---\n\n");
+        md.push_str(&escape_linked(&notes));
     }
-    paragraphs.join("\n\n")
+    md
+}
+
+/// `text` on one line, its runs of whitespace (line breaks too) a single space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The event's notes as plain text, if they show anything.
