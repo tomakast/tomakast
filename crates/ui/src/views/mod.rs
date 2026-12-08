@@ -394,10 +394,15 @@ fn tinted_icon_element(
                 icon: Some(inner),
                 monogram,
             };
+            // Flex, as the image's other parents are: in a block box an image keeps its own
+            // aspect ratio and a portrait thumbnail grows past the square.
             div()
                 .relative()
                 .flex_none()
                 .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(icon_element(spec, size, palette))
                 .child(
                     div()
