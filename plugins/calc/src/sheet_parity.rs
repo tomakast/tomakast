@@ -85,7 +85,7 @@ const ROWS: &[(&str, &str, &str, Search)] = &[
     // Temperature.
     ("0 C in F", "", "32 °F", Same),
     ("100 °F to °C", "", "37.77777778 °C", Same),
-    ("300 K in C", "", "26.85 °C", Same),
+    ("300 kelvin in C", "", "26.85 °C", Same),
     ("20 celsius in fahrenheit", "", "68 °F", Same),
     // Area and volume.
     ("1 ha in m2", "", "10000 m2", Same),
@@ -305,6 +305,46 @@ const ROWS: &[(&str, &str, &str, Search)] = &[
     ("15%\n80 + prev", "80 + 15%", "92", Same),
     ("x = 5 km\nx", "5 km", "5 km", Hidden),
     ("t = 2 h", "2 h", "2 h", Hidden),
+    // Percentage phrases and output forms.
+    ("15% tip on $80", "", "92.00 USD", Same),
+    (
+        "50 as % of 200\nprev of 80",
+        "(50 as % of 200) of 80",
+        "20",
+        Same,
+    ),
+    (
+        "share = 1/8 is what %\n80 + share",
+        "80 + (1/8 is what %)",
+        "90",
+        Same,
+    ),
+    ("split = 3\n6 split", "6 * 3", "18", Same),
+    ("1.75 as fraction", "", "1 3/4", Same),
+    ("1500000 in scientific", "", "1.5e6", Same),
+    ("10k * 2", "", "20000", Same),
+    ("3 x 4", "", "12", Same),
+    ("2(3+4)", "", "14", Same),
+    ("1,000 + 1", "", "1001", Same),
+    ("5!", "", "120", Same),
+    ("sqrt 16", "", "4", Same),
+    ("max(3, 9, 4)", "", "9", Same),
+    ("20% off 80", "", "64", Same),
+    ("monday", "", "Mon, 23 Nov 2026", Same),
+    ("35 days ago", "", "Thu, 15 Oct 2026", Same),
+    ("week 44 2026", "", "Mon, 26 Oct – Sun, 1 Nov 2026", Same),
+    ("1 tb in gb", "", "1000 GB", Same),
+    ("tomato at 50%", "", "#ff634780", Same),
+    ("1 h 30 min", "", "1.5 h", Same),
+    ("6'2\"", "", "6.166666667 ft", Same),
+    (
+        "2024-03-15T14:30:00Z",
+        "",
+        "Fri, 15 Mar 2024, 17:30 MSK",
+        Same,
+    ),
+    ("1 px in rem", "", "0.0625 rem", Same),
+    ("1 h 30 min in min", "", "90 min", Same),
 ];
 
 /// What a sheet of `text` shows on each line: its value, `error: …`, or `None` for an empty

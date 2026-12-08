@@ -21,13 +21,20 @@ pub enum Dim {
     DataRate,
     /// Fuel economy, with kilometres per litre as its base; `L/100km` is inverse.
     Fuel,
+    /// Pace (`5:00 min/km`): every unit is inverse, over the base of speed, metres per
+    /// second, so that pace and speed convert into each other.
+    Pace,
+    /// Screen size, with the pixel as its base. `rem` and `em` are 16 px here; the context's
+    /// `rem` base rescales them. A pixel has no physical size: it meets lengths only through
+    /// a resolution (`at 96 ppi`).
+    Screen,
 }
 
 /// A unit: `base = number * factor + offset`, where the base unit of each dimension is
 /// metre, gram, second, kelvin, square metre, litre, metre per second, bit, radian, joule,
-/// watt, pascal, hertz, bit per second and kilometre per litre. Only temperatures have an
-/// offset. An inverse unit grows as the base shrinks: `base = factor / number`
-/// (`L/100km`).
+/// watt, pascal, hertz, bit per second, kilometre per litre and (for pace) metre per second.
+/// Only temperatures have an offset. An inverse unit grows as the base shrinks:
+/// `base = factor / number` (`L/100km`, `min/km`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Unit {
     pub name: &'static str,
@@ -178,9 +185,12 @@ const UNITS: &[Entry] = &[
     (unit("bit", Dim::Data, 1.0), &["bits"]),
     (unit("B", Dim::Data, 8.0), &["byte", "bytes"]),
     (unit("KB", Dim::Data, 8e3), &["kB", "kilobyte", "kilobytes"]),
-    (unit("MB", Dim::Data, 8e6), &["megabyte", "megabytes"]),
-    (unit("GB", Dim::Data, 8e9), &["gigabyte", "gigabytes"]),
-    (unit("TB", Dim::Data, 8e12), &["terabyte", "terabytes"]),
+    (unit("MB", Dim::Data, 8e6), &["mb", "megabyte", "megabytes"]),
+    (unit("GB", Dim::Data, 8e9), &["gb", "gigabyte", "gigabytes"]),
+    (
+        unit("TB", Dim::Data, 8e12),
+        &["tb", "terabyte", "terabytes"],
+    ),
     (unit("KiB", Dim::Data, KIB), &["kibibyte", "kibibytes"]),
     (
         unit("MiB", Dim::Data, KIB * 1024.0),
@@ -254,7 +264,10 @@ const UNITS: &[Entry] = &[
     ),
     (unit("cm3", Dim::Volume, 0.001), &["cm³", "cc"]),
     // Data, added: petabytes and bits.
-    (unit("PB", Dim::Data, 8e15), &["petabyte", "petabytes"]),
+    (
+        unit("PB", Dim::Data, 8e15),
+        &["pb", "petabyte", "petabytes"],
+    ),
     (
         unit("PiB", Dim::Data, KIB * 1024.0 * 1024.0 * 1024.0 * 1024.0),
         &["pebibyte", "pebibytes"],
@@ -342,14 +355,87 @@ const UNITS: &[Entry] = &[
     (inverse("L/100km", Dim::Fuel, 100.0), &["l/100km"]),
     // A mile per US gallon, in kilometres per litre.
     (unit("mpg", Dim::Fuel, 1.609_344 / 3.785_411_784), &[]),
+    // A working day of 8 hours; last of the time units, so that no other result picks it.
+    (unit("workday", Dim::Time, 28_800.0), &["workdays"]),
+    // Unit conveniences (2026-12-07), all in `NOT_DERIVED`. The imperial squares and cubes
+    // are printed in words (`sq ft`, `cu in`); the older `ft2` and friends keep their names.
+    (unit("sq ft", Dim::Area, 0.092_903_04), &[]),
+    (unit("sq in", Dim::Area, 0.000_645_16), &[]),
+    (unit("sq mi", Dim::Area, 2_589_988.110_336), &[]),
+    (unit("cu ft", Dim::Volume, 28.316_846_592), &["ft3", "ft³"]),
+    (unit("cu in", Dim::Volume, 0.016_387_064), &["in3", "in³"]),
+    (
+        affine("°R", Dim::Temperature, 5.0 / 9.0, 0.0),
+        &["rankine", "degR"],
+    ),
+    (unit("fortnight", Dim::Time, 1_209_600.0), &["fortnights"]),
+    (unit("decade", Dim::Time, 315_569_520.0), &["decades"]),
+    (unit("century", Dim::Time, 3_155_695_200.0), &["centuries"]),
+    (unit("chain", Dim::Length, 20.1168), &["chains"]),
+    (unit("furlong", Dim::Length, 201.168), &["furlongs"]),
+    (unit("nibble", Dim::Data, 4.0), &["nibbles"]),
+    // Pace, in metres per second: `5 min/km` is 1000/60/5 m/s.
+    (inverse("min/km", Dim::Pace, 1000.0 / 60.0), &[]),
+    (inverse("min/mi", Dim::Pace, 1609.344 / 60.0), &["min/mile"]),
+    (inverse("s/km", Dim::Pace, 1000.0), &[]),
+    // Screen sizes, in pixels.
+    (unit("px", Dim::Screen, 1.0), &["pixel", "pixels"]),
+    (unit("rem", Dim::Screen, 16.0), &["rems"]),
+    (unit("em", Dim::Screen, 16.0), &["ems"]),
 ];
+
+/// The multipliers a number may take: the suffixes are written right after its digits (`10k`,
+/// `2bn`, read by the lexer), the words with or without a space (`5 million`, read by the
+/// parser).
+const MULTIPLIERS: [(&str, f64); 9] = [
+    ("k", 1e3),
+    ("K", 1e3),
+    ("M", 1e6),
+    ("bn", 1e9),
+    ("T", 1e12),
+    ("thousand", 1e3),
+    ("million", 1e6),
+    ("billion", 1e9),
+    ("trillion", 1e12),
+];
+
+/// The suffixes of [`MULTIPLIERS`], and its words.
+pub const SUFFIXES: &[(&str, f64)] = MULTIPLIERS.split_at(5).0;
+pub const MULTIPLIER_WORDS: &[(&str, f64)] = MULTIPLIERS.split_at(5).1;
+
+/// Whether `unit` is a pace counted in minutes (`min/km`, `min/mi`), which a clock time
+/// writes (`5:30 min/km`) and which prints as one. The dimension alone does not say it:
+/// `s/km` is a pace too, counted in seconds and printed as a number.
+pub fn minute_pace(unit: Unit) -> bool {
+    unit.dim == Dim::Pace && unit.name.split('/').next() == Some("min")
+}
 
 /// Looks a unit up by its canonical name or an alias, both case-sensitive.
 pub fn lookup(name: &str) -> Option<Unit> {
+    lookup_ref(name).copied()
+}
+
+/// [`lookup`], by reference to the table's entry.
+pub fn lookup_ref(name: &str) -> Option<&'static Unit> {
     UNITS
         .iter()
-        .find(|(u, aliases)| u.name == name || aliases.contains(&name))
-        .map(|(u, _)| *u)
+        .find(|(u, aliases)| (u.name == name && is_read(name)) || aliases.contains(&name))
+        .map(|(u, _)| u)
+}
+
+/// The table's entry of a unit taken from it.
+pub fn entry(unit: Unit) -> &'static Unit {
+    UNITS
+        .iter()
+        .map(|(u, _)| u)
+        .find(|u| u.name == unit.name && u.dim == unit.dim)
+        .expect("a unit of the table")
+}
+
+/// Whether a unit's printed name is also read back: `K` is printed for kelvin but read as a
+/// thousand (`10K`), so kelvin is written `kelvin`.
+fn is_read(name: &str) -> bool {
+    name != "K"
 }
 
 /// Every unit name and alias.
@@ -358,6 +444,7 @@ pub fn all_names() -> Vec<&'static str> {
     UNITS
         .iter()
         .flat_map(|(u, aliases)| std::iter::once(u.name).chain(aliases.iter().copied()))
+        .filter(|name| is_read(name))
         .collect()
 }
 
@@ -391,7 +478,7 @@ pub fn reserved(name: &str) -> bool {
 /// Converts `number` from one unit to another of the same dimension (a point on a scale:
 /// `0 °C` is `32 °F`; `10 L/100km` is `10 km/L`).
 pub fn convert(number: f64, from: Unit, to: Unit) -> Option<f64> {
-    if from.dim != to.dim {
+    if !same_kind(from.dim, to.dim) {
         return None;
     }
     let base = if from.inverse {
@@ -402,8 +489,23 @@ pub fn convert(number: f64, from: Unit, to: Unit) -> Option<f64> {
     Some(if to.inverse {
         to.factor / base
     } else {
-        (base - to.offset) / to.factor
+        cancel(base - to.offset, to.offset) / to.factor
     })
+}
+
+/// `diff`, the difference of a base value and `offset`, or 0 when it is only the rounding
+/// left of two equal values (`491.67 °R` is `273.15 K` but computes a hair above it).
+fn cancel(diff: f64, offset: f64) -> f64 {
+    if diff.abs() <= offset.abs() * 1e-12 {
+        0.0
+    } else {
+        diff
+    }
+}
+
+/// Whether two dimensions convert into each other: the same one, or speed and pace.
+fn same_kind(a: Dim, b: Dim) -> bool {
+    a == b || matches!((a, b), (Dim::Speed, Dim::Pace) | (Dim::Pace, Dim::Speed))
 }
 
 /// Converts a difference or a size, which ignores offsets (`9 °F` apart is `5 °C` apart):
@@ -448,10 +550,31 @@ const DERIVED: [Dim; 9] = [
     Dim::Power,
 ];
 
-/// Units of length, time and volume added with colours (2026-11-22) that a product or a
-/// quotient never lands in, so that such answers keep the units they had before
-/// (`1 kn * 1 h` is `1852 m`, not `1 nmi`).
-const NOT_DERIVED: &[&str] = &["nm", "µm", "nmi", "µs", "ns", "cl", "dl", "cm3"];
+/// Units of length, time and volume added with colours (2026-11-22), and the unit
+/// conveniences (2026-12-07), that a product or a quotient never lands in, so that such
+/// answers keep the units they had before (`1 kn * 1 h` is `1852 m`, not `1 nmi`;
+/// `1 ft * 1 ft` is `1 ft2`, not `1 sq ft`).
+const NOT_DERIVED: &[&str] = &[
+    "nm",
+    "µm",
+    "nmi",
+    "µs",
+    "ns",
+    "cl",
+    "dl",
+    "cm3",
+    "sq ft",
+    "sq in",
+    "sq mi",
+    "cu ft",
+    "cu in",
+    "fortnight",
+    "decade",
+    "century",
+    "chain",
+    "furlong",
+    "nibble",
+];
 
 /// Whether two sizes are the same, to rounding.
 fn same_size(a: f64, b: f64) -> bool {
@@ -502,6 +625,13 @@ pub fn display(unit: Unit, number: f64) -> &'static str {
         "week" => "weeks",
         "month" => "months",
         "year" => "years",
+        "workday" => "workdays",
+        "fortnight" => "fortnights",
+        "decade" => "decades",
+        "century" => "centuries",
+        "chain" => "chains",
+        "furlong" => "furlongs",
+        "nibble" => "nibbles",
         name => name,
     }
 }
@@ -519,6 +649,9 @@ mod tests {
         assert!(lookup("parsec").is_none());
         assert_eq!(lookup("kilometers").map(|u| u.name), Some("km"));
         assert!(lookup("Kilometers").is_none());
+        // `K` is a thousand; kelvin is still printed `K`.
+        assert!(lookup("K").is_none());
+        assert_eq!(lookup("kelvin").map(|u| u.name), Some("K"));
     }
 
     #[test]
@@ -551,5 +684,23 @@ mod tests {
         );
         assert_eq!(convert(2.0, km, m), Some(2000.0));
         assert_eq!(convert(2.0, km, kg), None);
+    }
+
+    #[test]
+    fn minute_paces() {
+        for name in ["min/km", "min/mi", "min/mile"] {
+            assert!(minute_pace(lookup(name).unwrap()), "{name}");
+        }
+        for name in ["s/km", "km/h", "min", "mph"] {
+            assert!(!minute_pace(lookup(name).unwrap()), "{name}");
+        }
+        // Every pace is one or counts seconds.
+        for (unit, _) in UNITS.iter().filter(|(u, _)| u.dim == Dim::Pace) {
+            assert!(
+                minute_pace(*unit) || unit.name.starts_with("s/"),
+                "{}",
+                unit.name
+            );
+        }
     }
 }

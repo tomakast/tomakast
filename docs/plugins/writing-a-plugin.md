@@ -323,8 +323,8 @@ The context gives the tile's size in logical pixels and the scale; the theme (da
 light, the palette's colours, the UI and monospace fonts, and the text sizes: title 16, value
 28, body 14, caption 12); the milliseconds since the tile came on screen, for animation; the
 focused node and the pointer; the tile's params; and, for a search tile, the query.
-The launcher ships its fonts, whatever the machine has installed: the UI font is Inter and the
-monospace font is JetBrains Mono, with its ligatures on.
+The UI and monospace fonts are the desktop's unless the user picks others; where the desktop's
+cannot be read, they are the ones the launcher ships, Inter and JetBrains Mono (its ligatures on).
 
 **The frame** is a flat list of nodes, because WIT has no recursive types. Node 0 is the
 root; every other node names an earlier row, column or overlay as its parent, and has at

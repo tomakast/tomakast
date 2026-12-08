@@ -238,6 +238,10 @@ pub struct Feeds {
     pub tick: Option<TimerId>,
     /// The one-shot [`RETRY_MS`] timer that waits to fire, if any: at most one at a time.
     retry: Option<TimerId>,
+    /// A refresh the user asked for ([`refresh_now`](Feeds::refresh_now)) waits for its answers.
+    manual: bool,
+    /// Why the first fetch since the manual refresh began failed.
+    failure: Option<String>,
 }
 
 thread_local! {
@@ -286,15 +290,62 @@ impl Feeds {
             }
         }
         for feed in FEEDS.into_iter().filter(|feed| feed.of(due)) {
-            let request = HttpRequest::get(feed.url()).header("accept", "application/json");
-            match http::fetch(&request) {
-                Ok(id) => self.requests[feed as usize] = Some(id),
-                Err(e) => {
-                    log::warn(&format!("fetching {} failed: {e}", feed.key()));
-                    self.retry_soon(feed);
-                }
+            self.fetch(feed);
+        }
+    }
+
+    /// Starts the fetch of `feed`, remembering its request id; a failure is logged.
+    fn fetch(&mut self, feed: Feed) {
+        let request = HttpRequest::get(feed.url()).header("accept", "application/json");
+        match http::fetch(&request) {
+            Ok(id) => self.requests[feed as usize] = Some(id),
+            Err(e) => {
+                log::warn(&format!("fetching {} failed: {e}", feed.key()));
+                self.note_failure(format!("request failed: {e}"));
+                self.retry_soon(feed);
             }
         }
+    }
+
+    /// The user asked for new rates: fetches both feeds, due or not (one already in flight
+    /// is left to answer). `Ok` when a request is in flight, and then
+    /// [`manual_done`](Self::manual_done) reports the outcome once they have all answered;
+    /// else why none could start.
+    pub fn refresh_now(&mut self) -> Result<(), String> {
+        self.failure = None;
+        self.manual = true;
+        for feed in FEEDS {
+            if self.requests[feed as usize].is_none() {
+                self.fetch(feed);
+            }
+        }
+        self.manual = self.requests.iter().any(Option::is_some);
+        if self.manual {
+            Ok(())
+        } else {
+            Err(self
+                .failure
+                .take()
+                .unwrap_or_else(|| "no request started".into()))
+        }
+    }
+
+    /// Keeps the first reason a fetch of a manual refresh failed.
+    fn note_failure(&mut self, why: String) {
+        if self.manual {
+            self.failure.get_or_insert(why);
+        }
+    }
+
+    /// The outcome of a manual refresh once none of its requests waits: `Ok` when every
+    /// feed answered, else why one did not. `None` while any waits, or when none was asked
+    /// for; each refresh is reported once.
+    pub fn manual_done(&mut self) -> Option<Result<(), String>> {
+        if !self.manual || self.requests.iter().any(Option::is_some) {
+            return None;
+        }
+        self.manual = false;
+        Some(self.failure.take().map_or(Ok(()), Err))
     }
 
     /// A timer fired: the tick or the retry refreshes, anything else is ignored.
@@ -350,6 +401,10 @@ impl Feeds {
             Ok(response) => {
                 let table = feed.parse(response.status, &response.body, now);
                 if table.is_none() {
+                    self.note_failure(format!(
+                        "no rates in the answer (status {})",
+                        response.status
+                    ));
                     log::warn(&format!(
                         "{} answered status {} ({} bytes) with no rates calc can read",
                         feed.key(),
@@ -360,6 +415,7 @@ impl Feeds {
                 table
             }
             Err(e) => {
+                self.note_failure(format!("request failed: {e}"));
                 log::warn(&format!("fetching {} failed: {e}", feed.key()));
                 None
             }

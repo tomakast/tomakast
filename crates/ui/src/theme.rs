@@ -380,8 +380,8 @@ fn shadow_margin_for(wayland: bool) -> f32 {
     if wayland { SHADOW_MARGIN } else { 0. }
 }
 
-/// The OpenType features of monospace text: JetBrains Mono's ligatures
-/// (contextual alternates, `calt`) and standard ligatures (`liga`), on. They
+/// The OpenType features of monospace text: ligatures, contextual alternates
+/// (`calt`, JetBrains Mono's) and standard ones (`liga`), on where the font has them. They
 /// are on by default too; naming them keeps them on whatever the default.
 pub(crate) fn mono_features() -> FontFeatures {
     static FEATURES: LazyLock<FontFeatures> =

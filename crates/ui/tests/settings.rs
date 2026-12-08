@@ -5117,15 +5117,16 @@ fn the_font_is_picked_from_a_list(cx: &mut TestAppContext) {
     assert!(value_of(cx, "Font").unwrap().starts_with("System UI font"));
 }
 
-/// The monospace font is its own list, with its own default: the bundled JetBrains Mono, listed
-/// among the families after the desktop's entry, which writes `system`.
+/// The monospace font is its own list, its default the desktop's monospace font, first; the
+/// bundled JetBrains Mono is listed among the families after it and writes its name.
 #[gpui_kit::test]
 fn the_monospace_font_is_its_own_setting(cx: &mut TestAppContext) {
     let s = setup(cx, "");
     open(cx, Some(SettingsPage::Appearance));
-    assert_eq!(
-        value_of(cx, "Monospace font").as_deref(),
-        Some("JetBrains Mono")
+    assert!(
+        value_of(cx, "Monospace font")
+            .unwrap()
+            .starts_with("System monospace font")
     );
     click(cx, "Monospace font");
     let all = labels(cx);
@@ -5138,23 +5139,41 @@ fn the_monospace_font_is_its_own_setting(cx: &mut TestAppContext) {
         .rposition(|label| label == "JetBrains Mono")
         .expect("JetBrains Mono");
     assert!(system < bundled, "{all:?}");
+    click(cx, "JetBrains Mono");
+    assert_eq!(
+        read(&s.config),
+        "[appearance]\nmono_font = \"JetBrains Mono\"\n"
+    );
+    click(cx, "Monospace font");
     click_starting(cx, "System monospace font");
-    assert_eq!(read(&s.config), "[appearance]\nmono_font = \"system\"\n");
+    assert_eq!(read(&s.config), "");
 }
 
-/// A file naming the default (`font = "system"`) stands on the default's entry.
+/// A file naming the default (`system`) stands on the default's entry.
 #[gpui_kit::test]
 fn the_default_font_by_name_is_the_default(cx: &mut TestAppContext) {
-    setup(
+    let s = setup(
         cx,
-        "[appearance]\nfont = \"system\"\nmono_font = \"JetBrains Mono\"\n",
+        "[appearance]\nfont = \"system\"\nmono_font = \"system\"\n",
     );
     open(cx, Some(SettingsPage::Appearance));
-    assert!(value_of(cx, "Font").unwrap().starts_with("System UI font"));
-    assert_eq!(
-        value_of(cx, "Monospace font").as_deref(),
-        Some("JetBrains Mono")
-    );
+    let on_default = |cx: &mut TestAppContext| {
+        assert!(value_of(cx, "Font").unwrap().starts_with("System UI font"));
+        assert!(
+            value_of(cx, "Monospace font")
+                .unwrap()
+                .starts_with("System monospace font")
+        );
+    };
+    on_default(cx);
+    // And so after the file changes outside the window.
+    std::fs::write(
+        &s.config,
+        "[appearance]\nfont = \"system\"\nmono_font = \"system\"\ntext_size = \"large\"\n",
+    )
+    .unwrap();
+    config_changed(cx);
+    on_default(cx);
 }
 
 /// Text size is a choice of three; the monospace size a whole number in its range.
@@ -5192,7 +5211,7 @@ fn the_text_preference_sets_the_theme(cx: &mut TestAppContext) {
         size: TextSize::Large,
         mono_size: 18,
         font: FontChoice::Family("Not An Installed Font".into()),
-        ..TextSettings::default()
+        mono_font: FontChoice::Family("Not An Installed Mono".into()),
     };
     cx.update(|cx| tomakast_ui::set_text_preference(&text, cx));
     cx.run_until_parked();

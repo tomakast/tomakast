@@ -5,18 +5,19 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use support::harness::{
     Harness, PluginSetup, home_entry, loaded_plugin, offline, plugin_harness, plugin_harness_with,
 };
+use tomakast_core::strip::VisibleTile;
 use tomakast_core::widget::{Frame, NodeKind, Params, WidgetEvent, params};
 use tomakast_core::{Effect, LineAnnotation, ListView, ScratchpadView, Toast, View, ViewEvent};
 use tomakast_plugin_host::{
-    Decision, Grant, GrantDecision, Package, Permissions, PreferencesHandle, Responder,
-    WidgetGrant, decide,
+    Decision, Fix, Grant, GrantDecision, Observer, Package, Permissions, PreferencesHandle,
+    Responder, WidgetGrant, decide,
 };
 
 const ID: &str = "calc";
@@ -246,8 +247,9 @@ fn action_ids(actions: &[tomakast_core::Action]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-const PAD_ACTIONS: [(&str, &str); 3] = [
+const PAD_ACTIONS: [(&str, &str); 4] = [
     ("copy-last", "Copy Last Result"),
+    ("copy-last-raw", "Copy Last Raw Result"),
     ("new", "New Sheet"),
     ("history", "History"),
 ];
@@ -298,7 +300,8 @@ fn calc_answers_math_with_a_double_tile() {
         action_ids(&tile.actions),
         [
             ("copy", "Copy Result"),
-            ("copy-both", "Copy Input + Result")
+            ("copy-both", "Copy Input + Result"),
+            ("copy-raw", "Copy Raw Result")
         ]
     );
     for (query, result, caption, kind) in [
@@ -368,7 +371,7 @@ fn colours_copy_in_every_form_and_show_a_swatch() {
     };
     let tile = &calc.search_answer("#ff8800 in hsl").widgets[0];
     assert_eq!(
-        action_ids(&tile.actions)[2..],
+        action_ids(&tile.actions)[3..],
         [
             ("copy-hex", "Copy as HEX"),
             ("copy-rgb", "Copy as RGB"),
@@ -426,7 +429,7 @@ fn the_answer_tile_on_home_evaluates_its_input_afresh() {
     let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(
         actions,
-        ["copy-live", "copy-both-live"],
+        ["copy-live", "copy-both-live", "copy-raw-live"],
         "Enter on Home copies"
     );
     let action = |id: &str| WidgetEvent::Action {
@@ -457,6 +460,67 @@ fn a_home_tile_without_rates_still_draws() {
     };
     let effects = calc.widget_event(ANSWER, copy).unwrap();
     assert_eq!(effects, [Effect::CopyText("1.08 USD".into())]);
+}
+
+/// Copy Raw Result copies the unrounded value of the input, on the search tile and on Home;
+/// with no value now (no rates yet) it copies the result shown.
+#[test]
+fn copy_raw_copies_the_unrounded_value_else_what_is_shown() {
+    let action = |id: &str| WidgetEvent::Action {
+        node: None,
+        action: id.into(),
+    };
+    let mut calc = start();
+    let tile = &calc.search_answer("1/3").widgets[0];
+    assert_eq!(
+        param(&tile.params, "result"),
+        Some("0.3333333333"),
+        "{tile:?}"
+    );
+    let effects = calc.widget_event(ANSWER, action("copy-raw")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("0.333333333333333".into())]);
+    let mut home = start();
+    home.set_home(vec![home_entry(
+        ID,
+        ANSWER,
+        &[("result", "0.3333333333"), ("input", "1/3")],
+    )]);
+    home.render(ANSWER).expect("the tile's frame");
+    let effects = home.widget_event(ANSWER, action("copy-raw-live")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("0.333333333333333".into())]);
+    // No rates: the conversion is no value now, and the shown result is copied.
+    let mut home = start();
+    home.set_home(vec![home_entry(
+        ID,
+        ANSWER,
+        &[("result", "1.08 USD"), ("input", "1 eur in usd")],
+    )]);
+    home.render(ANSWER).expect("the tile's frame");
+    let effects = home.widget_event(ANSWER, action("copy-raw-live")).unwrap();
+    assert_eq!(effects, [Effect::CopyText("1.08 USD".into())]);
+}
+
+/// A search tile that used no rates draws the captions search computed, not the query read
+/// again: a change of zone since does not move them.
+#[test]
+fn a_search_tile_keeps_the_captions_search_computed() {
+    let zone = Arc::new(Mutex::new("Asia/Tokyo"));
+    let source = Arc::clone(&zone);
+    let mut calc = plugin_harness_with(ID, PluginSetup::default(), move |plugin| {
+        plugin.with_time_zone(Arc::new(move || Some((*source.lock().unwrap()).into())))
+    });
+    let query = "days until 1 jan";
+    let [shown] = &calc.answers(query)[..] else {
+        panic!("one answer");
+    };
+    assert_eq!(shown.caption, "Asia/Tokyo");
+    let result = shown.result.clone();
+    *zone.lock().unwrap() = "Europe/Moscow";
+    let frame = calc.render(ANSWER).expect("the tile's frame");
+    assert_eq!(
+        texts(&frame),
+        [query, "Asia/Tokyo", result.as_str(), "Duration"]
+    );
 }
 
 #[test]
@@ -1622,6 +1686,36 @@ fn pad_and_search_stay_within_budget() {
     );
 }
 
+/// A city phrase reads each city's name from at most 5 words, so a 1 KiB one stays within
+/// the search budget. The first city query of a session builds the city table: its cost is
+/// printed, not held to the budget (it is paid once).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a timing test: run with --release")]
+fn city_phrases_stay_within_budget() {
+    let mut calc = start();
+    let started = Instant::now();
+    let items = calc.answers("distance from Paris to Berlin");
+    eprintln!(
+        "first city query (builds the table): {:?}",
+        started.elapsed()
+    );
+    assert_eq!(items.len(), 1);
+    let query = format!("distance from a{}", " to a".repeat(201));
+    assert!(query.len() <= 1024);
+    let best = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let answer = calc.search_answer(&query);
+            let took = start.elapsed();
+            assert!(answer.widgets.is_empty());
+            took
+        })
+        .min()
+        .unwrap();
+    eprintln!("1 KiB distance query, round trip through the core: {best:?}");
+    assert!(best <= Duration::from_millis(10), "took {best:?}");
+}
+
 /// "now" is in the zone the launcher tells (the user's choice or the computer's).
 #[test]
 fn now_uses_the_launchers_time_zone() {
@@ -2082,6 +2176,7 @@ fn new_rates_update_the_open_sheet() {
         action_ids(&pad.actions),
         [
             ("copy-last", "Copy Last Result"),
+            ("copy-last-raw", "Copy Last Raw Result"),
             ("new", "New Sheet"),
             ("history", "History")
         ]
@@ -2211,7 +2306,8 @@ fn calc_asks_for_web_requests_and_timers() {
             "Copy text to the clipboard",
             "Run timers in the background",
             "See what you type in the launcher search",
-            "Make web requests to open.er-api.com, api.coingecko.com",
+            "Know your approximate location (within about 10 km)",
+            "Make web requests to open.er-api.com, api.coingecko.com, routing.openstreetmap.de",
         ]
     );
     // An approval of the set calc held before (another content hash) is asked again.
@@ -2264,4 +2360,508 @@ fn zone_and_currency_queries_stay_within_budget() {
         eprintln!("{query:?}, round trip through the core: {best:?}");
         assert!(best <= Duration::from_millis(10), "{query:?} took {best:?}");
     }
+}
+
+/// Refresh Currencies fetches both feeds although neither is due, and tells once when the
+/// answers are in.
+#[test]
+fn refresh_now_fetches_both_feeds() {
+    let (responder, seen) = fake_rates();
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.settle(Duration::from_millis(300));
+    assert!(seen.lock().unwrap().is_empty());
+    let tile = &calc.search_answer("100 usd in rub").widgets[0];
+    let ids: Vec<_> = tile.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["copy", "copy-both", "copy-raw", "refresh-rates"]);
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    assert_eq!(calc.widget_event(ANSWER, refresh).unwrap(), []);
+    wait_requests(&mut calc, &seen, 2);
+    calc.settle(Duration::from_millis(300));
+    let mut requests = seen.lock().unwrap().clone();
+    requests.sort_by_key(|r| !r.contains("er-api"));
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0], format!("GET {FIAT_URL}"));
+    let told = toasts(&calc.unsolicited);
+    assert_eq!(told.len(), 1, "{:?}", calc.unsolicited);
+    assert_eq!(told[0].title, "Rates updated");
+}
+
+/// After Refresh Currencies the search tile shows, and Copy Result copies, the answer at the
+/// new rates, not the one its params hold.
+#[test]
+fn refresh_now_updates_the_search_tile() {
+    let (responder, seen) = fake_rates();
+    let fetched = unix_now() - 60;
+    let old = [
+        (
+            "rates:fiat",
+            format!("{fetched} USD=1 EUR=0.92 RUB=80 GBP=0.79 JPY=150"),
+        ),
+        ("rates:crypto", format!("{fetched} BTC=67000 ETH=3500")),
+    ];
+    let mut calc = served(&old, responder);
+    let query = "100 usd in rub";
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("8 000.00 RUB"));
+    assert_eq!(texts(&calc.drawn("8 000.00 RUB", query))[2], "8 000.00 RUB");
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    calc.widget_event(ANSWER, refresh).unwrap();
+    wait_requests(&mut calc, &seen, 2);
+    settle_until(&mut calc, "the toast", |calc| {
+        !toasts(&calc.unsolicited).is_empty()
+    });
+    assert_eq!(toasts(&calc.unsolicited)[0].title, "Rates updated");
+    settle_until(&mut calc, "the tile at the new rate", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "9 312.50 RUB")
+    });
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    assert_eq!(
+        calc.widget_event(ANSWER, copy).unwrap(),
+        [Effect::CopyText("9 312.50 RUB".into())]
+    );
+}
+
+#[test]
+fn refresh_now_tells_when_it_fails() {
+    let (responder, seen) = gated_rates(Arc::new(AtomicBool::new(false)));
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.search_answer("100 usd in rub");
+    let refresh = WidgetEvent::Action {
+        node: None,
+        action: "refresh-rates".into(),
+    };
+    calc.widget_event(ANSWER, refresh).unwrap();
+    wait_requests(&mut calc, &seen, 2);
+    calc.settle(Duration::from_millis(300));
+    let told = toasts(&calc.unsolicited);
+    assert_eq!(told.len(), 1, "{:?}", calc.unsolicited);
+    assert!(
+        told[0].title.starts_with("Rates not updated: "),
+        "{:?}",
+        told[0]
+    );
+}
+
+const OSRM: &str = "https://routing.openstreetmap.de/";
+const OSRM_BODY: &str = r#"{"code":"Ok","routes":[{"duration":38824.3,"distance":1050893.2}]}"#;
+
+/// Settles for up to 5 s until `done` holds.
+fn settle_until(calc: &mut Harness, what: &str, mut done: impl FnMut(&mut Harness) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(calc) {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        calc.settle(Duration::from_millis(10));
+    }
+}
+
+/// The OSRM requests calc made, with the headers it set and when.
+type Routes = Arc<Mutex<Vec<(String, Vec<(String, String)>, Instant)>>>;
+
+/// Waits up to 10 s for `open` to hold.
+fn wait_open(open: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !open.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Calc with fresh rates (it fetches none at start), whose OSRM requests are recorded and
+/// answered with [`OSRM_BODY`], on a computer at `here` (`None`: one that cannot tell). The
+/// answers and the location are given only once `open` holds.
+fn routed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Routes) {
+    let seen = Routes::default();
+    let log = Arc::clone(&seen);
+    let observer: Observer = Arc::new(move |url: &str, headers: &[(String, String)]| {
+        if url.starts_with(OSRM) {
+            let request = (url.into(), headers.to_vec(), Instant::now());
+            log.lock().unwrap().push(request);
+        }
+    });
+    let gate = Arc::clone(&open);
+    let responder: Responder = Arc::new(move |_: &str, url: &str| {
+        if !url.starts_with(OSRM) {
+            return Err("offline".into());
+        }
+        wait_open(&gate);
+        Ok((200, OSRM_BODY.into()))
+    });
+    let seed = seeded_rates(60)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let calc = plugin_harness_with(
+        ID,
+        PluginSetup {
+            seed,
+            responder,
+            ..PluginSetup::default()
+        },
+        |plugin| {
+            let plugin = plugin.with_http_observer(observer);
+            match here {
+                Some((latitude, longitude)) => plugin.with_location(Arc::new(move || {
+                    wait_open(&open);
+                    Ok(Fix {
+                        latitude,
+                        longitude,
+                        accuracy_km: 11,
+                    })
+                })),
+                None => plugin,
+            }
+        },
+    );
+    (calc, seen)
+}
+
+/// A travel time: the search tile shows `…`, the route is fetched once the query has rested
+/// 300 ms, with calc's own user agent, and the tile is redrawn with the answer, which Enter
+/// copies (before it, the straight-line distance). Searched again, the answer is known: nothing
+/// more is fetched. The answer is held until the test lets it go, so no step depends on
+/// how fast the machine is.
+#[test]
+fn travel_time_fetches_after_rest() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, seen) = routed(None, Arc::clone(&open));
+    let query = "time from Paris to Berlin by car";
+    let searched = Instant::now();
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("…"), "{tile:?}");
+    let waiting = calc.drawn("…", query);
+    assert_eq!(texts(&waiting)[3], "Driving");
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    let straight = texts(&waiting)[1].replace(" in a straight line", "");
+    assert_eq!(
+        calc.widget_event(ANSWER, copy.clone()).unwrap(),
+        [Effect::CopyText(straight)]
+    );
+    // On screen, as the UI's frame clock has it: from now on the tile renders only when
+    // calc asks it to draw again.
+    let visible = [VisibleTile {
+        key: calc.tile(ANSWER),
+        focused: None,
+        pointer: None,
+    }];
+    settle_until(&mut calc, "the first frame on screen", |calc| {
+        !calc.core.widget_tick(Instant::now(), &visible)
+    });
+    settle_until(&mut calc, "the request", |_| {
+        !seen.lock().unwrap().is_empty()
+    });
+    let asked = seen.lock().unwrap()[0].2;
+    assert!(
+        asked - searched >= Duration::from_millis(300),
+        "{:?}",
+        asked - searched
+    );
+    open.store(true, Ordering::SeqCst);
+    let fetched = "10 h 47 min · 1 051 km";
+    let caption = texts(&waiting)[1].to_owned();
+    assert!(caption.ends_with(" km in a straight line"), "{caption}");
+    settle_until(&mut calc, "the redraw", |calc| {
+        calc.core.widget_tick(Instant::now(), &visible);
+        calc.frame(ANSWER)
+            .is_some_and(|frame| texts(&frame)[..] == [query, &caption, fetched, "Driving"])
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (url, headers, _) = &requests[0];
+    assert!(
+        url.starts_with("https://routing.openstreetmap.de/routed-car/route/v1/driving/2.")
+            && url.contains(";13.")
+            && url.ends_with("?overview=false"),
+        "{url}"
+    );
+    assert!(
+        headers.contains(&("user-agent".into(), "tomakast-calc/0.1.0".into())),
+        "{headers:?}"
+    );
+    let effects = calc.widget_event(ANSWER, copy).unwrap();
+    assert_eq!(effects, [Effect::CopyText(fetched.into())]);
+    // A route has no raw value: Copy Raw Result copies what is shown.
+    let raw = WidgetEvent::Action {
+        node: None,
+        action: "copy-raw".into(),
+    };
+    let effects = calc.widget_event(ANSWER, raw).unwrap();
+    assert_eq!(effects, [Effect::CopyText(fetched.into())]);
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some(fetched));
+    calc.settle(Duration::from_millis(400));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// One route request at a time, so that routes never take the host's concurrent requests
+/// from the rate feeds: a route searched while another's request is in flight is fetched
+/// once that answers, and its tile shows the answer.
+#[test]
+fn route_requests_wait_for_the_one_in_flight() {
+    let open = Arc::new(AtomicBool::new(false));
+    let seen = Seen::default();
+    let (log, gate) = (Arc::clone(&seen), Arc::clone(&open));
+    let responder: Responder = Arc::new(move |_: &str, url: &str| {
+        if !url.starts_with(OSRM) {
+            return Err("offline".into());
+        }
+        log.lock().unwrap().push(url.to_owned());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gate.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok((200, OSRM_BODY.into()))
+    });
+    let mut calc = served(&seeded_rates(60), responder);
+    calc.search_answer("time from Paris to Berlin by car");
+    settle_until(&mut calc, "the first request", |_| {
+        seen.lock().unwrap().len() == 1
+    });
+    let second = "time from Berlin to Paris by car";
+    calc.search_answer(second);
+    // Rested well past 300 ms: still the one request.
+    calc.settle(Duration::from_millis(600));
+    assert_eq!(seen.lock().unwrap().len(), 1, "{:?}", seen.lock().unwrap());
+    open.store(true, Ordering::SeqCst);
+    settle_until(&mut calc, "the second request", |_| {
+        seen.lock().unwrap().len() == 2
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("/driving/2."), "{requests:?}");
+    assert!(requests[1].contains("/driving/13."), "{requests:?}");
+    settle_until(&mut calc, "the second route's answer", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "10 h 47 min · 1 051 km")
+    });
+}
+
+/// `time to …` starts where the computer is: calc asks the launcher once the query rests,
+/// then fetches from there; until the location comes (held here until the copies are tried)
+/// Enter has nothing to copy. Without a location the tile says so.
+#[test]
+fn travel_time_from_here_asks_the_location() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, seen) = routed(Some((48.86, 2.35)), Arc::clone(&open));
+    let query = "time to Berlin by car";
+    calc.search_answer(query);
+    let copy = WidgetEvent::Action {
+        node: None,
+        action: "copy".into(),
+    };
+    for id in ["copy", "copy-both", "copy-raw"] {
+        let action = WidgetEvent::Action {
+            node: None,
+            action: id.into(),
+        };
+        let effects = calc.widget_event(ANSWER, action).unwrap();
+        let [Effect::Toast(told)] = &effects[..] else {
+            panic!("{id}: a toast: {effects:?}");
+        };
+        assert_eq!(told.title, "Nothing to copy yet", "{id}");
+    }
+    open.store(true, Ordering::SeqCst);
+    let fetched = "10 h 47 min · 1 051 km";
+    settle_until(&mut calc, "the answer", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == fetched)
+    });
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0]
+            .0
+            .starts_with(&format!("{OSRM}routed-car/route/v1/driving/2."))
+            && requests[0].0.contains(";13."),
+        "{}",
+        requests[0].0
+    );
+    assert_eq!(
+        calc.widget_event(ANSWER, copy).unwrap(),
+        [Effect::CopyText(fetched.into())]
+    );
+
+    let (mut calc, seen) = routed(None, open);
+    calc.search_answer(query);
+    settle_until(&mut calc, "the tile saying so", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "Location unknown")
+    });
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// Calc with fresh rates, offline, on a computer at `here` (`None`: one that cannot tell),
+/// told only once `open` holds; counts the times calc asked where it is.
+fn placed(here: Option<(f64, f64)>, open: Arc<AtomicBool>) -> (Harness, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let seed = seeded_rates(60)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let calc = plugin_harness_with(
+        ID,
+        PluginSetup {
+            seed,
+            responder: offline(),
+            ..PluginSetup::default()
+        },
+        |plugin| match here {
+            Some((latitude, longitude)) => plugin.with_location(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                wait_open(&open);
+                Ok(Fix {
+                    latitude,
+                    longitude,
+                    accuracy_km: 11,
+                })
+            })),
+            None => plugin,
+        },
+    );
+    (calc, asked)
+}
+
+/// St. Petersburg, Florida: about 30 km from Tampa (the launcher tells calc a location to
+/// within about 10 km).
+const ST_PETERSBURG: (f64, f64) = (27.77, -82.68);
+
+/// The number of a result in `unit` (`29 km`, `28.8598942515513 km`), when it is one.
+fn amount(result: &str, unit: &str) -> Option<f64> {
+    result.strip_suffix(unit)?.parse().ok()
+}
+
+/// `distance to …` is from where the computer is: its tile shows `…` at once (Enter has
+/// nothing to copy yet), calc asks the launcher once the query has rested, and the tile is
+/// redrawn with the distance, which Enter copies. Once known, the location is not asked
+/// again: the next search answers at once. Without a location the tile says so.
+#[test]
+fn a_distance_from_here_asks_the_location_once() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, asked) = placed(Some(ST_PETERSBURG), Arc::clone(&open));
+    let query = "distance to Tampa";
+    let tile = &calc.search_answer(query).widgets[0];
+    assert_eq!(param(&tile.params, "result"), Some("…"), "{tile:?}");
+    let waiting = calc.drawn("…", query);
+    assert_eq!(texts(&waiting), [query, "Distance", "…", "Length"]);
+    for id in ["copy", "copy-both", "copy-raw"] {
+        let action = WidgetEvent::Action {
+            node: None,
+            action: id.into(),
+        };
+        let effects = calc.widget_event(ANSWER, action).unwrap();
+        let [Effect::Toast(told)] = &effects[..] else {
+            panic!("{id}: a toast: {effects:?}");
+        };
+        assert_eq!(told.title, "Nothing to copy yet", "{id}");
+    }
+    settle_until(&mut calc, "the location request", |_| {
+        asked.load(Ordering::SeqCst) == 1
+    });
+    open.store(true, Ordering::SeqCst);
+    let about_30 = |km: Option<f64>| km.is_some_and(|km| (20.0..40.0).contains(&km));
+    let mut shown = String::new();
+    settle_until(&mut calc, "the distance", |calc| {
+        let Some(frame) = calc.render(ANSWER) else {
+            return false;
+        };
+        let texts = texts(&frame);
+        let done = texts[..] == [query, "Distance", texts[2], "Length"]
+            && about_30(amount(texts[2], " km"))
+            && !texts[2].contains('.');
+        if done {
+            shown = texts[2].to_owned();
+        }
+        done
+    });
+    let copy = |id: &str| WidgetEvent::Action {
+        node: None,
+        action: id.into(),
+    };
+    assert_eq!(
+        calc.widget_event(ANSWER, copy("copy")).unwrap(),
+        [Effect::CopyText(shown)]
+    );
+    let raw = calc.widget_event(ANSWER, copy("copy-raw")).unwrap();
+    let [Effect::CopyText(raw)] = &raw[..] else {
+        panic!("a copy: {raw:?}");
+    };
+    assert!(about_30(amount(raw, " km")) && raw.contains('.'), "{raw}");
+    // Known now: answered at once, and not asked again.
+    let tile = &calc.search_answer("distance from Tampa in mi").widgets[0];
+    let miles = param(&tile.params, "result").and_then(|result| amount(result, " mi"));
+    assert!(
+        miles.is_some_and(|mi| (12.0..25.0).contains(&mi)),
+        "{tile:?}"
+    );
+    calc.settle(Duration::from_millis(400));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    let (mut calc, _) = placed(None, open);
+    calc.search_answer(query);
+    settle_until(&mut calc, "the tile saying so", |calc| {
+        calc.render(ANSWER)
+            .is_some_and(|frame| texts(&frame)[2] == "Location unknown")
+    });
+}
+
+/// A sheet line that needs the location says `location unknown` while calc does not know
+/// it, and calc asks once; when it comes the open pad is redone unasked, at the revision the
+/// launcher last sent.
+#[test]
+fn a_sheet_distance_from_here_waits_for_the_location() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut calc, asked) = placed(Some(ST_PETERSBURG), Arc::clone(&open));
+    assert_eq!(calc.open_calculator().id.0, "sheet:0");
+    let unknown = LineAnnotation {
+        line: 0,
+        text: "location unknown".into(),
+        is_error: true,
+        swatch: None,
+    };
+    let pad = updated_pad(&calc.type_text("sheet:0", 1, "distance to Tampa"));
+    assert_eq!(pad.annotations, std::slice::from_ref(&unknown));
+    let pad = updated_pad(&calc.type_text("sheet:0", 2, "distance to Tampa\n2+2"));
+    assert_eq!(pad.annotations, [unknown, note(1, "4")]);
+    settle_until(&mut calc, "the location request", |_| {
+        asked.load(Ordering::SeqCst) == 1
+    });
+    open.store(true, Ordering::SeqCst);
+    let pad = wait_pad_update(&mut calc, |pad| {
+        pad.annotations.first().is_some_and(|a| !a.is_error)
+    });
+    assert_eq!((pad.id.0.as_str(), pad.revision), ("sheet:0", 2));
+    let km = amount(&pad.annotations[0].text, " km");
+    assert!(km.is_some_and(|km| (20.0..40.0).contains(&km)), "{pad:?}");
+    assert_eq!(pad.annotations[1], note(1, "4"));
+    let pad = updated_pad(&calc.type_text("sheet:0", 3, "distance from Tampa in mi"));
+    let mi = amount(&pad.annotations[0].text, " mi");
+    assert!(mi.is_some_and(|mi| (12.0..25.0).contains(&mi)), "{pad:?}");
+    calc.settle(Duration::from_millis(100));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+/// A country's code after a city picks among namesakes, through the real search path:
+/// `St. Petersburg, US` is the one in Florida, about 30 km from Tampa.
+#[test]
+fn a_country_code_picks_the_city_in_search() {
+    let mut calc = start();
+    let shown = calc.answers("distance from St. Petersburg, US to Tampa");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let km: f64 = shown[0]
+        .result
+        .trim_end_matches(" km")
+        .parse()
+        .unwrap_or_else(|_| panic!("{:?}", shown[0].result));
+    assert!((20.0..40.0).contains(&km), "{km}");
 }

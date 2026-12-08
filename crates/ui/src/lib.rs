@@ -137,7 +137,7 @@ const FORM_FOCUS_KEYS: [&str; 2] = ["tab", "shift-tab"];
 ///
 /// The theme follows the system appearance: every launcher window syncs it
 /// from `window.appearance()` when it opens and tracks its changes. Its text
-/// is in the bundled Inter and JetBrains Mono, whatever the machine has.
+/// is in the desktop's fonts, else the bundled Inter and JetBrains Mono.
 pub fn init(cx: &mut App) {
     fonts::register(cx);
     gpui_kit::init(cx);

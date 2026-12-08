@@ -1309,7 +1309,11 @@ impl SettingsWindow {
             field.set_from_file(zone, invalid, Some(String::new()), window, cx)
         });
         for (field, path) in [(&self.font, FONT), (&self.mono_font, MONO_FONT)] {
-            let (family, invalid) = file_text(&self.file, path);
+            let (mut family, invalid) = file_text(&self.file, path);
+            // The default's entry has the empty value, as in `font_field`.
+            if family == key(path).default {
+                family.clear();
+            }
             field.update(cx, |field, cx| {
                 field.set_from_file(family, invalid, Some(String::new()), window, cx)
             });
@@ -1703,8 +1707,7 @@ fn choice_field(
 
 /// The pick field of the font key at `path`: the desktop's font, named, first; then every
 /// installed family and the bundled one, in alphabetical order. The key's default (the
-/// desktop's UI font; the bundled monospace family) removes the key, and the file's value
-/// naming the default stands on it.
+/// desktop's font) removes the key, and the file's value naming the default stands on it.
 fn font_field(
     path: &'static [&'static str],
     families: &[String],
@@ -1746,12 +1749,7 @@ fn font_field(
         names.push(bundled);
         names.sort_by_key(|name| name.to_lowercase());
     }
-    let unset = if mono {
-        bundled.to_string()
-    } else {
-        system_title.clone()
-    };
-    let items = std::iter::once(PickItem::new(value_of("system"), system_title))
+    let items = std::iter::once(PickItem::new(value_of("system"), system_title.clone()))
         .chain(
             names
                 .into_iter()
@@ -1767,7 +1765,7 @@ fn font_field(
             title: key.title.into(),
             search_placeholder: "Search fonts…".into(),
             items,
-            unset: unset.into(),
+            unset: system_title.into(),
         };
         PickField::new(spec, value, invalid, Some(String::new()), window, cx)
     })

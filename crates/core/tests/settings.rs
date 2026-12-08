@@ -504,7 +504,7 @@ fn text_and_launcher_settings_parse() {
         s.text,
         TextSettings {
             font: FontChoice::System,
-            mono_font: FontChoice::Bundled,
+            mono_font: FontChoice::System,
             size: TextSize::Default,
             mono_size: 14,
         }
