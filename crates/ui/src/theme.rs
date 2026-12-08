@@ -344,6 +344,12 @@ pub(crate) const SELECTED_TILE_SCALE: f32 = 1.08;
 /// the panel: its downward offset, blur and opacity of black.
 pub(crate) const SELECTED_TILE_SHADOW: (f32, f32, f32) = (2., 10., 0.35);
 
+/// The ring around the selected picture (Rows, Columns, a grid's thumbnail), in the text
+/// colour, and the gap in the panel's colour between it and the picture, which keeps a light
+/// ring from running into a light picture: their widths, outside the picture.
+pub(crate) const SELECTED_RING_WIDTH: f32 = 2.;
+pub(crate) const SELECTED_RING_GAP: f32 = 2.;
+
 /// How long the selected tile takes to grow, and the one it leaves to shrink back (eased
 /// out); none when the desktop asks for reduced motion.
 pub(crate) const SELECTED_TILE_GROW_DURATION: Duration = Duration::from_millis(100);

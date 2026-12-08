@@ -447,6 +447,40 @@ pub(crate) fn with_image_cache(id: &'static str, body: impl gpui_kit::IntoElemen
         .into_any_element()
 }
 
+/// The ring around selected picture `ix`, whose box (with corners of `radius`) is `at` in
+/// the parent: [`theme::SELECTED_RING_WIDTH`] in the text colour, outside a
+/// [`theme::SELECTED_RING_GAP`] in `gap` (the colour the picture lies on), both outside the
+/// box. Absolutely placed; paint it after the neighbours it covers.
+pub(crate) fn selection_ring(
+    ix: usize,
+    at: tiles::Tile,
+    radius: f32,
+    gap: Hsla,
+    palette: &Palette,
+) -> AnyElement {
+    let (g, r) = (theme::SELECTED_RING_GAP, theme::SELECTED_RING_WIDTH);
+    div()
+        .id(("tile-ring", ix))
+        .test_support()
+        .absolute()
+        .left(px(at.x - g - r))
+        .top(px(at.y - g - r))
+        .w(px(at.w + 2. * (g + r)))
+        .h(px(at.h + 2. * (g + r)))
+        .rounded(px(radius + g + r))
+        .border(px(r))
+        .border_color(palette.text)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius + g))
+                .border(px(g))
+                .border_color(gap),
+        )
+        .into_any_element()
+}
+
 /// What the cloud mark of a file not downloaded is drawn over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Backdrop {

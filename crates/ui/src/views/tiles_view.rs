@@ -279,6 +279,13 @@ pub(crate) fn render(
         .collect();
     // The larger tiles last, painted over their neighbours (a stable sort keeps the order).
     children.sort_by_key(|(layer, _)| *layer);
+    // The selected tile's ring, outside it, over its neighbours; it follows the growth.
+    if let Some(&at) = placed.get(selected) {
+        let at = grown(at, growth.progress(selected));
+        let gap = palette.panel.alpha(1.);
+        let ring = views::selection_ring(selected, at, theme::TILE_IMAGE_RADIUS, gap, palette);
+        children.push((3, ring));
+    }
     let height = tiles::height(&placed);
     state.placed.replace(Some(placed));
     let area = div()

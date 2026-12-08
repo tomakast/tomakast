@@ -13,6 +13,7 @@ use crate::theme::{self, Palette};
 use crate::views::{
     self,
     growth::{Growth, grown_by},
+    tiles::Tile,
 };
 
 pub(crate) struct GridState {
@@ -111,7 +112,7 @@ pub(crate) fn tile(
     progress: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let picture = picture(ix, image, caption, aspect, progress, palette);
+    let picture = picture(ix, image, caption, aspect, selected, progress, palette);
     let image = div()
         .relative()
         .flex_none()
@@ -144,14 +145,15 @@ pub(crate) fn tile(
 }
 
 /// Tile `ix`'s image, `progress` (0 .. 1) of the way grown, centred on its place and over
-/// the tile's padding; a thumbnail's (with an `aspect`) with the shadow, as strong as it is
-/// grown, under the picture as it is drawn (fitted into its square), not under the square,
-/// which an icon does not fill.
+/// the tile's padding. A thumbnail's (with an `aspect`) has the shadow, as strong as it is
+/// grown, and when `selected` the ring, both around the picture as it is drawn (fitted into
+/// its square), not around the square, which an icon does not fill; an icon has neither.
 fn picture(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
     aspect: Option<f32>,
+    selected: bool,
     progress: f32,
     palette: &Palette,
 ) -> AnyElement {
@@ -161,21 +163,33 @@ fn picture(
     };
     let side = grown_by(theme::IMAGE_SIZE, progress);
     let inset = (side - theme::IMAGE_SIZE) / 2.;
-    let shadow = aspect
-        .filter(|a| progress > 0. && a.is_finite() && *a > 0.)
+    // The picture as drawn, in the square.
+    let drawn = aspect
+        .filter(|a| a.is_finite() && *a > 0.)
         .map(|a| match a >= 1. {
             true => (side, side / a),
             false => (side * a, side),
         })
-        .map(|(w, h)| {
-            div()
-                .absolute()
-                .left(px((side - w) / 2.))
-                .top(px((side - h) / 2.))
-                .w(px(w))
-                .h(px(h))
-                .shadow(theme::selected_tile_shadow(progress))
+        .map(|(w, h)| Tile {
+            x: (side - w) / 2.,
+            y: (side - h) / 2.,
+            w,
+            h,
         });
+    let shadow = drawn.filter(|_| progress > 0.).map(|at| {
+        div()
+            .absolute()
+            .left(px(at.x))
+            .top(px(at.y))
+            .w(px(at.w))
+            .h(px(at.h))
+            .shadow(theme::selected_tile_shadow(progress))
+    });
+    // On the selected tile's tint, over the panel.
+    let gap = palette.panel.alpha(1.).blend(palette.selected);
+    let ring = drawn
+        .filter(|_| selected)
+        .map(|at| views::selection_ring(ix, at, 0., gap, palette));
     div()
         .id(("tile-image", ix))
         .test_support()
@@ -187,6 +201,8 @@ fn picture(
         .items_center()
         .justify_center()
         .children(shadow)
+        // Under the image, so that a cloud mark on it lies over the ring.
+        .children(ring)
         // A thumbnail is a picture: a cloud mark over it reads as over a picture.
         .child(match aspect {
             Some(_) => views::picture_element(spec, side, palette),

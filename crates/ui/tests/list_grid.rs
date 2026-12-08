@@ -1072,3 +1072,64 @@ fn the_selection_grows_smoothly_and_turns_back_without_a_jump(cx: &mut TestAppCo
     settle(cx);
     assert!((width_of(cx, 0) - placed).abs() <= 1.);
 }
+
+/// The gap and the ring around the selected picture, together, in points.
+const RING_OUTSET: f32 = 4.;
+
+/// `inner` grown by [`RING_OUTSET`] on every side, within a point.
+fn ringed(ring: Rect, inner: Rect) -> bool {
+    let out = gpui_kit::px(RING_OUTSET);
+    near(ring.left(), inner.left() - out)
+        && near(ring.top(), inner.top() - out)
+        && near(ring.right(), inner.right() + out)
+        && near(ring.bottom(), inner.bottom() + out)
+}
+
+#[gpui_kit::test]
+fn the_selected_tile_has_a_ring_outside_a_gap(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_justified).with_view_events(nothing),
+    );
+    tiles_area(cx);
+    let tiles = tiles_in_order(cx);
+    let ring = bounds_of(cx, ("tile-ring", 0)).expect("a ring around the selected tile");
+    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
+    assert_eq!(
+        bounds_of(cx, ("tile-ring", 1)),
+        None,
+        "none around the others"
+    );
+    // It moves with the selection.
+    press(cx, "right");
+    settle(cx);
+    let tiles = tiles_in_order(cx);
+    assert_eq!(bounds_of(cx, ("tile-ring", 0)), None);
+    let ring = bounds_of(cx, ("tile-ring", 1)).expect("a ring around tile 1");
+    assert!(ringed(ring, tiles[1]), "{ring:?} around {:?}", tiles[1]);
+}
+
+/// A thumbnail and a type icon, both selectable, in a grid.
+fn push_grid_icon_and_thumbnail() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[Some(1.0), None]);
+    for row in &mut rows {
+        row.icon = Some(Icon::File(png()));
+    }
+    push(ListLayout::Grid { columns: 3 }, rows)
+}
+
+#[gpui_kit::test]
+fn a_grid_rings_a_selected_thumbnail_not_an_icon(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_grid_icon_and_thumbnail).with_view_events(nothing),
+    );
+    let image = bounds_of(cx, ("tile-image", 0)).expect("the thumbnail");
+    let ring = bounds_of(cx, ("tile-ring", 0)).expect("a ring around the thumbnail");
+    // Around the square picture (aspect 1), which fills its grown square.
+    assert!(ringed(ring, image), "{ring:?} around {image:?}");
+    press(cx, "right");
+    settle(cx);
+    assert_eq!(bounds_of(cx, ("tile-ring", 0)), None);
+    assert_eq!(bounds_of(cx, ("tile-ring", 1)), None, "an icon has no ring");
+}
