@@ -401,10 +401,13 @@ pub(crate) fn render(
     if !view.show_detail {
         return main.into_any_element();
     }
-    let source = state
-        .selected_row(view)
+    let selected = state.selected_row(view);
+    let source = selected
         .and_then(|row| row.detail_markdown.clone())
         .unwrap_or_default();
+    let fields = selected.and_then(|row| {
+        views::detail_fields(&row.detail_fields, !source.trim().is_empty(), &links, cx)
+    });
     let detail = div()
         .id("list-detail")
         .role(Role::Document)
@@ -419,6 +422,7 @@ pub(crate) fn render(
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&state.detail_scroll)
+        .children(fields)
         .child(markdown::render_with(&source, links, cx));
     div()
         .flex()

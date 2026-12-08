@@ -9,15 +9,20 @@ pub(crate) mod list;
 pub(crate) mod rehome;
 pub(crate) mod scratchpad;
 
+use std::rc::Rc;
+
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, Context, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, App, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rgb,
+    svg,
 };
-use tomakast_core::{Accessory, Icon, View};
+use tomakast_core::{Accessory, DetailField, Icon, View};
 
 use crate::icons::{self, IconSpec};
 use crate::launcher_view::LauncherView;
+use crate::markdown::{self, LinkOpener};
 use crate::theme::{self, Palette};
 
 /// UI state of a pushed view: what the view model does not hold.
@@ -193,6 +198,87 @@ pub(crate) fn row(
         .into_any_element()
 }
 
+/// The fields of a detail, at its top: a line each, a small icon in the muted colour and then
+/// the text, which wraps under itself. A field with a link shows its text as a link that
+/// opens through `links` on click, by [`markdown::open_link`] as a markdown link does. With
+/// `divider`, a line under the fields parts them from what follows. Nothing without fields.
+pub(crate) fn detail_fields(
+    fields: &[DetailField],
+    divider: bool,
+    links: &Rc<dyn LinkOpener>,
+    cx: &App,
+) -> Option<AnyElement> {
+    if fields.is_empty() {
+        return None;
+    }
+    let palette = theme::palette(cx);
+    let link_color = cx.theme().link;
+    let rows = fields.iter().enumerate().map(|(ix, field)| {
+        let icon = div()
+            .flex_none()
+            .h(px(theme::FIELD_LINE_HEIGHT))
+            .flex()
+            .items_center()
+            .child(tinted_icon_element(
+                IconSpec {
+                    icon: Some(&field.icon),
+                    monogram: &field.text,
+                },
+                theme::FIELD_ICON_SIZE,
+                &palette,
+                palette.muted,
+            ));
+        let text = match field.link.clone() {
+            // Sized to its text, so only a click on the text opens it.
+            Some(url) => {
+                let opener = links.clone();
+                div()
+                    .id(("detail-field-link", ix))
+                    .role(Role::Link)
+                    .aria_label(field.text.clone())
+                    .test_support()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .text_color(link_color)
+                    .underline()
+                    .on_click(move |_, _, cx| markdown::open_link(&url, opener.as_ref(), cx))
+                    .child(field.text.clone())
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .child(field.text.clone())
+                .into_any_element(),
+        };
+        div()
+            .id(("detail-field", ix))
+            .role(Role::Row)
+            .aria_label(field.text.clone())
+            .test_support()
+            .flex()
+            .items_start()
+            .gap(px(theme::FIELD_ICON_GAP))
+            .line_height(px(theme::FIELD_LINE_HEIGHT))
+            .child(icon)
+            .child(text)
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(divider, |el| {
+                el.pb(px(theme::VIEW_GAP))
+                    .mb(px(theme::VIEW_GAP))
+                    .border_b_1()
+                    .border_color(palette.divider)
+            })
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 /// The colour a bundled (monochrome) glyph is drawn in: the theme's text colour, so it is dark
 /// on the light theme and light on the dark one.
 fn bundled_glyph_color(palette: &Palette) -> gpui_kit::Hsla {
@@ -206,6 +292,16 @@ fn bundled_glyph_color(palette: &Palette) -> gpui_kit::Hsla {
 /// name in neither, an invalid emoji or colour and an image that does not load
 /// show the spec's monogram instead.
 pub(crate) fn icon_element(spec: IconSpec<'_>, size: f32, palette: &Palette) -> AnyElement {
+    tinted_icon_element(spec, size, palette, bundled_glyph_color(palette))
+}
+
+/// [`icon_element`], drawing a bundled glyph in `glyph` instead of the text colour.
+fn tinted_icon_element(
+    spec: IconSpec<'_>,
+    size: f32,
+    palette: &Palette,
+    glyph: Hsla,
+) -> AnyElement {
     let IconSpec { icon, monogram } = spec;
     let fallback = {
         let letter = icons::monogram_letter(monogram);
@@ -248,7 +344,7 @@ pub(crate) fn icon_element(spec: IconSpec<'_>, size: f32, palette: &Palette) -> 
                     svg()
                         .path(path)
                         .size(px(size * theme::GLYPH_FRACTION))
-                        .text_color(bundled_glyph_color(palette)),
+                        .text_color(glyph),
                 )
                 .into_any_element(),
             // Not a Lucide name: the desktop's icon theme, resolved off the UI

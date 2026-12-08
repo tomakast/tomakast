@@ -3,7 +3,8 @@
 //! Feed text (titles, locations, notes) is untrusted and plain text (notes that are HTML are
 //! made plain first, see [`crate::notes::plain`]): [`escape`] makes it inert in the views'
 //! markdown. The one markdown it gets is in the event detail: [`escape_linked`]
-//! turns the URLs in its location, meeting line and notes into links that show the URL itself.
+//! turns the URLs in its notes into links that show the URL itself. The detail's attributes
+//! are fields ([`detail_fields`]), plain text the UI shows as is.
 
 use std::ops::Range;
 
@@ -11,8 +12,8 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use linkify::{LinkFinder, LinkKind};
 use tomakast_core::{
-    Accessory, Action, DetailView, FieldKind, FormField, FormView, ListLayout, ListRow, ListView,
-    SearchMode, ViewId, checked_url,
+    Accessory, Action, DetailField, DetailView, FieldKind, FormField, FormView, Icon, ListLayout,
+    ListRow, ListView, SearchMode, ViewId, checked_url,
 };
 
 use crate::agenda::{schedule, time_range};
@@ -190,36 +191,91 @@ pub fn details_text(o: &Occurrence, tz: Tz) -> String {
     text
 }
 
-/// The event as markdown, for the detail view and the schedule's detail pane: the title as a
-/// heading, then one block of attributes, a line each with a bold label (When, Meeting,
-/// Location, Calendar), then a rule and the notes when there are any. The feed's text is
-/// plain text; each attribute is on one line.
-pub fn detail_markdown(o: &Occurrence, tz: Tz) -> String {
-    let mut attributes = vec![format!("**When** {}", escape(&when(o, tz)))];
-    if let Some(meeting) = o.meeting.as_deref().map(one_line).filter(|m| !m.is_empty()) {
-        attributes.push(format!("**Meeting** {}", escape_linked(&meeting)));
+/// The event's attributes, for the top of the detail view and of the schedule's detail pane:
+/// a line each with an icon, the time (`clock`), the meeting link (`link`), the location
+/// (`map-pin`) and the calendar (`calendar`), each on one line, absent ones left out. The text
+/// is the feed's own, plain (the UI shows it as is). A location that is the meeting link, or
+/// holds nothing but it, is left out: the meeting line has it.
+pub fn detail_fields(o: &Occurrence, tz: Tz) -> Vec<DetailField> {
+    let mut fields = vec![DetailField {
+        icon: Icon::Named("clock".into()),
+        text: when(o, tz),
+        link: None,
+    }];
+    let meeting = o.meeting.as_deref().map(one_line).filter(|m| !m.is_empty());
+    if let Some(meeting) = &meeting {
+        fields.push(field("link", meeting));
     }
     if let Some(location) = o
         .location
         .as_deref()
         .map(one_line)
         .filter(|l| !l.is_empty())
+        .filter(|l| !meeting.as_deref().is_some_and(|m| only_link(l, m)))
     {
-        attributes.push(format!("**Location** {}", escape_linked(&location)));
+        fields.push(field("map-pin", &location));
     }
     let calendar = one_line(&o.calendar.name);
     if !calendar.is_empty() {
-        attributes.push(format!("**Calendar** {}", escape(&calendar)));
+        fields.push(DetailField {
+            icon: Icon::Named("calendar".into()),
+            text: calendar,
+            link: None,
+        });
     }
-    let mut md = format!(
-        "# {}\n\n{}",
-        escape(&one_line(&o.title)),
-        // Hard breaks: one paragraph, a line each.
-        attributes.join("\\\n")
-    );
+    fields
+}
+
+/// A field showing `text` (one line). When `text` is one URL the views may open, its text is
+/// the URL without its scheme and trailing slash, and it links to the URL; when it holds one
+/// such URL among other text, the text stays and it links to that URL. Otherwise no link.
+fn field(icon: &str, text: &str) -> DetailField {
+    let (text, link) = match links_in(text).as_slice() {
+        [range] if *range == (0..text.len()) => (short_url(text), Some(text.to_owned())),
+        [range] => (text.to_owned(), Some(text[range.clone()].to_owned())),
+        _ => (text.to_owned(), None),
+    };
+    DetailField {
+        icon: Icon::Named(icon.into()),
+        text,
+        link,
+    }
+}
+
+/// `url` without an `http://` or `https://` scheme and a trailing slash, as a link's text.
+fn short_url(url: &str) -> String {
+    let rest = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| {
+            url.get(..scheme.len())
+                .filter(|s| s.eq_ignore_ascii_case(scheme))
+                .map(|_| &url[scheme.len()..])
+        })
+        .unwrap_or(url);
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty() { url } else { rest }.to_owned()
+}
+
+/// Whether `location` holds nothing but the link `meeting` (and punctuation or spaces).
+fn only_link(location: &str, meeting: &str) -> bool {
+    // A location out of HTML may keep the `&amp;` the meeting link lost.
+    let location = location.replace("&amp;", "&");
+    let meeting = meeting.trim_end_matches('/');
+    !meeting.is_empty()
+        && location.contains(meeting)
+        && !location
+            .replace(meeting, "")
+            .chars()
+            .any(char::is_alphanumeric)
+}
+
+/// The event as markdown, under [`detail_fields`]: the title as a heading, then the notes,
+/// when there are any, as plain text. The event's text is escaped; the http, https and
+/// `mailto:` URLs in the notes are links showing themselves.
+pub fn detail_markdown(o: &Occurrence) -> String {
+    let mut md = format!("# {}", escape(&one_line(&o.title)));
     if let Some(notes) = plain_notes(o) {
-        // The empty line keeps the rule from making the attributes a heading.
-        md.push_str("\n\n---\n\n");
+        md.push_str("\n\n");
         md.push_str(&escape_linked(&notes));
     }
     md
@@ -243,7 +299,8 @@ pub fn event_view(o: &Occurrence, tz: Tz) -> DetailView {
     DetailView {
         id: ViewId(format!("{EVENT_VIEW}{}", o.id)),
         title: o.title.clone(),
-        markdown: detail_markdown(o, tz),
+        markdown: detail_markdown(o),
+        fields: detail_fields(o, tz),
         metadata: Vec::new(),
         actions: Vec::new(),
     }
@@ -274,6 +331,7 @@ fn plain_row(id: &str, title: &str, subtitle: Option<&str>, actions: Vec<Action>
         icon: None,
         accessories: Vec::new(),
         detail_markdown: None,
+        detail_fields: Vec::new(),
         actions,
     }
 }
@@ -310,7 +368,8 @@ pub fn schedule_view(state: &State) -> ListView {
                     .or_else(|| Some(o.calendar.name.clone()).filter(|n| !n.is_empty())),
                 icon: Some(calendar_icon(o)),
                 accessories,
-                detail_markdown: Some(detail_markdown(o, env.tz)),
+                detail_markdown: Some(detail_markdown(o)),
+                detail_fields: detail_fields(o, env.tz),
                 actions,
             });
         }
@@ -392,6 +451,7 @@ pub fn calendars_view(state: &State) -> ListView {
             icon: None,
             accessories: vec![accessory],
             detail_markdown: None,
+            detail_fields: Vec::new(),
             actions: vec![toggle, action("remove", "Remove"), refresh_action()],
         });
     }
@@ -410,6 +470,7 @@ pub fn calendars_view(state: &State) -> ListView {
             icon: Some(color_icon(Some(calendar.color.clone()))),
             accessories: Vec::new(),
             detail_markdown: None,
+            detail_fields: Vec::new(),
             actions: vec![toggle],
         });
     }

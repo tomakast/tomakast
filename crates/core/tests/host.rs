@@ -849,6 +849,7 @@ fn push_detail(id: &str) -> Effect {
         id: tomakast_core::ViewId(id.into()),
         title: id.into(),
         markdown: String::new(),
+        fields: Vec::new(),
         metadata: Vec::new(),
         actions: Vec::new(),
     }))

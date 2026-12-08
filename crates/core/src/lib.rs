@@ -67,9 +67,9 @@ pub use usage::{
     LocalNow, RankWeights, UsageModel, UsageRecord, UsageStats, combined_score, usage_value,
 };
 pub use view::{
-    Accessory, DetailView, FieldKind, FieldValue, FormField, FormView, GridTile, GridView,
-    LineAnnotation, LinkPolicy, ListLayout, ListRow, ListView, MenuOption, ScratchpadView,
-    SearchMode, ToolbarButton, View, ViewEvent, ViewId,
+    Accessory, DetailField, DetailView, FieldKind, FieldValue, FormField, FormView, GridTile,
+    GridView, LineAnnotation, LinkPolicy, ListLayout, ListRow, ListView, MenuOption,
+    ScratchpadView, SearchMode, ToolbarButton, View, ViewEvent, ViewId,
 };
 pub use widget::{
     Align, ButtonNode, CanvasNode, ClipRect, Color, ColorStop, ColorToken, DEBUG_DEADLINE_FACTOR,

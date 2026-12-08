@@ -2,8 +2,8 @@
 //!
 //! Views are flat: no view contains another view, and sections are a field on
 //! rows. Every type here is expressible in WIT 0.1 (see `plugin.wit`), except
-//! [`ListLayout`]: a list's layout is for built-in modules only, and a plugin's
-//! lists are always [`ListLayout::Rows`].
+//! [`ListLayout`] and [`DetailField`]: they are for built-in modules only, so a
+//! plugin's lists are always [`ListLayout::Rows`] and its details have no fields.
 
 use crate::index::{Action, Icon};
 use crate::readings::QueryReading;
@@ -96,7 +96,23 @@ pub struct ListRow {
     pub icon: Option<Icon>,
     pub accessories: Vec<Accessory>,
     pub detail_markdown: Option<String>,
+    /// Shown above `detail_markdown` in the detail pane, a line each. Internal, like
+    /// `ListView::layout`: there is no WIT field, so a plugin's rows have none.
+    pub detail_fields: Vec<DetailField>,
     pub actions: Vec<Action>,
+}
+
+/// One attribute line of a detail, at its top: a small monochrome icon, then the text.
+/// Internal, for built-in modules: WIT 0.1 has no such field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailField {
+    /// Drawn small and muted; an `Icon::Named` is a Lucide name.
+    pub icon: Icon,
+    /// Plain text, shown as is (not markdown).
+    pub text: String,
+    /// Where the text links to. It opens on click like a markdown link: only an http, https
+    /// or `mailto` URL that passes [`crate::checked_url`].
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +142,8 @@ pub struct DetailView {
     pub id: ViewId,
     pub title: String,
     pub markdown: String,
+    /// Shown above `markdown`, a line each. Internal: a plugin's details have none.
+    pub fields: Vec<DetailField>,
     pub metadata: Vec<(String, String)>,
     pub actions: Vec<Action>,
 }

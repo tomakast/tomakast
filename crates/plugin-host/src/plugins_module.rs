@@ -395,6 +395,7 @@ fn review_view(review: &ReviewState) -> DetailView {
         )),
         title: review_title(review),
         markdown: review_markdown(review),
+        fields: Vec::new(),
         metadata: Vec::new(),
         // "Not now" is the primary (Enter) action; Allow and Deny are in the action panel.
         actions: vec![

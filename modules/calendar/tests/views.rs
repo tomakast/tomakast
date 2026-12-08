@@ -4,11 +4,12 @@
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
 use tomakast_core::{
-    Accessory, Effect, FieldKind, FieldValue, Icon, Item, ItemId, ItemKind, ListView, Module,
-    Settings, ToastKind, View, ViewEvent, ViewId,
+    Accessory, DetailField, Effect, FieldKind, FieldValue, Icon, Item, ItemId, ItemKind, ListView,
+    Module, Settings, ToastKind, View, ViewEvent, ViewId,
 };
 use tomakast_module_calendar::views::{
-    add_link_view, calendars_view, detail_markdown, details_text, event_view, schedule_view,
+    add_link_view, calendars_view, detail_fields, detail_markdown, details_text, event_view,
+    schedule_view,
 };
 use tomakast_module_calendar::{
     Access, Cache, CalendarConfig, CalendarModule, CalendarRef, Env, FetchError, LinkStatus,
@@ -208,16 +209,18 @@ fn schedule_rows() {
         [Accessory::Text("15:00\u{2013}16:00".into())]
     );
     let md = standup.detail_markdown.as_deref().unwrap();
-    for part in [
-        "Standup",
-        "Monday, 7 December",
-        "Work",
-        "Room 4",
-        "meet.google.com",
-        "slides",
-    ] {
+    for part in ["Standup", "slides"] {
         assert!(md.contains(part), "{part} in {md}");
     }
+    assert_eq!(
+        field_lines(&standup.detail_fields),
+        [
+            "clock Monday, 7 December \u{b7} 09:30\u{2013}10:00",
+            "link meet.google.com/abc-defg-hij -> https://meet.google.com/abc-defg-hij",
+            "map-pin Room 4",
+            "calendar Work",
+        ]
+    );
     assert_eq!(
         action_ids(&standup.actions),
         ["join", "open", "copy-link", "copy-details", "refresh"]
@@ -459,7 +462,7 @@ fn hide_and_show_write_the_config() {
 fn feed_text_is_escaped_and_keeps_line_breaks() {
     let mut o = occ("x", "*Big* [one](http://e.com)", now(), 30);
     o.notes = Some("# not a heading\nline two\n\n1. item\n<img src=x>".into());
-    let md = detail_markdown(&o, Berlin);
+    let md = detail_markdown(&o);
     assert!(md.contains("\\*Big\\*"), "{md}");
     assert!(md.contains("\\[one\\]\\(http://e.com\\)"), "{md}");
     assert!(
@@ -468,6 +471,7 @@ fn feed_text_is_escaped_and_keeps_line_breaks() {
     );
     let view = event_view(&o, Berlin);
     assert_eq!(view.markdown, md);
+    assert_eq!(view.fields, detail_fields(&o, Berlin));
     assert_eq!(view.title, "*Big* [one](http://e.com)");
 }
 
@@ -492,7 +496,7 @@ fn parsed(md: &str) -> (Vec<(String, String)>, String) {
                 text.push_str(&t);
             }
             Event::SoftBreak | Event::HardBreak => text.push('\n'),
-            Event::End(TagEnd::Paragraph) => text.push_str("\n\n"),
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_)) => text.push_str("\n\n"),
             Event::Start(Tag::Image { .. }) | Event::Html(_) | Event::InlineHtml(_) => {
                 panic!("{event:?} in {md}")
             }
@@ -509,7 +513,7 @@ fn notes_links(notes: &str) -> (Vec<String>, String) {
     o.location = None;
     o.meeting = None;
     o.notes = Some(notes.into());
-    let (links, text) = parsed(&detail_markdown(&o, Berlin));
+    let (links, text) = parsed(&detail_markdown(&o));
     for (link_text, dest) in &links {
         assert_eq!(link_text, dest, "{notes}");
     }
@@ -606,7 +610,7 @@ fn html_notes_read_as_lines() {
     o.location = None;
     o.meeting = None;
     o.notes = Some(GOOGLE_NOTES.into());
-    let (links, text) = parsed(&detail_markdown(&o, Berlin));
+    let (links, text) = parsed(&detail_markdown(&o));
     let url = "https://meet.google.com/abc-defg-hij";
     assert_eq!(links, [(url.to_owned(), url.to_owned())]);
     let lines = format!(
@@ -652,30 +656,101 @@ fn plain_notes_with_angle_brackets_are_unchanged() {
     assert_eq!(shown, "a < b and c > d");
 }
 
+/// Each field as "<icon> <text>", with " -> <link>" when it links.
+fn field_lines(fields: &[DetailField]) -> Vec<String> {
+    fields
+        .iter()
+        .map(|f| {
+            let Icon::Named(icon) = &f.icon else {
+                panic!("{f:?}")
+            };
+            match &f.link {
+                Some(link) => format!("{icon} {} -> {link}", f.text),
+                None => format!("{icon} {}", f.text),
+            }
+        })
+        .collect()
+}
+
 #[test]
-fn location_and_meeting_lines_have_links() {
+fn location_and_meeting_fields_link_their_urls() {
     let mut o = occ("x", "Sync", now(), 30);
     o.location = Some("Room 4, https://maps.example.com/r4".into());
     o.meeting = Some("https://meet.google.com/abc".into());
-    let (links, text) = parsed(&detail_markdown(&o, Berlin));
-    let dests: Vec<&str> = links.iter().map(|(_, d)| d.as_str()).collect();
     assert_eq!(
-        dests,
-        ["https://meet.google.com/abc", "https://maps.example.com/r4"]
+        field_lines(&detail_fields(&o, Berlin))[1..3],
+        [
+            "link meet.google.com/abc -> https://meet.google.com/abc",
+            // Text around the URL stays; the field links to it.
+            "map-pin Room 4, https://maps.example.com/r4 -> https://maps.example.com/r4",
+        ]
     );
-    assert!(
-        text.contains("Location Room 4, https://maps.example.com/r4"),
-        "{text}"
+    // A location that is a URL shows it without its scheme and trailing slash.
+    o.location = Some("HTTPS://maps.example.com/r4/".into());
+    o.meeting = None;
+    assert_eq!(
+        field_lines(&detail_fields(&o, Berlin))[1],
+        "map-pin maps.example.com/r4 -> HTTPS://maps.example.com/r4/"
     );
-    assert!(
-        text.contains("Meeting https://meet.google.com/abc"),
-        "{text}"
-    );
-    // The title is never linked.
+    // Two URLs, or none the views may open: no link.
+    for location in [
+        "https://a.example.com https://b.example.com",
+        "javascript:alert(1)",
+        "ftp://files.example.com/a",
+    ] {
+        o.location = Some(location.into());
+        assert_eq!(
+            field_lines(&detail_fields(&o, Berlin))[1],
+            format!("map-pin {location}")
+        );
+    }
+    // The title is in no field and never linked.
     o.title = "https://example.com".into();
     o.location = None;
+    assert!(parsed(&detail_markdown(&o)).0.is_empty());
+}
+
+#[test]
+fn a_location_that_is_the_meeting_link_is_left_out() {
+    let meeting = "https://acme.ktalk.ru/abcdef123";
+    let mut o = occ(
+        "x",
+        "\u{41f}\u{441}\u{438}\u{445}\u{43e}\u{43b}\u{43e}\u{433}",
+        now(),
+        30,
+    );
+    o.meeting = Some(meeting.into());
+    let icons = |o: &Occurrence| -> Vec<String> {
+        field_lines(&detail_fields(o, Berlin))
+            .iter()
+            .map(|l| l.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    for location in [
+        meeting.to_owned(),
+        format!("  {meeting}/ \n"),
+        format!("\n{meeting}\n"),
+        format!("<{meeting}>"),
+        "https://meet.example.com/a?x=1&amp;y=2".to_owned(),
+    ] {
+        if location.contains("&amp;") {
+            o.meeting = Some("https://meet.example.com/a?x=1&y=2".into());
+        }
+        o.location = Some(location.clone());
+        assert_eq!(icons(&o), ["clock", "link", "calendar"], "{location:?}");
+    }
+    o.meeting = Some(meeting.into());
+    assert_eq!(
+        field_lines(&detail_fields(&o, Berlin))[1],
+        "link acme.ktalk.ru/abcdef123 -> https://acme.ktalk.ru/abcdef123"
+    );
+    // A location with more than the link stays.
+    o.location = Some(format!("Room 4, {meeting}"));
+    assert_eq!(icons(&o), ["clock", "link", "map-pin", "calendar"]);
+    // No meeting: the location is shown, linked.
     o.meeting = None;
-    assert!(parsed(&detail_markdown(&o, Berlin)).0.is_empty());
+    o.location = Some(meeting.into());
+    assert_eq!(icons(&o), ["clock", "map-pin", "calendar"]);
 }
 
 /// The blocks of `md` as the UI's parser sees them: each heading, paragraph and rule as a
@@ -707,80 +782,73 @@ fn blocks(md: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_detail_is_a_heading_a_block_of_attributes_and_the_notes() {
+fn the_detail_is_fields_then_a_heading_and_the_notes() {
     let mut o = occ("x", "Sync", now(), 30);
     o.location = Some("Room 4".into());
     o.meeting = Some("https://meet.google.com/abc".into());
     o.notes = Some("Agenda\nNumbers".into());
     assert_eq!(
-        blocks(&detail_markdown(&o, Berlin)),
+        field_lines(&detail_fields(&o, Berlin)),
         [
-            "# Sync",
-            "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n\
-             <b>Meeting</b> https://meet.google.com/abc\n\
-             <b>Location</b> Room 4\n\
-             <b>Calendar</b> Work",
-            "---",
-            "Agenda\nNumbers",
+            "clock Monday, 7 December \u{b7} 09:40\u{2013}10:10",
+            "link meet.google.com/abc -> https://meet.google.com/abc",
+            "map-pin Room 4",
+            "calendar Work",
         ]
     );
+    assert_eq!(blocks(&detail_markdown(&o)), ["# Sync", "Agenda\nNumbers"]);
 
-    // No notes: no rule. Only the attributes the event has.
+    // Only the attributes the event has; no notes, the heading alone.
     o.notes = None;
     o.meeting = None;
     o.location = Some("   ".into());
     assert_eq!(
-        blocks(&detail_markdown(&o, Berlin)),
+        field_lines(&detail_fields(&o, Berlin)),
         [
-            "# Sync",
-            "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n<b>Calendar</b> Work",
+            "clock Monday, 7 December \u{b7} 09:40\u{2013}10:10",
+            "calendar Work"
         ]
     );
+    assert_eq!(blocks(&detail_markdown(&o)), ["# Sync"]);
 }
 
 #[test]
-fn a_location_on_several_lines_stays_one_attribute() {
+fn a_location_on_several_lines_stays_one_field() {
     let mut o = occ("x", "Sync", now(), 30);
     o.meeting = None;
     o.location = Some("Room 4\n\nBuilding B\nhttps://maps.example.com/b".into());
-    o.notes = None;
-    let md = detail_markdown(&o, Berlin);
     assert_eq!(
-        blocks(&md)[1],
-        "<b>When</b> Monday, 7 December \u{b7} 09:40\u{2013}10:10\n\
-         <b>Location</b> Room 4 Building B https://maps.example.com/b\n\
-         <b>Calendar</b> Work"
+        field_lines(&detail_fields(&o, Berlin))[1],
+        "map-pin Room 4 Building B https://maps.example.com/b -> https://maps.example.com/b"
     );
-    assert_eq!(parsed(&md).0.len(), 1, "{md}");
 }
 
-/// The event's own text makes no bold label, heading, rule or link of its own.
+/// The event's own text is plain in the fields, and makes no heading, rule or link of its own
+/// in the markdown.
 #[test]
-fn event_text_makes_no_attribute() {
+fn event_text_makes_no_markup() {
     let evil = "**Meeting** [x](http://evil)\n---\n# Big";
     let mut o = occ("x", evil, now(), 30);
-    o.location = Some(evil.into());
+    // Not the meeting line alone, or it would be left out.
+    o.location = Some(format!("{evil} 2"));
     o.meeting = Some(evil.into());
     o.calendar.name = evil.into();
     o.notes = Some(evil.into());
-    let md = detail_markdown(&o, Berlin);
+    let one_line = "**Meeting** [x](http://evil) --- # Big";
+    let fields = detail_fields(&o, Berlin);
+    let texts: Vec<&str> = fields[1..].iter().map(|f| f.text.as_str()).collect();
+    assert_eq!(texts, [one_line, &format!("{one_line} 2"), one_line]);
+    // The bare URL among the text is the one link of each.
+    assert_eq!(fields[1].link.as_deref(), Some("http://evil"));
+    assert_eq!(fields[2].link.as_deref(), Some("http://evil"));
+    assert_eq!(fields[3].link, None);
+
+    let md = detail_markdown(&o);
     let blocks = blocks(&md);
-    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
     assert!(blocks[0].starts_with("# ") && !blocks[0][2..].starts_with('#'));
-    assert_eq!(blocks.iter().filter(|b| b.starts_with("# ")).count(), 1);
-    assert_eq!(blocks[2], "---");
-    // Four labels, each bold run one of them.
-    let labels: Vec<&str> = blocks[1]
-        .split("<b>")
-        .skip(1)
-        .map(|s| s.split("</b>").next().unwrap())
-        .collect();
-    assert_eq!(labels, ["When", "Meeting", "Location", "Calendar"]);
-    assert!(
-        !blocks[0].contains("<b>") && !blocks[3].contains("<b>"),
-        "{blocks:?}"
-    );
-    // Only the bare URL is a link, wherever it is.
+    assert!(!blocks.iter().any(|b| b.contains("<b>")), "{blocks:?}");
+    // Only the bare URL is a link.
     let (links, _) = parsed(&md);
     assert!(
         links

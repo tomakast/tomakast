@@ -16,9 +16,9 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, CoreUpdate, DetailView, Effect, Item, ItemId, ItemKind, ListRow, ListView, LocalNow,
-    RankWeights, ReadingKind, ScratchpadView, SearchMode, Toast, ToastKind, View, ViewEvent,
-    ViewId,
+    Core, CoreUpdate, DetailField, DetailView, Effect, Icon, Item, ItemId, ItemKind, ListRow,
+    ListView, LocalNow, RankWeights, ReadingKind, ScratchpadView, SearchMode, Toast, ToastKind,
+    View, ViewEvent, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
 
@@ -57,6 +57,7 @@ fn row(id: &str, title: &str, section: Option<&str>) -> ListRow {
         icon: None,
         accessories: Vec::new(),
         detail_markdown: Some(format!("About {title}")),
+        detail_fields: Vec::new(),
         actions: vec![Action {
             id: "pick".into(),
             title: "Pick".into(),
@@ -1894,6 +1895,7 @@ fn push_link_detail() -> anyhow::Result<Vec<Effect>> {
         id: ViewId("fake/detail".into()),
         title: "Links".into(),
         markdown: "[Open me](https://a.test/x)".into(),
+        fields: Vec::new(),
         metadata: Vec::new(),
         actions: Vec::new(),
     }))])
@@ -2019,6 +2021,99 @@ fn list_detail_links_follow_the_policy(cx: &mut TestAppContext) {
     policy.allow.set(true);
     click(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/x"));
+}
+
+/// A plain field, a field linking to a web page and one whose link may not open.
+fn fields() -> Vec<DetailField> {
+    let field = |icon: &str, text: &str, link: Option<&str>| DetailField {
+        icon: Icon::Named(icon.into()),
+        text: text.into(),
+        link: link.map(str::to_owned),
+    };
+    vec![
+        field("clock", "Tuesday, 8 December", None),
+        field("link", "a.test/x", Some("https://a.test/x")),
+        field("map-pin", "Room 4", Some("javascript:alert(1)")),
+    ]
+}
+
+fn push_fields_detail() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::Detail(DetailView {
+        id: ViewId("fake/detail".into()),
+        title: "Fields".into(),
+        markdown: "Notes".into(),
+        fields: fields(),
+        metadata: Vec::new(),
+        actions: Vec::new(),
+    }))])
+}
+
+fn push_fields_list() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = sub_rows();
+    rows[0].detail_fields = fields();
+    let mut view = list("Details", SearchMode::CoreFilter, rows);
+    view.show_detail = true;
+    Ok(vec![Effect::PushView(View::List(view))])
+}
+
+fn click_field_link(cx: &mut TestAppContext, ix: usize) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("detail-field-link", ix), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Each field is a row labelled with its text; a field's link opens on click through the
+/// view's opener, as a markdown link does: only while the policy allows, and only a URL that
+/// may open at all.
+fn fields_open_their_links(cx: &mut TestAppContext, push: fn() -> anyhow::Result<Vec<Effect>>) {
+    let policy = Rc::new(SwitchPolicy::default());
+    let core = setup(cx, FakeModule::new(items(), push));
+    hide_launcher(cx);
+    let installed = policy.clone();
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, _| c.set_link_policy(installed)));
+    show(cx);
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        labels_by_role(cx, Role::Row),
+        ["Tuesday, 8 December", "a.test/x", "Room 4"]
+    );
+
+    click_field_link(cx, 1);
+    assert_eq!(cx.opened_url(), None, "the policy denies fake's links");
+    assert_eq!(*policy.asked.borrow(), ["fake"]);
+
+    policy.allow.set(true);
+    click_field_link(cx, 2);
+    assert_eq!(cx.opened_url(), None, "not a URL that may open");
+    assert_eq!(
+        *policy.asked.borrow(),
+        ["fake"],
+        "refused before the opener"
+    );
+
+    click_field_link(cx, 1);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/x"));
+}
+
+#[gpui_kit::test]
+fn detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
+    fields_open_their_links(cx, push_fields_detail);
+    // The markdown is still there, under the fields.
+    assert_eq!(label_of(cx, "detail-markdown").as_deref(), Some("Notes"));
+}
+
+#[gpui_kit::test]
+fn list_detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
+    fields_open_their_links(cx, push_fields_list);
+    assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Alpha"));
+    // The next row has no fields.
+    press(cx, "down");
+    assert!(labels_by_role(cx, Role::Row).is_empty());
 }
 
 /// Each row's detail: a link to the row on the first line, then more lines than the pane

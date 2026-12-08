@@ -143,6 +143,12 @@ pub(crate) const LABEL_COLUMN_WIDTH: f32 = 120.;
 pub(crate) const LABEL_GAP: f32 = 12.;
 /// Space between a form's fields, and between a detail view's blocks.
 pub(crate) const VIEW_GAP: f32 = 8.;
+/// Size of a detail field's icon square; its glyph is `GLYPH_FRACTION` of it.
+pub(crate) const FIELD_ICON_SIZE: f32 = 18.;
+/// Line height of a detail field's text; its icon is centred on the first line.
+pub(crate) const FIELD_LINE_HEIGHT: f32 = 20.;
+/// Space between a detail field's icon and its text.
+pub(crate) const FIELD_ICON_GAP: f32 = 8.;
 /// Corner radius of a grid tile.
 pub(crate) const TILE_RADIUS: f32 = 8.;
 /// Corner radius of form controls (the submit button and the dropdown list).

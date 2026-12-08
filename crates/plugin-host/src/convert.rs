@@ -164,6 +164,7 @@ impl From<wit::ListRow> for core_view::ListRow {
             icon: row.icon.map(Icon::from),
             accessories: row.accessories.into_iter().map(Into::into).collect(),
             detail_markdown: row.detail_markdown,
+            detail_fields: Vec::new(),
             actions: actions(row.actions),
         }
     }
@@ -247,6 +248,7 @@ impl From<wit::View> for core_view::View {
                 id: ViewId(v.id),
                 title: v.title,
                 markdown: v.markdown,
+                fields: Vec::new(),
                 metadata: v
                     .metadata
                     .into_iter()

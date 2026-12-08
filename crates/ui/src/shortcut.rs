@@ -302,6 +302,7 @@ mod tests {
             id: tomakast_core::ViewId("m/v".into()),
             title: String::new(),
             markdown: String::new(),
+            fields: Vec::new(),
             metadata: Vec::new(),
             actions,
         });

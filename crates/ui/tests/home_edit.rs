@@ -739,6 +739,7 @@ fn push_detail() -> anyhow::Result<Vec<Effect>> {
         id: ViewId("fake/detail".into()),
         title: "Detail".into(),
         markdown: "Body".into(),
+        fields: Vec::new(),
         metadata: Vec::new(),
         actions: Vec::new(),
     }))])

@@ -176,15 +176,24 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   Results 4) found that `calendarItemExternalIdentifier` in that URL only brings Calendar.app
   to the front.
 - ICS event: there is no reliable URL to the event in a feed. "Open event" pushes a detail
-  view: the title as a heading; then one block of attributes, a line each (hard breaks) with
-  a bold label: **When**, **Meeting** (first after the time: it is what the user looks for),
-  **Location**, **Calendar**, each value on one line, absent ones left out; then, only when
-  there are notes, a horizontal rule and the notes as plain text (no HTML, no remote images;
-  the view's markdown is inert already). The labels are the module's own; the event's text
-  is escaped. The one exception: http, https and `mailto:` URLs found (linkify) in the
-  location, meeting line and notes become markdown links whose text is the URL itself, so
+  view. At its top, the event's attributes as detail fields (`DetailField`, internal to
+  built-in modules like `ListLayout`: WIT 0.1 has none), a line each with a small muted
+  Lucide icon, the way a Raycast list item shows its metadata: `clock` the time, `link` the
+  meeting link (first after the time: it is what the user looks for), `map-pin` the
+  location, `calendar` the calendar name; each value on one line, absent ones left out. A
+  field's text is the feed's, plain (the UI shows it as is, never as markdown). A field that
+  is one http(s) URL shows it without its scheme and trailing slash (the real destination,
+  `acme.ktalk.ru/abcdef123`) and links to it; a field holding one URL among other
+  text keeps its text and links to that URL. A field's link opens on click only as a
+  markdown link does (`markdown::open_link`: `checked_url`, http, https, `mailto`, through the
+  view's link opener). A location that is the meeting link, or holds nothing but it, is left
+  out. Under the fields, a divider, then the markdown: the title as a heading and, only when
+  there are notes, the notes as plain text (no HTML, no remote images; the view's markdown is
+  inert already). The event's text is escaped; the one exception: http, https and `mailto:`
+  URLs found (linkify) in the notes become markdown links whose text is the URL itself, so
   they can be clicked; the text around them stays escaped. My Schedule's detail pane shows
-  the same markdown; it scrolls, and starts at the top for each row.
+  the same fields and markdown (`ListRow::detail_fields`); it scrolls, and starts at the top
+  for each row. Copy Event Details copies the attributes as labelled text lines.
 
 ### Commands
 
