@@ -681,11 +681,11 @@ impl FilesModule {
     fn thumbnail(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
         let thumbs = self.thumbs.as_ref()?;
         let cached = thumbs.cached(path, mtime);
-        if cached.is_none() {
+        if cached.as_ref().is_none_or(|c| !c.full) {
             let refresh = self.refresh.clone();
             thumbs.request(path, mtime, move || refresh.ask());
         }
-        cached
+        cached.map(|c| c.path)
     }
 
     /// The preview of the file or folder at `path`, whose own metadata (a link not followed)
@@ -2302,11 +2302,11 @@ mod tests {
             assert_eq!(updated.layout, ListLayout::Grid { columns: 5 });
             let thumb = env
                 .thumbnail_root()
-                .join("large")
+                .join("x-large")
                 .join(crate::thumbs::thumbnail_name(&pic));
             assert_eq!(icon_of(updated, &pic), Some(Icon::File(thumb.clone())));
             assert_eq!(icon_of(updated, &doc), theme_icon("text-plain"));
-            assert_eq!(image::image_dimensions(&thumb).unwrap(), (256, 128));
+            assert_eq!(image::image_dimensions(&thumb).unwrap(), (512, 256));
             // One thumbnail, one wake-up; the refresh asks for nothing new.
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(env.wakes.load(Ordering::SeqCst), 2);
