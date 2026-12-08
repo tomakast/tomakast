@@ -36,8 +36,9 @@ pub(crate) struct Entry {
     pub(crate) mtime: i64,
     /// Size in bytes; 0 for a folder.
     pub(crate) size: u64,
-    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
-    pub(crate) created: Option<i64>,
+    /// Creation time in whole seconds since the Unix epoch; `NO_TIME` when the system keeps
+    /// none (a plain `i64`: an `Option<i64>` would take twice the room).
+    pub(crate) created: i64,
     pub(crate) kind: FileKind,
     name_at: u32,
     name_len: u32,
@@ -267,7 +268,7 @@ impl FileIndex {
         for f in &order {
             let walked = &batch.found[*f as usize];
             let path = Path::new(os_str(bytes(f)));
-            index.insert_keyed(path, walked.meta, NameKeys::default());
+            index.insert_keyed(path, walked.meta, None, NameKeys::default());
         }
         drop(order);
         drop(batch);
@@ -305,7 +306,7 @@ impl FileIndex {
             out.push(u8::from(e.is_dir) | u8::from(e.cloud) << 1);
             out.extend_from_slice(&e.mtime.to_le_bytes());
             out.extend_from_slice(&e.size.to_le_bytes());
-            out.extend_from_slice(&e.created.unwrap_or(NO_TIME).to_le_bytes());
+            out.extend_from_slice(&e.created.to_le_bytes());
             out.push(e.kind as u8);
             out.extend_from_slice(&(name.len() as u32).to_le_bytes());
             out.extend_from_slice(name);
@@ -340,8 +341,12 @@ impl FileIndex {
             let (is_dir, cloud) = (flags & 1 != 0, flags & 2 != 0);
             let mtime = r.i64()?;
             let size = r.u64()?;
-            let created = Some(r.i64()?).filter(|&t| t != NO_TIME);
+            let created = r.i64()?;
             let file_kind = FileKind::from_u8(r.u8()?)?;
+            // A folder is stored as `Folder` and nothing else is.
+            if is_dir != (file_kind == FileKind::Folder) {
+                return None;
+            }
             let len = r.u32()? as usize;
             let name = os_str(r.take(len)?);
             let path = match parent {
@@ -356,11 +361,10 @@ impl FileIndex {
                 is_dir,
                 mtime,
                 size,
-                created,
+                created: Some(created).filter(|&t| t != NO_TIME),
                 cloud,
             };
-            let id = index.insert_keyed(&path, meta, NameKeys::default())?;
-            index.entries[id as usize].kind = file_kind;
+            index.insert_keyed(&path, meta, Some(file_kind), NameKeys::default())?;
             dir_paths.push(is_dir.then_some(path));
         }
         if !r.0.is_empty() {
@@ -462,7 +466,7 @@ impl FileIndex {
             is_dir: e.is_dir,
             mtime: e.mtime,
             size: e.size,
-            created: e.created,
+            created: Some(e.created).filter(|&t| t != NO_TIME),
             kind: e.kind,
             depth: e.depth,
             cloud: e.cloud,
@@ -715,7 +719,7 @@ impl FileIndex {
             if e.is_dir == meta.is_dir {
                 e.mtime = meta.mtime;
                 e.size = meta.size;
-                e.created = meta.created;
+                e.created = meta.created.unwrap_or(NO_TIME);
                 e.cloud = meta.cloud;
                 return;
             }
@@ -731,15 +735,22 @@ impl FileIndex {
             _ => None,
         };
         let (keys, text) = NameKeys::new(title.unwrap_or(shown_name(path)));
-        if let Some(id) = self.insert_keyed(path, meta, keys)
+        if let Some(id) = self.insert_keyed(path, meta, None, keys)
             && let Some(text) = text
         {
             self.texts.insert(id, text);
         }
     }
 
-    /// `insert_new` with the name's keys given; `None` when the names no longer fit.
-    fn insert_keyed(&mut self, path: &Path, meta: Meta, keys: NameKeys) -> Option<EntryId> {
+    /// `insert_new` with the name's keys given, and the file kind when already known (else
+    /// worked out from the name); `None` when the names no longer fit.
+    fn insert_keyed(
+        &mut self,
+        path: &Path,
+        meta: Meta,
+        kind: Option<FileKind>,
+        keys: NameKeys,
+    ) -> Option<EntryId> {
         let Meta {
             is_dir,
             mtime,
@@ -786,12 +797,14 @@ impl FileIndex {
             keys,
             mtime,
             size,
-            created,
-            kind: if is_dir {
-                FileKind::Folder
-            } else {
-                kind_of_name(os_str(name))
-            },
+            created: created.unwrap_or(NO_TIME),
+            kind: kind.unwrap_or_else(|| {
+                if is_dir {
+                    FileKind::Folder
+                } else {
+                    kind_of_name(os_str(name))
+                }
+            }),
             name_at,
             name_len,
             parent,
@@ -1434,6 +1447,42 @@ mod tests {
         v2.extend_from_slice(&1u32.to_le_bytes());
         v2.push(b'/');
         assert!(FileIndex::from_snapshot(&v2, 7, &rules).is_none());
+    }
+
+    #[test]
+    fn entry_stays_small() {
+        // Grows with every field; a bigger entry costs memory per indexed file.
+        assert!(std::mem::size_of::<Entry>() <= 72);
+    }
+
+    #[test]
+    fn snapshot_cut_inside_the_new_fields_is_refused() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let bytes = FileIndex::walk(&rules).to_snapshot(7);
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
+        // Every cut, the ones inside size, created and kind of the last entry included.
+        for cut in 0..bytes.len() {
+            assert!(
+                FileIndex::from_snapshot(&bytes[..cut], 7, &rules).is_none(),
+                "{cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_kind_must_agree_with_is_dir() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let mut bytes = idx.to_snapshot(7);
+        // The last entry is the file; its kind byte sits before the name length and name.
+        let kind_at = bytes.len() - "a.txt".len() - 4 - 1;
+        assert_eq!(bytes[kind_at], FileKind::TextCode as u8);
+        bytes[kind_at] = FileKind::Folder as u8;
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
     }
 
     #[test]

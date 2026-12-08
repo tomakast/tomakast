@@ -40,13 +40,12 @@ impl FileKind {
     }
 }
 
-/// The kind of a file name, from its last extension, lowercased; none or unknown is `Other`.
+/// The kind of a file name, from its last extension, in any case; none or unknown is `Other`.
 pub fn kind_of_name(name: &OsStr) -> FileKind {
     let Some(ext) = Path::new(name).extension().and_then(OsStr::to_str) else {
         return FileKind::Other;
     };
-    let ext = ext.to_lowercase();
-    let is = |list: &[&str]| list.contains(&ext.as_str());
+    let is = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
     if is(&["pdf"]) {
         FileKind::Pdf
     } else if is(&[
@@ -102,5 +101,10 @@ mod tests {
         assert_eq!(k("sheet.numbers"), FileKind::Spreadsheet);
         assert_eq!(k("notes.pages"), FileKind::Document);
         assert_eq!(k("noext"), FileKind::Other);
+        // A leading dot is part of the name, not an extension.
+        assert_eq!(k(".gitignore"), FileKind::Other);
+        assert_eq!(k(".zip"), FileKind::Other);
+        assert_eq!(k("A.TAR.GZ"), FileKind::Archive);
+        assert_eq!(k("a."), FileKind::Other);
     }
 }
