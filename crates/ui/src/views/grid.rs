@@ -10,12 +10,16 @@ use tomakast_core::{GridTile, GridView, Icon};
 use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::theme::{self, Palette};
-use crate::views;
+use crate::views::{self, Growth};
 
 pub(crate) struct GridState {
     focus: FocusHandle,
     /// Index of the selected tile.
     selected: usize,
+    /// The tile the last move left, which shrinks back; `None` after a change of tiles.
+    previous: Option<usize>,
+    /// How many times the selection moved: names each move's animation.
+    moves: u64,
     /// Scrolls the rows, which are its children.
     scroll: ScrollHandle,
 }
@@ -31,6 +35,8 @@ impl GridState {
         let state = GridState {
             focus: cx.focus_handle(),
             selected: 0,
+            previous: None,
+            moves: 0,
             scroll: ScrollHandle::new(),
         };
         state.focus(window, cx);
@@ -53,6 +59,7 @@ impl GridState {
             self.selected = ix;
         }
         self.select(view, self.selected);
+        self.previous = None;
     }
 
     pub(crate) fn left(&mut self, view: &GridView) {
@@ -84,7 +91,12 @@ impl GridState {
     }
 
     fn select(&mut self, view: &GridView, ix: usize) {
-        self.selected = ix.min(view.tiles.len().saturating_sub(1));
+        let ix = ix.min(view.tiles.len().saturating_sub(1));
+        if ix != self.selected {
+            self.previous = Some(self.selected);
+            self.moves += 1;
+        }
+        self.selected = ix;
         self.scroll.scroll_to_item(self.selected / columns(view));
     }
 }
@@ -92,59 +104,30 @@ impl GridState {
 /// Tile `ix`: `image` large, over `caption`. Also the tiles of a list drawn
 /// as a grid, whose thumbnails have an `aspect`. The selected tile's image is drawn
 /// [`theme::SELECTED_TILE_SCALE`] times larger about its centre, over the tile's padding, so
-/// nothing else moves; a thumbnail's has a shadow too.
+/// nothing else moves (`growth`); a thumbnail's has a shadow too.
 pub(crate) fn tile(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
     aspect: Option<f32>,
-    selected: bool,
+    growth: Growth,
     palette: &Palette,
 ) -> AnyElement {
-    let spec = IconSpec {
-        icon: image,
-        monogram: caption,
+    let selected = matches!(growth, Growth::Grown | Growth::Growing(_));
+    let picture = match growth.still() {
+        Some(progress) => picture(ix, image, caption, aspect, progress, palette),
+        None => {
+            let (image, caption, palette) = (image.cloned(), caption.to_string(), palette.clone());
+            views::grow("tile-image", growth, move |progress| {
+                picture(ix, image.as_ref(), &caption, aspect, progress, &palette)
+            })
+        }
     };
-    let side = match selected {
-        true => theme::IMAGE_SIZE * theme::SELECTED_TILE_SCALE,
-        false => theme::IMAGE_SIZE,
-    };
-    let inset = (side - theme::IMAGE_SIZE) / 2.;
-    // Under the picture as it is drawn (fitted into its square, keeping its aspect), not
-    // under the square, which an icon does not fill.
-    let shadow = aspect
-        .filter(|a| selected && a.is_finite() && *a > 0.)
-        .map(|a| match a >= 1. {
-            true => (side, side / a),
-            false => (side * a, side),
-        })
-        .map(|(w, h)| {
-            div()
-                .absolute()
-                .left(px((side - w) / 2.))
-                .top(px((side - h) / 2.))
-                .w(px(w))
-                .h(px(h))
-                .shadow(theme::selected_tile_shadow())
-        });
     let image = div()
         .relative()
         .flex_none()
         .size(px(theme::IMAGE_SIZE))
-        .child(
-            div()
-                .id(("tile-image", ix))
-                .test_support()
-                .absolute()
-                .left(px(-inset))
-                .top(px(-inset))
-                .size(px(side))
-                .flex()
-                .items_center()
-                .justify_center()
-                .children(shadow)
-                .child(views::icon_element(spec, side, palette)),
-        );
+        .child(picture);
     div()
         .id(("tile", ix))
         .role(Role::ListItem)
@@ -171,15 +154,65 @@ pub(crate) fn tile(
         .into_any_element()
 }
 
+/// Tile `ix`'s image, `progress` (0 .. 1) of the way grown, centred on its place and over
+/// the tile's padding; a thumbnail's (with an `aspect`) with the shadow, as strong as it is
+/// grown, under the picture as it is drawn (fitted into its square), not under the square,
+/// which an icon does not fill.
+fn picture(
+    ix: usize,
+    image: Option<&Icon>,
+    caption: &str,
+    aspect: Option<f32>,
+    progress: f32,
+    palette: &Palette,
+) -> AnyElement {
+    let spec = IconSpec {
+        icon: image,
+        monogram: caption,
+    };
+    let side = views::grown_by(theme::IMAGE_SIZE, progress);
+    let inset = (side - theme::IMAGE_SIZE) / 2.;
+    let shadow = aspect
+        .filter(|a| progress > 0. && a.is_finite() && *a > 0.)
+        .map(|a| match a >= 1. {
+            true => (side, side / a),
+            false => (side * a, side),
+        })
+        .map(|(w, h)| {
+            div()
+                .absolute()
+                .left(px((side - w) / 2.))
+                .top(px((side - h) / 2.))
+                .w(px(w))
+                .h(px(h))
+                .shadow(theme::selected_tile_shadow(progress))
+        });
+    div()
+        .id(("tile-image", ix))
+        .test_support()
+        .absolute()
+        .left(px(-inset))
+        .top(px(-inset))
+        .size(px(side))
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(shadow)
+        .child(views::icon_element(spec, side, palette))
+        .into_any_element()
+}
+
 /// The empty place of a short last row: sized as a [`tile`] is (its padding too), so the
 /// row's tiles keep the width and columns of the full rows.
 pub(crate) fn filler() -> AnyElement {
     div().flex_1().min_w_0().p_2().into_any_element()
 }
 
+/// The grid; `still` (the desktop asks for reduced motion): the selection does not animate.
 pub(crate) fn render(
     view: &GridView,
     state: &GridState,
+    still: bool,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
@@ -196,7 +229,7 @@ pub(crate) fn render(
                     t.image.as_ref(),
                     &t.caption,
                     None,
-                    ix == selected,
+                    Growth::of(ix, selected, state.previous, state.moves, still),
                     &palette,
                 )
             }))

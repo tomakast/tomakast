@@ -5,8 +5,8 @@
 use std::cell::{Cell, RefCell};
 
 use gpui_kit::{
-    AnyElement, Hsla, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
-    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    AnyElement, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _, Role,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     TestSupportExt as _, Window, div, img, point, prelude::FluentBuilder as _, px,
 };
 use tomakast_core::{Icon, ListLayout, ListRow, ListView};
@@ -14,7 +14,7 @@ use tomakast_core::{Icon, ListLayout, ListRow, ListView};
 use super::tiles::{self, Arrangement, Move, Tile};
 use crate::icons::IconSpec;
 use crate::theme::{self, Palette};
-use crate::views;
+use crate::views::{self, Growth};
 
 /// What the Rows and Columns layouts keep between renders. Render takes the list's state
 /// shared, so the placement it makes is kept in a cell.
@@ -104,12 +104,12 @@ fn reveal_offset(offset: f32, tile: Tile, viewport: f32, padding: f32) -> f32 {
     }
 }
 
-/// `tile` drawn [`theme::SELECTED_TILE_SCALE`] times larger about its centre, as the
-/// selected one is.
-fn grown(tile: Tile) -> Tile {
+/// `tile` grown `progress` (0 .. 1) of the way to [`theme::SELECTED_TILE_SCALE`] times its
+/// size, about its centre, as the selected one is.
+fn grown(tile: Tile, progress: f32) -> Tile {
     let (w, h) = (
-        tile.w * theme::SELECTED_TILE_SCALE,
-        tile.h * theme::SELECTED_TILE_SCALE,
+        views::grown_by(tile.w, progress),
+        views::grown_by(tile.h, progress),
     );
     Tile {
         x: tile.x - (w - tile.w) / 2.,
@@ -119,19 +119,19 @@ fn grown(tile: Tile) -> Tile {
     }
 }
 
-/// The ring around the selected tile. The selection's tint is too faint to show as a line
-/// over a picture, so the ring is the text colour, opaque: dark on the light theme, light on
-/// the dark one.
-fn ring_color(palette: &Palette) -> Hsla {
-    palette.text
-}
-
-/// Tile `ix` of the view: its thumbnail filling it (a row with an aspect: the files module
-/// gives one only with a thumbnail), else its icon (a type icon too) centred on the panel's
-/// tile fill; a ring when selected, and over it the cloud mark on its corner for a file not
-/// downloaded.
-fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -> AnyElement {
-    let at = if selected { grown(at) } else { at };
+/// Tile `ix` of the view at its place `at`: its thumbnail filling it (a row with an aspect:
+/// the files module gives one only with a thumbnail), else its icon (a type icon too) centred
+/// on the panel's tile fill; the cloud mark on its corner for a file not downloaded. Grown
+/// `progress` (0 .. 1) of the way, as the selected one is, with a shadow as strong.
+fn tile(
+    ix: usize,
+    row: &ListRow,
+    at: Tile,
+    selected: bool,
+    progress: f32,
+    palette: &Palette,
+) -> AnyElement {
+    let at = grown(at, progress);
     let (icon, in_cloud) = match &row.icon {
         Some(Icon::InCloud(inner)) => (Some(&**inner), true),
         icon => (icon.as_ref(), false),
@@ -187,26 +187,16 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
         .overflow_hidden()
         .rounded(px(theme::TILE_IMAGE_RADIUS))
         .bg(palette.chip)
-        .when(selected, |tile| tile.shadow(theme::selected_tile_shadow()))
+        .when(progress > 0., |tile| {
+            tile.shadow(theme::selected_tile_shadow(progress))
+        })
         .flex()
         .items_center()
         .justify_center()
         .child(face)
-        .when(selected, |tile| {
-            tile.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(theme::TILE_IMAGE_RADIUS))
-                    .border(px(theme::FOCUS_RING_WIDTH))
-                    .border_color(ring_color(palette)),
-            )
-        })
-        // Over the ring, which would cut through its disc at the shared corner.
         .when(in_cloud, |tile| {
             tile.child(views::cloud_mark(
                 theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
-                palette,
             ))
         })
         .into_any_element()
@@ -214,12 +204,14 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
 
 /// The body of a list in Rows or Columns (`layout`): `visible` (indices into the view's
 /// rows) placed for the width of the area as of the last frame (the window's on the first),
-/// tile `selected` ringed.
+/// tile `selected` kept in view, each tile drawn grown as `growth` says.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     view: &ListView,
     layout: ListLayout,
     visible: &[usize],
     selected: usize,
+    growth: impl Fn(usize) -> Growth,
     state: &TilesState,
     window: &mut Window,
     palette: &Palette,
@@ -255,17 +247,28 @@ pub(crate) fn render(
         state.scroll.set_offset(point(offset.x, px(y)));
         state.reveal.set(false);
     }
-    // The selected tile last: drawn larger, it is painted over its neighbours.
-    let (mut children, chosen): (Vec<_>, Vec<_>) = visible
+    let mut children: Vec<(u8, AnyElement)> = visible
         .iter()
         .zip(&placed)
         .enumerate()
         .filter_map(|(ix, (&row_ix, &at))| {
             let row = view.rows.get(row_ix)?;
-            Some((ix, tile(ix, row, at, ix == selected, palette)))
+            let growth = growth(ix);
+            let element = match growth.still() {
+                Some(progress) => tile(ix, row, at, ix == selected, progress, palette),
+                // Only the one or two tiles that animate are drawn again at each frame.
+                None => {
+                    let (row, palette) = (row.clone(), palette.clone());
+                    views::grow("tile", growth, move |progress| {
+                        tile(ix, &row, at, ix == selected, progress, &palette)
+                    })
+                }
+            };
+            Some((growth.layer(), element))
         })
-        .partition(|(ix, _)| *ix != selected);
-    children.extend(chosen);
+        .collect();
+    // The larger tiles last, painted over their neighbours (a stable sort keeps the order).
+    children.sort_by_key(|(layer, _)| *layer);
     let height = tiles::height(&placed);
     state.placed.replace(Some(placed));
     let area = div()
@@ -320,11 +323,14 @@ mod tests {
             w: 100.,
             h: 50.,
         };
-        let big = grown(tile);
+        assert_eq!(grown(tile, 0.), tile);
         let s = theme::SELECTED_TILE_SCALE;
-        assert!((big.w - 100. * s).abs() < 1e-3 && (big.h - 50. * s).abs() < 1e-3);
-        assert!((big.x + big.w / 2. - 60.).abs() < 1e-3);
-        assert!((big.y + big.h / 2. - 45.).abs() < 1e-3);
+        for (progress, scale) in [(1., s), (0.5, 1. + (s - 1.) / 2.)] {
+            let big = grown(tile, progress);
+            assert!((big.w - 100. * scale).abs() < 1e-3 && (big.h - 50. * scale).abs() < 1e-3);
+            assert!((big.x + big.w / 2. - 60.).abs() < 1e-3);
+            assert!((big.y + big.h / 2. - 45.).abs() < 1e-3);
+        }
     }
 
     #[test]

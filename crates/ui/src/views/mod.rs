@@ -14,12 +14,13 @@ pub(crate) mod tiles_view;
 
 use std::rc::Rc;
 
+use gpui_kit::base::animation::ease_out_cubic;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, Window, div, image_cache, img,
-    prelude::FluentBuilder as _, px, retain_all, rgb, svg,
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
+    div, image_cache, img, prelude::FluentBuilder as _, px, retain_all, rgb, svg,
 };
 use tomakast_core::{Accessory, DetailField, Icon, View};
 
@@ -406,7 +407,7 @@ fn tinted_icon_element(
                 .items_center()
                 .justify_center()
                 .child(icon_element(spec, size, palette))
-                .child(cloud_mark(mark, palette))
+                .child(cloud_mark(mark))
                 .into_any_element()
         }
     }
@@ -427,9 +428,20 @@ pub(crate) fn with_image_cache(id: &'static str, body: impl gpui_kit::IntoElemen
 }
 
 /// The cloud mark of a file not downloaded, `size` square, at its parent's bottom-right
-/// corner (the parent is `relative`): the cloud on a disc of the panel's opaque fill, so it
-/// reads over any image.
-pub(crate) fn cloud_mark(size: f32, palette: &Palette) -> AnyElement {
+/// corner (the parent is `relative`): a white cloud over the same cloud in a soft black a
+/// little lower, its shadow, so it reads over pictures and over the panel, light or dark.
+pub(crate) fn cloud_mark(size: f32) -> AnyElement {
+    let glyph = size * theme::GLYPH_FRACTION;
+    let inset = (size - glyph) / 2.;
+    let cloud = |dy: f32, color: Hsla| {
+        svg()
+            .path(CLOUD_GLYPH)
+            .absolute()
+            .left(px(inset))
+            .top(px(inset + dy))
+            .size(px(glyph))
+            .text_color(color)
+    };
     div()
         .id("in-cloud")
         .role(Role::Image)
@@ -439,18 +451,99 @@ pub(crate) fn cloud_mark(size: f32, palette: &Palette) -> AnyElement {
         .right_0()
         .bottom_0()
         .size(px(size))
-        .rounded_full()
-        .bg(palette.popover)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            svg()
-                .path(CLOUD_GLYPH)
-                .size(px(size * theme::GLYPH_FRACTION))
-                .text_color(bundled_glyph_color(palette)),
+        .child(cloud(
+            theme::CLOUD_SHADOW_OFFSET,
+            gpui_kit::black().alpha(theme::CLOUD_SHADOW_OPACITY),
+        ))
+        .child(cloud(0., gpui_kit::white()))
+        .into_any_element()
+}
+
+/// How a tile shows that it is selected: drawn [`theme::SELECTED_TILE_SCALE`] times larger,
+/// growing to it when the selection arrives and shrinking back when it leaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Growth {
+    /// Not selected, and not just left.
+    Rest,
+    /// Selected, already grown (the first selection, a refresh, reduced motion).
+    Grown,
+    /// Just selected: grows. The number is the selection's move, so that each move starts
+    /// its own animation.
+    Growing(u64),
+    /// Just left by the selection: shrinks back.
+    Shrinking(u64),
+}
+
+impl Growth {
+    /// The growth of tile `ix` when `selected` is selected and the last move (number `moves`)
+    /// came from `previous`; `still` (reduced motion) skips the animation.
+    pub(crate) fn of(
+        ix: usize,
+        selected: usize,
+        previous: Option<usize>,
+        moves: u64,
+        still: bool,
+    ) -> Growth {
+        match (ix == selected, previous) {
+            (true, Some(_)) if !still => Growth::Growing(moves),
+            (true, _) => Growth::Grown,
+            (false, Some(p)) if p == ix && !still => Growth::Shrinking(moves),
+            (false, _) => Growth::Rest,
+        }
+    }
+
+    /// How far a tile that does not animate is grown: 0 or 1; `None` for one that animates.
+    pub(crate) fn still(self) -> Option<f32> {
+        match self {
+            Growth::Rest => Some(0.),
+            Growth::Grown => Some(1.),
+            Growth::Growing(_) | Growth::Shrinking(_) => None,
+        }
+    }
+
+    /// The order tiles are painted in, so that the larger ones lie over their neighbours:
+    /// the rest first, then the one shrinking back, then the selected one.
+    pub(crate) fn layer(self) -> u8 {
+        match self {
+            Growth::Rest => 0,
+            Growth::Shrinking(_) => 1,
+            Growth::Grown | Growth::Growing(_) => 2,
+        }
+    }
+}
+
+/// The element `draw` makes for a tile's `growth`, at its progress: `draw` takes how far the
+/// tile has grown, 0 (its own size) to 1 (grown), and draws it that much larger. A growing
+/// or shrinking one is animated once (`id` names it among its siblings), then stays still:
+/// no frame is asked for after the end.
+pub(crate) fn grow(
+    id: &'static str,
+    growth: Growth,
+    draw: impl Fn(f32) -> AnyElement + 'static,
+) -> AnyElement {
+    let (moves, from, to, name) = match growth {
+        Growth::Rest => return draw(0.),
+        Growth::Grown => return draw(1.),
+        Growth::Growing(moves) => (moves, 0., 1., "growing"),
+        Growth::Shrinking(moves) => (moves, 1., 0., "shrinking"),
+    };
+    let id = ElementId::from((
+        gpui_kit::SharedString::from(format!("{id}-{name}")),
+        moves as usize,
+    ));
+    div()
+        .into_any_element()
+        .with_animation(
+            id,
+            Animation::new(theme::SELECTED_TILE_GROW_DURATION).with_easing(ease_out_cubic),
+            move |_, delta| draw(from + (to - from) * delta),
         )
         .into_any_element()
+}
+
+/// `size` grown by `progress` (0 .. 1) of the way to [`theme::SELECTED_TILE_SCALE`].
+pub(crate) fn grown_by(size: f32, progress: f32) -> f32 {
+    size * (1. + (theme::SELECTED_TILE_SCALE - 1.) * progress)
 }
 
 /// A monogram, `size` square: `letter` in the muted text colour on a neutral

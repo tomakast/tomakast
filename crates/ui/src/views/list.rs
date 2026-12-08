@@ -23,7 +23,7 @@ use crate::markdown::{self, LinkOpener};
 use crate::theme::{self, Palette};
 use crate::views::tiles::{Arrangement, Move};
 use crate::views::tiles_view::{self, TilesState};
-use crate::views::{self, ViewState};
+use crate::views::{self, Growth, ViewState};
 
 /// How a list draws its rows.
 #[derive(Clone, Copy)]
@@ -50,6 +50,11 @@ pub(crate) struct ListState {
     lines: Vec<Line>,
     /// Index into `visible`.
     selected: usize,
+    /// The tile the last move left, which shrinks back (tiles only); `None` after the rows
+    /// change.
+    previous: Option<usize>,
+    /// How many times the selection moved: names each move's animation.
+    moves: u64,
     scroll: UniformListScrollHandle,
     /// The view's layout, as of the last `refilter`.
     layout: ListLayout,
@@ -88,6 +93,8 @@ impl ListState {
             visible: Vec::new(),
             lines: Vec::new(),
             selected: 0,
+            previous: None,
+            moves: 0,
             scroll: UniformListScrollHandle::new(),
             layout: view.layout,
             grid_scroll: ScrollHandle::new(),
@@ -193,6 +200,8 @@ impl ListState {
             self.lines.push(Line::Row(visible_ix));
         }
         let previous = self.selected;
+        // New rows: no tile animates.
+        self.previous = None;
         let kept = keep.and_then(|id| self.visible.iter().position(|&ix| view.rows[ix].id == id));
         self.selected = match (keep, kept) {
             (_, Some(ix)) => ix,
@@ -313,6 +322,8 @@ impl ListState {
     fn select(&mut self, ix: usize) {
         if ix != self.selected {
             self.reset_detail_scroll();
+            self.previous = Some(self.selected);
+            self.moves += 1;
         }
         self.selected = ix;
         self.scroll_to_selected(ScrollStrategy::Nearest);
@@ -385,6 +396,7 @@ fn render_grid(
     view: &ListView,
     state: &ListState,
     columns: usize,
+    growth: impl Fn(usize) -> Growth,
     palette: &Palette,
 ) -> AnyElement {
     let tile_rows = state
@@ -403,7 +415,7 @@ fn render_grid(
                         row.icon.as_ref(),
                         &row.title,
                         row.aspect,
-                        ix == state.selected,
+                        growth(ix),
                         palette,
                     ))
                 }))
@@ -427,24 +439,28 @@ fn render_grid(
 }
 
 /// The body of a list view: its rows and detail pane, or its tiles.
-/// `links` opens the links of the detail pane's markdown.
+/// `links` opens the links of the detail pane's markdown; `still` (the desktop asks for
+/// reduced motion): the selection of tiles does not animate.
 pub(crate) fn render(
     instance: u64,
     view: &ListView,
     state: &ListState,
     links: Rc<dyn LinkOpener>,
+    still: bool,
     window: &mut Window,
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let palette = theme::palette(cx);
+    let growth = |ix| Growth::of(ix, state.selected, state.previous, state.moves, still);
     match state.shape() {
-        Shape::Grid(columns) => return render_grid(view, state, columns, &palette),
+        Shape::Grid(columns) => return render_grid(view, state, columns, growth, &palette),
         Shape::Tiles(_) => {
             return tiles_view::render(
                 view,
                 state.layout,
                 &state.visible,
                 state.selected,
+                growth,
                 &state.tiles,
                 window,
                 &palette,

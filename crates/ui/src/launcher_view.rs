@@ -2195,10 +2195,11 @@ impl Render for LauncherView {
                 let body = match (&entry.view, &entry.state) {
                     (View::List(view), ViewState::List(state)) => {
                         let links = self.link_opener(&entry.provider);
-                        views::list::render(entry.instance, view, state, links, window, cx)
+                        let still = self.strip.reduced_motion;
+                        views::list::render(entry.instance, view, state, links, still, window, cx)
                     }
                     (View::Grid(view), ViewState::Grid(state)) => {
-                        views::grid::render(view, state, cx)
+                        views::grid::render(view, state, self.strip.reduced_motion, cx)
                     }
                     (View::Detail(view), ViewState::Detail(state)) => {
                         views::detail::render(view, state, self.link_opener(&entry.provider), cx)

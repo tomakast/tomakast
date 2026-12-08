@@ -56,6 +56,10 @@ pub(crate) const EMOJI_GLYPH_FRACTION: f32 = 0.8;
 pub(crate) const GLYPH_FRACTION: f32 = 0.8;
 /// Size of the cloud mark of a file not downloaded, as a fraction of its icon square.
 pub(crate) const CLOUD_MARK_FRACTION: f32 = 0.4;
+/// The cloud mark's shadow, the glyph again under it: how far down, in points, and its
+/// opacity of black. It makes the light glyph read over light pictures and panels.
+pub(crate) const CLOUD_SHADOW_OFFSET: f32 = 1.;
+pub(crate) const CLOUD_SHADOW_OPACITY: f32 = 0.35;
 /// Font size of a monogram's letter, as a fraction of its square.
 pub(crate) const MONOGRAM_LETTER_FRACTION: f32 = 0.55;
 /// Height of a section label.
@@ -340,10 +344,15 @@ pub(crate) const SELECTED_TILE_SCALE: f32 = 1.08;
 /// the panel: its downward offset, blur and opacity of black.
 pub(crate) const SELECTED_TILE_SHADOW: (f32, f32, f32) = (2., 10., 0.35);
 
-/// The shadow of [`SELECTED_TILE_SHADOW`].
-pub(crate) fn selected_tile_shadow() -> Vec<BoxShadow> {
+/// How long the selected tile takes to grow, and the one it leaves to shrink back (eased
+/// out); none when the desktop asks for reduced motion.
+pub(crate) const SELECTED_TILE_GROW_DURATION: Duration = Duration::from_millis(100);
+
+/// The shadow of [`SELECTED_TILE_SHADOW`] at `strength` (0 none .. 1 full), which follows a
+/// tile's growth.
+pub(crate) fn selected_tile_shadow(strength: f32) -> Vec<BoxShadow> {
     let (y, blur, opacity) = SELECTED_TILE_SHADOW;
-    vec![BoxShadow::new(px(0.), px(y), black().alpha(opacity)).blur_radius(px(blur))]
+    vec![BoxShadow::new(px(0.), px(y), black().alpha(opacity * strength)).blur_radius(px(blur))]
 }
 
 /// Opacity of the panel fill, dark and light; the blurred desktop shows through it.

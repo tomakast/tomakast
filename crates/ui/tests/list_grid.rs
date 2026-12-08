@@ -546,8 +546,10 @@ fn rows_view_fills_the_width(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_justified).with_view_events(nothing),
     );
     let area = tiles_area(cx);
-    // The selected tile is drawn larger: select one in the second row.
+    // The selected tile is drawn larger: select one in the second row, and let tile 0
+    // shrink back.
     press(cx, "down");
+    settle(cx);
     let tiles = tiles_in_order(cx);
     assert_eq!(tiles.len(), 8);
     let first: Vec<&Rect> = tiles
@@ -944,6 +946,13 @@ fn a_refresh_follows_a_selected_tile_in_view(cx: &mut TestAppContext) {
     );
 }
 
+/// Lets the selection's size change run to its end.
+fn settle(cx: &mut TestAppContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+}
+
 /// How much larger the selected tile (Rows, Columns) or picture (Grid) is drawn.
 const GROWN: f32 = 1.08;
 
@@ -964,6 +973,11 @@ fn the_selected_tile_is_drawn_larger_in_rows(cx: &mut TestAppContext) {
     tiles_area(cx);
     let before = tiles_in_order(cx);
     press(cx, "right");
+    // The sizes change over a moment, from where they were.
+    let start = tiles_in_order(cx);
+    assert_eq!(start[0], before[0], "tile 0 starts grown");
+    assert_eq!(start[1], before[1], "tile 1 starts as placed");
+    settle(cx);
     let after = tiles_in_order(cx);
     // Tile 0 was selected, then tile 1: each is drawn grown when selected, as placed when not.
     assert!(
@@ -991,6 +1005,9 @@ fn the_selected_picture_is_drawn_larger_in_the_grid(cx: &mut TestAppContext) {
     let image = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
     assert!(near(image.size.width, gpui_kit::px(64.)), "{image:?}");
     press(cx, "right");
+    let start = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
+    assert_eq!(start, image, "it starts at its size");
+    settle(cx);
     let grown = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
     assert!(grown_from(grown, image), "{grown:?} from {image:?}");
     // Nothing else moves.
