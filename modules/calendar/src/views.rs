@@ -269,16 +269,14 @@ fn only_link(location: &str, meeting: &str) -> bool {
             .any(char::is_alphanumeric)
 }
 
-/// The event as markdown, under [`detail_fields`]: the title as a heading, then the notes,
-/// when there are any, as plain text. The event's text is escaped; the http, https and
-/// `mailto:` URLs in the notes are links showing themselves.
+/// The event as markdown, under [`detail_fields`]: its notes as plain text, empty without
+/// notes. The title is not in it: the detail view's header and the schedule's detail pane
+/// show it above the fields. The notes are escaped; their http, https and `mailto:` URLs are
+/// links showing themselves.
 pub fn detail_markdown(o: &Occurrence) -> String {
-    let mut md = format!("# {}", escape(&one_line(&o.title)));
-    if let Some(notes) = plain_notes(o) {
-        md.push_str("\n\n");
-        md.push_str(&escape_linked(&notes));
-    }
-    md
+    plain_notes(o)
+        .map(|notes| escape_linked(&notes))
+        .unwrap_or_default()
 }
 
 /// `text` on one line, its runs of whitespace (line breaks too) a single space.

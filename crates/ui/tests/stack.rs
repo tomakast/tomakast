@@ -2111,9 +2111,46 @@ fn detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
 fn list_detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
     fields_open_their_links(cx, push_fields_list);
     assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Alpha"));
-    // The next row has no fields.
+    // The next row has no fields, and no title in the pane.
     press(cx, "down");
     assert!(labels_by_role(cx, Role::Row).is_empty());
+    assert_eq!(label_of(cx, "list-detail-title"), None);
+}
+
+/// A row with fields has its title as a heading at the top of the pane, above the fields.
+#[gpui_kit::test]
+fn the_list_detail_shows_the_title_above_the_fields(cx: &mut TestAppContext) {
+    pushed(cx, FakeModule::new(items(), push_fields_list));
+    let w = window(cx);
+    let (title, first_field) = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("list-detail-title");
+            assert_eq!(title.role(), Some(Role::Heading));
+            assert_eq!(title.label(), Some("Alpha"));
+            (
+                title.bounds(),
+                window.find(("detail-field", 0usize)).bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        title.origin.y + title.size.height <= first_field.origin.y,
+        "{title:?} above {first_field:?}"
+    );
+}
+
+/// The detail view's header has the title: its body draws none.
+#[gpui_kit::test]
+fn the_detail_view_draws_no_title_above_its_fields(cx: &mut TestAppContext) {
+    pushed(cx, FakeModule::new(items(), push_fields_detail));
+    assert_eq!(header(cx).as_deref(), Some("Fields"));
+    assert_eq!(label_of(cx, "list-detail-title"), None);
+    assert!(
+        labels_by_role(cx, Role::Heading)
+            .iter()
+            .all(|l| l != "Fields")
+    );
 }
 
 /// Each row's detail: a link to the row on the first line, then more lines than the pane

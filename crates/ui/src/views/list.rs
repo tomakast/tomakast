@@ -408,6 +408,18 @@ pub(crate) fn render(
     let fields = selected.and_then(|row| {
         views::detail_fields(&row.detail_fields, !source.trim().is_empty(), &links, cx)
     });
+    // A row with fields has its title above them, as a markdown heading would show it.
+    let title = selected
+        .filter(|row| !row.detail_fields.is_empty())
+        .map(|row| {
+            markdown::heading(1)
+                .id("list-detail-title")
+                .role(Role::Heading)
+                .aria_label(row.title.clone())
+                .test_support()
+                .mb(px(theme::VIEW_GAP))
+                .child(row.title.clone())
+        });
     let detail = div()
         .id("list-detail")
         .role(Role::Document)
@@ -422,6 +434,7 @@ pub(crate) fn render(
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&state.detail_scroll)
+        .children(title)
         .children(fields)
         .child(markdown::render_with(&source, links, cx));
     div()

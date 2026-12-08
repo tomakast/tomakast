@@ -187,13 +187,14 @@ Setting `[calendar] next_event` (a choice): `off`, `5m`, `10m`, `15m`, `30m`, `1
   text keeps its text and links to that URL. A field's link opens on click only as a
   markdown link does (`markdown::open_link`: `checked_url`, http, https, `mailto`, through the
   view's link opener). A location that is the meeting link, or holds nothing but it, is left
-  out. Under the fields, a divider, then the markdown: the title as a heading and, only when
-  there are notes, the notes as plain text (no HTML, no remote images; the view's markdown is
-  inert already). The event's text is escaped; the one exception: http, https and `mailto:`
-  URLs found (linkify) in the notes become markdown links whose text is the URL itself, so
-  they can be clicked; the text around them stays escaped. My Schedule's detail pane shows
-  the same fields and markdown (`ListRow::detail_fields`); it scrolls, and starts at the top
-  for each row. Copy Event Details copies the attributes as labelled text lines.
+  out. Under the fields, only when there are notes, a divider and the markdown: the notes as
+  plain text (no HTML, no remote images; the view's markdown is inert already). The title is
+  not in the markdown: the view's header shows it. The notes are escaped; the one exception:
+  http, https and `mailto:` URLs found (linkify) in them become markdown links whose text is
+  the URL itself, so they can be clicked; the text around them stays escaped. My Schedule's
+  detail pane shows the same fields and markdown (`ListRow::detail_fields`) under the row's
+  title, which the pane draws as a heading above the fields of a row that has them; it
+  scrolls, and starts at the top for each row. Copy Event Details copies the attributes as labelled text lines.
 
 ### Commands
 

@@ -96,7 +96,8 @@ pub struct ListRow {
     pub icon: Option<Icon>,
     pub accessories: Vec<Accessory>,
     pub detail_markdown: Option<String>,
-    /// Shown above `detail_markdown` in the detail pane, a line each. Internal, like
+    /// Shown above `detail_markdown` in the detail pane, a line each, under the row's title
+    /// as a heading (the pane shows the title only for a row with fields). Internal, like
     /// `ListView::layout`: there is no WIT field, so a plugin's rows have none.
     pub detail_fields: Vec<DetailField>,
     pub actions: Vec<Action>,

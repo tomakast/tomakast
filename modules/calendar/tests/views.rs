@@ -209,9 +209,11 @@ fn schedule_rows() {
         [Accessory::Text("15:00\u{2013}16:00".into())]
     );
     let md = standup.detail_markdown.as_deref().unwrap();
-    for part in ["Standup", "slides"] {
-        assert!(md.contains(part), "{part} in {md}");
-    }
+    assert!(md.contains("slides"), "{md}");
+    assert!(
+        !md.contains("Standup"),
+        "the title is above the fields: {md}"
+    );
     assert_eq!(
         field_lines(&standup.detail_fields),
         [
@@ -463,8 +465,7 @@ fn feed_text_is_escaped_and_keeps_line_breaks() {
     let mut o = occ("x", "*Big* [one](http://e.com)", now(), 30);
     o.notes = Some("# not a heading\nline two\n\n1. item\n<img src=x>".into());
     let md = detail_markdown(&o);
-    assert!(md.contains("\\*Big\\*"), "{md}");
-    assert!(md.contains("\\[one\\]\\(http://e.com\\)"), "{md}");
+    assert!(!md.contains("Big"), "{md}");
     assert!(
         md.contains("\\# not a heading\\\nline two\n\n1\\. item\\\n\\<img src=x\\>"),
         "{md}"
@@ -782,7 +783,7 @@ fn blocks(md: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_detail_is_fields_then_a_heading_and_the_notes() {
+fn the_detail_is_fields_then_the_notes() {
     let mut o = occ("x", "Sync", now(), 30);
     o.location = Some("Room 4".into());
     o.meeting = Some("https://meet.google.com/abc".into());
@@ -796,9 +797,9 @@ fn the_detail_is_fields_then_a_heading_and_the_notes() {
             "calendar Work",
         ]
     );
-    assert_eq!(blocks(&detail_markdown(&o)), ["# Sync", "Agenda\nNumbers"]);
+    assert_eq!(blocks(&detail_markdown(&o)), ["Agenda\nNumbers"]);
 
-    // Only the attributes the event has; no notes, the heading alone.
+    // Only the attributes the event has; no notes, no markdown.
     o.notes = None;
     o.meeting = None;
     o.location = Some("   ".into());
@@ -809,7 +810,7 @@ fn the_detail_is_fields_then_a_heading_and_the_notes() {
             "calendar Work"
         ]
     );
-    assert_eq!(blocks(&detail_markdown(&o)), ["# Sync"]);
+    assert_eq!(detail_markdown(&o), "");
 }
 
 #[test]
@@ -823,8 +824,8 @@ fn a_location_on_several_lines_stays_one_field() {
     );
 }
 
-/// The event's own text is plain in the fields, and makes no heading, rule or link of its own
-/// in the markdown.
+/// The event's own text is plain in the fields, and its notes make no heading, rule or link of
+/// their own in the markdown.
 #[test]
 fn event_text_makes_no_markup() {
     let evil = "**Meeting** [x](http://evil)\n---\n# Big";
@@ -845,9 +846,8 @@ fn event_text_makes_no_markup() {
 
     let md = detail_markdown(&o);
     let blocks = blocks(&md);
-    assert_eq!(blocks.len(), 2, "{blocks:?}");
-    assert!(blocks[0].starts_with("# ") && !blocks[0][2..].starts_with('#'));
-    assert!(!blocks.iter().any(|b| b.contains("<b>")), "{blocks:?}");
+    // The notes, as their text: no bold, heading or rule.
+    assert_eq!(blocks, [evil]);
     // Only the bare URL is a link.
     let (links, _) = parsed(&md);
     assert!(

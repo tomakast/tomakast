@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement as _,
+    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, StyledText, UnderlineStyle, div, px,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
@@ -353,15 +353,9 @@ fn blocks(list: &[Block], paint: &mut Paint) -> AnyElement {
 fn block_element(block: &Block, paint: &mut Paint) -> AnyElement {
     match block {
         Block::Paragraph(spans) => text_element(spans, paint),
-        Block::Heading(level, spans) => {
-            let heading = div().font_weight(FontWeight::BOLD);
-            let heading = match level {
-                1 => heading.text_xl(),
-                2 => heading.text_lg(),
-                _ => heading,
-            };
-            heading.child(text_element(spans, paint)).into_any_element()
-        }
+        Block::Heading(level, spans) => heading(*level)
+            .child(text_element(spans, paint))
+            .into_any_element(),
         Block::Code(code) => div()
             .p_2()
             .rounded(px(6.))
@@ -390,6 +384,16 @@ fn block_element(block: &Block, paint: &mut Paint) -> AnyElement {
             }))
             .into_any_element(),
         Block::Rule => div().h(px(1.)).bg(paint.palette.border).into_any_element(),
+    }
+}
+
+/// The box of a heading of `level` (1 to 6): bold, and larger for levels 1 and 2.
+pub(crate) fn heading(level: u8) -> Div {
+    let heading = div().font_weight(FontWeight::BOLD);
+    match level {
+        1 => heading.text_xl(),
+        2 => heading.text_lg(),
+        _ => heading,
     }
 }
 
