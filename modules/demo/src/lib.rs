@@ -107,6 +107,7 @@ fn list_view(id: ViewId) -> View {
                 ],
                 detail_markdown: Some(format!("# {name}\n\nRow {n} of the **{section}** section.")),
                 detail_fields: Vec::new(),
+                aspect: None,
                 actions: vec![
                     action("pick", "Pick"),
                     action("again", "Pick again"),

@@ -54,6 +54,7 @@ fn rows(count: usize) -> Vec<ListRow> {
             accessories: Vec::new(),
             detail_markdown: Some(format!("About row {ix}")),
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![Action {
                 id: "open".into(),
                 title: "Open".into(),

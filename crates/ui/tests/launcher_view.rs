@@ -692,6 +692,7 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
         accessories: Vec::new(),
         detail_markdown: None,
         detail_fields: Vec::new(),
+        aspect: None,
         actions: vec![
             action("pick", "Pick", None),
             action("copy", "Copy", Some("ctrl+shift+c")),

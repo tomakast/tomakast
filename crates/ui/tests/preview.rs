@@ -154,6 +154,7 @@ fn rows() -> Vec<ListRow> {
             accessories: Vec::new(),
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: match id {
                 "plain" => vec![action("open", "Open")],
                 _ => file_actions(),
@@ -1138,6 +1139,7 @@ fn push_overlay_files() -> anyhow::Result<Vec<Effect>> {
             accessories: Vec::new(),
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: file_actions(),
         })
         .collect();

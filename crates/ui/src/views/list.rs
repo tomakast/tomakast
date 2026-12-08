@@ -194,6 +194,8 @@ impl ListState {
         match self.layout {
             ListLayout::Rows => None,
             ListLayout::Grid { columns } => Some(usize::from(columns).max(1)),
+            // Drawn as a grid of 5 until the Rows and Columns layouts are drawn.
+            ListLayout::Justified | ListLayout::Masonry { .. } => Some(5),
         }
     }
 

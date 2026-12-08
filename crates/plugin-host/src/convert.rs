@@ -167,6 +167,7 @@ impl From<wit::ListRow> for core_view::ListRow {
             accessories: row.accessories.into_iter().map(Into::into).collect(),
             detail_markdown: row.detail_markdown,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: actions(row.actions),
         }
     }
@@ -1071,6 +1072,40 @@ mod tests {
             panic!("not a list");
         };
         assert_eq!(core.layout, core_view::ListLayout::Rows);
+    }
+
+    /// WIT has no aspect and no Justified/Masonry layout: a plugin's rows have no aspect and
+    /// its lists never use those layouts.
+    #[test]
+    fn list_row_aspect_defaults_to_none_in_plugin_rows() {
+        let row = core_view::ListRow::from(wit::ListRow {
+            id: "r".into(),
+            section: None,
+            title: "R".into(),
+            subtitle: None,
+            icon: None,
+            accessories: vec![],
+            detail_markdown: None,
+            actions: vec![],
+        });
+        assert_eq!(row.aspect, None);
+        let list = wit::View::ListView(wit::ListView {
+            id: "list".into(),
+            title: "List".into(),
+            placeholder: String::new(),
+            search: wit::SearchMode::Module,
+            query: String::new(),
+            revision: 0,
+            rows: vec![],
+            show_detail: false,
+        });
+        let core_view::View::List(core) = core_view::View::from(list) else {
+            panic!("not a list");
+        };
+        assert!(!matches!(
+            core.layout,
+            core_view::ListLayout::Justified | core_view::ListLayout::Masonry { .. }
+        ));
     }
 
     /// Ruling AQ: a scratchpad's actions reach the core.

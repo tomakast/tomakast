@@ -861,6 +861,7 @@ mod tests {
             accessories: vec![],
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![],
         }
     }

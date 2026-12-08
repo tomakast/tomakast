@@ -89,6 +89,7 @@ fn push_sub() -> anyhow::Result<Vec<Effect>> {
             accessories: Vec::new(),
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![action("pick", "Pick")],
         }],
         show_detail: false,

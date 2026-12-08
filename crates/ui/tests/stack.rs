@@ -58,6 +58,7 @@ fn row(id: &str, title: &str, section: Option<&str>) -> ListRow {
         accessories: Vec::new(),
         detail_markdown: Some(format!("About {title}")),
         detail_fields: Vec::new(),
+        aspect: None,
         actions: vec![Action {
             id: "pick".into(),
             title: "Pick".into(),

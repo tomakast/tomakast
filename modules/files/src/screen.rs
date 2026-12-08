@@ -86,6 +86,7 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
         },
         detail_markdown: None,
         detail_fields: Vec::new(),
+        aspect: None,
         actions: row_actions(layout),
     }
 }

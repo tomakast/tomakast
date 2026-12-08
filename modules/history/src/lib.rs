@@ -49,6 +49,7 @@ impl HistoryModule {
                 accessories: vec![],
                 detail_markdown: None,
                 detail_fields: Vec::new(),
+                aspect: None,
                 actions: row_actions(),
             })
             .collect();

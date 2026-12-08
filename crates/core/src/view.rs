@@ -85,6 +85,12 @@ pub enum ListLayout {
     /// Tiles of `columns` per row (0 means 1); each tile shows the row's icon large
     /// and the row's title as its caption.
     Grid { columns: u8 },
+    /// Rows of pictures, each row filled to the width (the UI calls it Rows); a row's
+    /// `aspect` sets its tile's share of the width. No captions.
+    Justified,
+    /// `columns` columns of pictures, each tile into the shortest column (the UI calls it
+    /// Columns); a row's `aspect` sets its tile's height. No captions.
+    Masonry { columns: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +106,9 @@ pub struct ListRow {
     /// as a heading (the pane shows the title only for a row with fields). Internal, like
     /// `ListView::layout`: there is no WIT field, so a plugin's rows have none.
     pub detail_fields: Vec<DetailField>,
+    /// Width / height of the row's picture, when known; only the Justified and Masonry
+    /// layouts read it.
+    pub aspect: Option<f32>,
     pub actions: Vec<Action>,
 }
 
