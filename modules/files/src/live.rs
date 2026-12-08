@@ -21,7 +21,7 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind};
@@ -128,6 +128,8 @@ pub struct Live {
     ready: Arc<AtomicBool>,
     /// Calls of `read` waiting for the lock.
     waiting: Arc<AtomicUsize>,
+    /// The rules the thread walks with now.
+    rules: Arc<Mutex<Rules>>,
     shared: Arc<Shared>,
     #[cfg(test)]
     seen: Arc<std::sync::Mutex<Seen>>,
@@ -191,6 +193,11 @@ impl Live {
         let stop = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
+        let first_rules = Rules::new(
+            &coverage(&FilesSettings::default(), opts.global_ignore, Vec::new()),
+            &home,
+        );
+        let rules = Arc::new(Mutex::new(first_rules.clone()));
         let worker = Worker {
             index: index.clone(),
             ready: ready.clone(),
@@ -199,10 +206,8 @@ impl Live {
             rx,
             tx: tx.clone(),
             config_file,
-            rules: Rules::new(
-                &coverage(&FilesSettings::default(), opts.global_ignore, Vec::new()),
-                &home,
-            ),
+            rules: first_rules,
+            shown_rules: rules.clone(),
             cloud: Vec::new(),
             home,
             opts,
@@ -226,6 +231,7 @@ impl Live {
             index,
             ready,
             waiting,
+            rules,
             shared: Arc::new(Shared {
                 tx,
                 stop,
@@ -251,6 +257,14 @@ impl Live {
     #[cfg(test)]
     pub(crate) fn write_index(&self, f: impl FnOnce(&mut FileIndex)) {
         f(&mut self.index.write().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The rules the index is walked with now (the `[files]` coverage as last read).
+    pub(crate) fn rules(&self) -> Rules {
+        self.rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether an index is in place yet: until then a search finds nothing because nothing
@@ -341,6 +355,8 @@ struct Worker {
     /// The iCloud roots the rules were built with, looked for again before every full walk.
     cloud: Vec<CloudRoot>,
     rules: Rules,
+    /// See `Live::rules`.
+    shown_rules: Arc<Mutex<Rules>>,
     /// `None` while not watching (too many folders, or no watcher could be made).
     watcher: Option<RecommendedWatcher>,
     /// The folders watched, one non-recursive watch each.
@@ -479,6 +495,12 @@ impl Worker {
     fn rebuild_rules(&mut self) {
         let coverage = coverage(&self.files, self.opts.global_ignore, self.cloud.clone());
         self.rules = Rules::new(&coverage, &self.home);
+        self.rules.clone_into(
+            &mut self
+                .shown_rules
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         self.watch_blocked = false;
     }
 
@@ -1709,32 +1731,7 @@ mod tests {
         assert!(!skipped(&hidden, Path::new("/h/.cache/x")));
     }
 
-    /// Root reads any folder; the tests of unreadable folders mean nothing then.
-    fn running_as_root() -> bool {
-        let probe = crate::tempdir();
-        let dir = probe.path().join("locked");
-        let _locked = Locked::new(&dir);
-        fs::read_dir(&dir).is_ok()
-    }
-
-    /// A folder made with mode 000; readable again when dropped, so its temp dir can go.
-    struct Locked(PathBuf);
-
-    impl Locked {
-        fn new(dir: &Path) -> Locked {
-            use std::os::unix::fs::PermissionsExt;
-            fs::create_dir_all(dir).unwrap();
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
-            Locked(dir.to_path_buf())
-        }
-    }
-
-    impl Drop for Locked {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
+    use crate::{Locked, running_as_root};
 
     #[test]
     fn unreadable_folder_does_not_spin() {

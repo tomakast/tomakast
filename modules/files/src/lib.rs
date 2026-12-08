@@ -28,9 +28,9 @@ pub mod thumbs;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
     Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
@@ -69,6 +69,10 @@ const ICONS_DIR: &str = "icons";
 const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
+/// A folder walk asks for a screen refresh at most this often while it goes on.
+const WALK_REFRESH_EVERY: Duration = Duration::from_millis(150);
+/// The screen's title when the folder chosen cannot be read (the footer shows it).
+const UNREADABLE: &str = "Can't read this folder";
 
 /// Asks the module's worker for a screen refresh: one wake-up until it is served, however
 /// many ask meanwhile.
@@ -323,6 +327,14 @@ pub struct FilesModule {
     /// The thumbnail cache, once started.
     thumbs: Option<thumbs::Thumbs>,
     refresh: Arc<Refresh>,
+    /// The generation of the folder walk the screen holds now; 0 for none. A walk goes on
+    /// only while it is its own.
+    walk_generation: Arc<AtomicU64>,
+    /// The generation of the last folder walk started.
+    walks_started: u64,
+    /// Every folder walk takes this lock before each entry (tests hold it to pause them).
+    #[cfg(test)]
+    walk_gate: Option<Arc<Mutex<()>>>,
     /// Unix seconds now (a test fixes it).
     clock: Box<dyn Fn() -> i64 + Send>,
     /// Local time's offset from UTC at a Unix second, in seconds (a test fixes it).
@@ -342,13 +354,47 @@ pub struct FilesModule {
     preview_decoder: Option<Box<dyn thumbs::Decode>>,
 }
 
-/// What the open "Search Files" screen holds: the typed text, its revision and the filter
-/// bar's choices (back to the defaults each time the screen opens).
+/// What the open "Search Files" screen holds: the typed text, its revision, the filter
+/// bar's choices (back to the defaults each time the screen opens) and the walk of the
+/// folder chosen under Where when the index does not hold it.
 #[derive(Default)]
 struct Screen {
     query: String,
     revision: u64,
     filters: Filters,
+    walk: Option<FolderWalk>,
+}
+
+/// A walk of a folder chosen under Where that the index does not hold: what it finds goes
+/// into an index of its own, on a `files-folder` thread, and the screen lists it as it comes.
+/// It is never watched. Dropped with the screen or when the scope changes; the thread then
+/// stops at its next entry, and the index goes when the thread lets it go.
+struct FolderWalk {
+    folder: PathBuf,
+    /// This walk's number: its thread goes on, and asks for refreshes, only while the
+    /// module's current generation is this one.
+    generation: u64,
+    current: Arc<AtomicU64>,
+    shared: Arc<Walking>,
+}
+
+impl Drop for FolderWalk {
+    fn drop(&mut self) {
+        // Only when it is still this walk's: a newer one may be current already.
+        let _ =
+            self.current
+                .compare_exchange(self.generation, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// What a folder walk shares with its thread.
+#[derive(Default)]
+struct Walking {
+    index: Mutex<FileIndex>,
+    /// The walk has ended, or could not begin.
+    done: AtomicBool,
+    /// The folder could not be listed.
+    unreadable: AtomicBool,
 }
 
 impl FilesModule {
@@ -387,6 +433,10 @@ impl FilesModule {
             answered_busy: false,
             thumbs: None,
             refresh: Arc::new(Refresh::new(Box::new(|| {}))),
+            walk_generation: Arc::new(AtomicU64::new(0)),
+            walks_started: 0,
+            #[cfg(test)]
+            walk_gate: None,
             clock: Box::new(unix_now),
             utc_offset: local_offset,
             dataless_at: cloud::is_dataless_at,
@@ -607,8 +657,11 @@ impl FilesModule {
         }
     }
 
-    /// The screen for its current field and filters, in the saved layout.
+    /// The screen for its current field and filters, in the saved layout. Busy while there
+    /// is no index yet or the folder chosen is being walked; titled so when that folder
+    /// cannot be read.
     fn screen_view(&mut self) -> View {
+        self.keep_walk();
         let (query, revision, filters) = match &self.screen {
             Some(screen) => (
                 screen.query.clone(),
@@ -618,16 +671,107 @@ impl FilesModule {
             None => (String::new(), 0, Filters::default()),
         };
         let rows = self.screen_rows(&query, &filters);
-        let busy = self.live.as_ref().is_some_and(|live| !live.is_ready());
+        let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
+        let walking = walk.is_some_and(|w| !w.shared.done.load(Ordering::SeqCst));
+        let unreadable = walk.is_some_and(|w| w.shared.unreadable.load(Ordering::SeqCst));
+        let busy = walking || self.live.as_ref().is_some_and(|live| !live.is_ready());
         let bar = screen::bar(&filters, &self.where_choices());
-        View::List(screen::view(
-            &query,
-            revision,
-            rows,
-            self.state.layout,
-            busy,
-            bar,
-        ))
+        let mut view = screen::view(&query, revision, rows, self.state.layout, busy, bar);
+        if unreadable {
+            view.title = UNREADABLE.to_string();
+        }
+        View::List(view)
+    }
+
+    /// Keeps the screen's folder walk in step with Where: one for a chosen folder the index
+    /// does not hold, none otherwise. Another folder, another scope or no index for the folder
+    /// drops it.
+    fn keep_walk(&mut self) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let wanted = match (&screen.filters.where_, &self.live) {
+            (Where::Folder(folder), Some(live)) if !live.read(|i| i.is_folder(folder)) => {
+                Some(folder.clone())
+            }
+            _ => None,
+        };
+        if screen.walk.as_ref().map(|w| &w.folder) == wanted.as_ref() {
+            return;
+        }
+        // The old walk goes first.
+        if let Some(screen) = &mut self.screen {
+            screen.walk = None;
+        }
+        let walk = wanted.and_then(|folder| self.start_walk(folder));
+        if let Some(screen) = &mut self.screen {
+            screen.walk = walk;
+        }
+    }
+
+    /// Starts a walk of `folder` on a thread of its own, with the index's rules for it alone
+    /// (see [`rules::Rules::for_folder`]). What it finds goes in as it comes, and the screen is
+    /// refreshed at most every [`WALK_REFRESH_EVERY`] meanwhile, and once at its end.
+    fn start_walk(&mut self, folder: PathBuf) -> Option<FolderWalk> {
+        let rules = self.live.as_ref()?.rules().for_folder(&folder);
+        self.walks_started += 1;
+        let generation = self.walks_started;
+        self.walk_generation.store(generation, Ordering::SeqCst);
+        let walk = FolderWalk {
+            folder: folder.clone(),
+            generation,
+            current: self.walk_generation.clone(),
+            shared: Arc::new(Walking::default()),
+        };
+        let (shared, current, refresh) = (
+            walk.shared.clone(),
+            self.walk_generation.clone(),
+            self.refresh.clone(),
+        );
+        #[cfg(test)]
+        let gate = self.walk_gate.clone();
+        let spawned = std::thread::Builder::new()
+            .name("files-folder".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let keep_going = || {
+                    #[cfg(test)]
+                    if let Some(gate) = &gate {
+                        drop(gate.lock());
+                    }
+                    current.load(Ordering::SeqCst) == generation
+                };
+                let mut asked: Option<Instant> = None;
+                let listed = FileIndex::walk_one_into(
+                    &folder,
+                    &rules,
+                    &shared.index,
+                    &keep_going,
+                    &mut || {
+                        if asked.is_none_or(|at| at.elapsed() >= WALK_REFRESH_EVERY) {
+                            asked = Some(Instant::now());
+                            refresh.ask();
+                        }
+                    },
+                );
+                shared.unreadable.store(!listed, Ordering::SeqCst);
+                shared.done.store(true, Ordering::SeqCst);
+                if keep_going() {
+                    refresh.ask();
+                }
+                tracing::debug!(
+                    listed,
+                    entries = shared.index.lock().map_or(0, |i| i.len()),
+                    took = ?started.elapsed(),
+                    "files: walked a folder outside the index"
+                );
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "files: cannot start a folder walk");
+            walk.shared.unreadable.store(true, Ordering::SeqCst);
+            walk.shared.done.store(true, Ordering::SeqCst);
+        }
+        Some(walk)
     }
 
     /// What the Where menu lists: iCloud Drive when it is indexed, and the `[files] roots`
@@ -677,6 +821,11 @@ impl FilesModule {
         };
         Ok(vec![match choice {
             Choice::Set(filters) => {
+                // Any pick under Where drops the walk: the same folder picked again is walked
+                // again (it is not watched).
+                if button == screen::WHERE {
+                    screen.walk = None;
+                }
                 screen.filters = filters;
                 Effect::UpdateView(self.screen_view())
             }
@@ -729,31 +878,17 @@ impl FilesModule {
         self.recent.refresh();
         let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
         let clock = self.filter_clock();
+        let home = &self.config.home;
         // Only the paths under the lock; the rows are built after it.
-        let (places, hits) = live.read(|index| {
-            let places = places_in(&self.config.home, index);
+        let hits_in = |index: &FileIndex, places: &Places, scope: &Scope, limit: usize| {
             let signals = Signals {
                 opened,
                 recent,
-                places: &places,
+                places,
                 now,
             };
-            let scope = match &filters.where_ {
-                // Task 6: a folder the index does not hold is walked on the fly; until then
-                // nothing is found in it.
-                Where::Folder(folder) if !index.is_folder(folder) => Scope::nothing(),
-                place => Scope::of(place, index.cloud(), &self.config.home),
-            };
-            let found = search::search_with(
-                index,
-                query,
-                filters,
-                screen::LIMIT,
-                &signals,
-                &scope,
-                &clock,
-            );
-            let hits: Vec<(PathBuf, OsString, EntryInfo)> = found
+            let found = search::search_with(index, query, filters, limit, &signals, scope, &clock);
+            found
                 .into_iter()
                 .map(|found| {
                     let entry = index.entry(found.id);
@@ -766,9 +901,37 @@ impl FilesModule {
                     };
                     (index.path(found.id), entry.name.to_os_string(), info)
                 })
-                .collect();
-            (places, hits)
-        });
+                .collect::<Vec<(PathBuf, OsString, EntryInfo)>>()
+        };
+        let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
+        let (places, hits) = match walk {
+            // A folder the index does not hold: its own index, all of it (an empty scope builds
+            // no path per entry) but the folder itself, left out of the hits.
+            Some(walk) => {
+                let places = live.read(|index| places_in(home, index));
+                let index = walk
+                    .shared
+                    .index
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut hits = hits_in(&index, &places, &Scope::default(), screen::LIMIT + 1);
+                drop(index);
+                hits.retain(|(path, _, _)| *path != walk.folder);
+                hits.truncate(screen::LIMIT);
+                (places, hits)
+            }
+            None => live.read(|index| {
+                let places = places_in(home, index);
+                let scope = match &filters.where_ {
+                    // No longer held since the walk was kept in step (the index was
+                    // walked again meanwhile): nothing until the next refresh walks it.
+                    Where::Folder(folder) if !index.is_folder(folder) => Scope::nothing(),
+                    place => Scope::of(place, index.cloud(), home),
+                };
+                let hits = hits_in(index, &places, &scope, screen::LIMIT);
+                (places, hits)
+            }),
+        };
         // The accessory shows what the rows are ordered by: the size, or the date the Date
         // switch reads (an empty field with a filter set lists the newest).
         let newest = filters.sort.key == SortKey::Relevance
@@ -1328,6 +1491,37 @@ pub(crate) fn tempdir() -> tempfile::TempDir {
         .canonicalize()
         .expect("the temp folder resolves");
     tempfile::TempDir::new_in(base).expect("a temp folder")
+}
+
+/// Root reads any folder; the tests of unreadable folders mean nothing then.
+#[cfg(all(test, unix))]
+pub(crate) fn running_as_root() -> bool {
+    let probe = tempdir();
+    let dir = probe.path().join("locked");
+    let _locked = Locked::new(&dir);
+    std::fs::read_dir(&dir).is_ok()
+}
+
+/// A folder made with mode 000; readable again when dropped, so its temp dir can go.
+#[cfg(all(test, unix))]
+pub(crate) struct Locked(PathBuf);
+
+#[cfg(all(test, unix))]
+impl Locked {
+    pub(crate) fn new(dir: &Path) -> Locked {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Locked(dir.to_path_buf())
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
 }
 
 #[cfg(test)]
@@ -3024,14 +3218,239 @@ mod tests {
             let typed = module.type_in(1, "txt");
             assert_eq!(row_ids(&typed), [local(&inside)]);
 
-            // A folder the index does not hold (walked on the fly in Task 6): nothing yet.
+            // A folder the index does not hold is walked on the fly.
             let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
-            assert!(shown.rows.is_empty(), "{:?}", row_ids(&shown));
             assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+            let walked = module.walked();
+            assert_eq!(row_ids(&walked), [local(&elsewhere.join("c.txt"))]);
 
             let all = module.pick(screen::WHERE, "where:everywhere");
             assert_eq!(all.rows.len(), 2, "{:?}", row_ids(&all));
             assert!(!button(&all, screen::WHERE).active);
+        }
+
+        /// A folder outside the home folder, the module's only root, holding `sub/a.pdf`,
+        /// `b.txt`, and what the rules leave out: a dot file and a `node_modules` folder.
+        fn outside_folder(env: &Env) -> PathBuf {
+            let dir = env.tmp.path().join("elsewhere");
+            for rel in ["sub/a.pdf", "b.txt", ".hidden.pdf", "node_modules/c.pdf"] {
+                let p = dir.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(&p, b"x").unwrap();
+            }
+            dir
+        }
+
+        fn sorted(mut ids: Vec<&str>) -> Vec<&str> {
+            ids.sort_unstable();
+            ids
+        }
+
+        impl FilesModule {
+            /// Holds every folder walk before it adds what it found, until the guard of the
+            /// mutex returned is dropped.
+            fn hold_folder_walks(&mut self) -> Arc<Mutex<()>> {
+                let gate = Arc::new(Mutex::new(()));
+                self.walk_gate = Some(gate.clone());
+                gate
+            }
+
+            /// The open screen's folder walk, without keeping it.
+            fn folder_walk(&self) -> Option<std::sync::Weak<Walking>> {
+                let walk = self.screen.as_ref()?.walk.as_ref()?;
+                Some(Arc::downgrade(&walk.shared))
+            }
+
+            /// The screen as refreshed once the folder's walk has ended.
+            fn walked(&mut self) -> ListView {
+                let deadline = Instant::now() + PATIENCE;
+                loop {
+                    let view = self.refreshed();
+                    if !view.busy {
+                        return view;
+                    }
+                    assert!(Instant::now() < deadline, "timed out waiting for the walk");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+
+        #[test]
+        fn folder_outside_index_is_walked_and_found() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+
+            let held = gate.lock().unwrap();
+            let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            assert!(shown.busy, "the walk is going on");
+            assert!(shown.rows.is_empty(), "{:?}", row_ids(&shown));
+            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+            // Served, so the walk's own ask wakes the module again.
+            assert!(module.refreshed().busy);
+            let wakes = env.wakes.load(Ordering::SeqCst);
+            drop(held);
+            wait_for("a refresh", || env.wakes.load(Ordering::SeqCst) > wakes);
+
+            let walked = module.walked();
+            assert!(!walked.busy);
+            assert_eq!(walked.title, "Search Files");
+            // The folder itself is not among its results; dot files and built-in names are
+            // left out as in the index.
+            let (pdf, txt) = (elsewhere.join("sub/a.pdf"), elsewhere.join("b.txt"));
+            assert_eq!(
+                sorted(row_ids(&walked)),
+                sorted(vec![
+                    local(&pdf).as_str(),
+                    local(&txt).as_str(),
+                    local(&elsewhere.join("sub")).as_str()
+                ])
+            );
+
+            // The other filters, the sort and the text apply to it.
+            let pdfs = module.pick(screen::KIND, "kind:pdf");
+            assert_eq!(row_ids(&pdfs), [local(&pdf)]);
+            module.pick(screen::KIND, "kind:any");
+            let typed = module.type_in(1, "b.t");
+            assert_eq!(row_ids(&typed), [local(&txt)]);
+            module.type_in(2, "");
+            let named = module.pick(screen::SORT, "sort:name");
+            assert_eq!(
+                row_ids(&named),
+                [
+                    local(&pdf).as_str(),
+                    local(&txt).as_str(),
+                    local(&elsewhere.join("sub")).as_str()
+                ]
+            );
+        }
+
+        #[test]
+        fn excluded_folder_under_a_root_is_walked() {
+            let env = Env::new();
+            fs::write(
+                env.config_file(),
+                "[files]\nexclude = [\"~/archive\", \"*.log\"]\n",
+            )
+            .unwrap();
+            let seed = env.touch("seed.txt");
+            let old = env.touch("archive/2020/old.pdf");
+            env.touch("archive/2020/run.log");
+            let mut module = env.start(&seed);
+            assert!(!module.indexed(&old));
+            module.push_screen();
+
+            let archive = env.home.join("archive");
+            module.pick(screen::WHERE, archive.to_str().unwrap());
+            let walked = module.walked();
+            // The exclusion of the folder chosen does not apply; the others still do.
+            assert_eq!(
+                sorted(row_ids(&walked)),
+                sorted(vec![
+                    local(&old).as_str(),
+                    local(&archive.join("2020")).as_str()
+                ])
+            );
+        }
+
+        #[test]
+        fn changing_scope_cancels_the_walk_and_drops_it() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+
+            let held = gate.lock().unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let walk = module.folder_walk().expect("a walk");
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert!(module.folder_walk().is_none(), "the screen let it go");
+            assert_eq!(row_ids(&all), [local(&seed)]);
+            drop(held);
+            wait_for("the walk to end", || walk.upgrade().is_none());
+
+            // Nothing of the old walk comes in later.
+            let later = module.refreshed();
+            assert_eq!(row_ids(&later), [local(&seed)]);
+            assert!(!later.busy);
+
+            // The same folder picked again is walked again.
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let again = module.folder_walk().expect("a walk");
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            wait_for("the walk picked over to end", || again.upgrade().is_none());
+            let walked = module.walked();
+            assert_eq!(walked.rows.len(), 3, "{:?}", row_ids(&walked));
+
+            // A new pick of another folder starts a walk of its own.
+            let other = env.tmp.path().join("other");
+            fs::create_dir_all(&other).unwrap();
+            fs::write(other.join("d.txt"), b"x").unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let first = module.folder_walk().expect("a walk");
+            module.pick(screen::WHERE, other.to_str().unwrap());
+            wait_for("the first walk to end", || first.upgrade().is_none());
+            let walked = module.walked();
+            assert_eq!(row_ids(&walked), [local(&other.join("d.txt"))]);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn unreadable_folder_shows_an_empty_view_saying_so() {
+            if crate::running_as_root() {
+                return;
+            }
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let mut module = env.start(&seed);
+            module.push_screen();
+
+            let locked = env.tmp.path().join("locked");
+            let _locked = crate::Locked::new(&locked);
+            module.pick(screen::WHERE, locked.to_str().unwrap());
+            let walked = module.walked();
+            assert!(walked.rows.is_empty(), "{:?}", row_ids(&walked));
+            assert_eq!(walked.title, "Can't read this folder");
+
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert_eq!(all.title, "Search Files");
+            assert_eq!(row_ids(&all), [local(&seed)]);
+        }
+
+        #[test]
+        fn closing_the_screen_drops_the_temporary_index() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+
+            // Closed once the walk has ended.
+            module.push_screen();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            module.walked();
+            let walk = module.folder_walk().expect("a walk");
+            module.send(ViewEvent::Closed).unwrap();
+            wait_for("the index to go", || walk.upgrade().is_none());
+
+            // Closed while it is going on.
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+            let held = gate.lock().unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let walk = module.folder_walk().expect("a walk");
+            module.send(ViewEvent::Closed).unwrap();
+            drop(held);
+            wait_for("the walk to end", || walk.upgrade().is_none());
+
+            // Opened again: back to Everywhere, with no walk.
+            let pushed = module.push_screen();
+            assert!(module.folder_walk().is_none());
+            assert!(!pushed.busy);
         }
 
         #[test]

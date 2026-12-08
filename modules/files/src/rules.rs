@@ -122,6 +122,34 @@ impl Rules {
         }
     }
 
+    /// The rules of a walk of `folder` alone (a folder chosen to search in): it is the one
+    /// root, and what leaves the folder itself out (an `exclude` path or a system folder
+    /// above it) does not apply. Everything else applies below it as in the index.
+    pub fn for_folder(&self, folder: &Path) -> Rules {
+        let mut open_system: Vec<PathBuf> = self
+            .open_system
+            .iter()
+            .filter(|root| root.starts_with(folder))
+            .cloned()
+            .collect();
+        if self.system.iter().any(|s| folder.starts_with(s)) {
+            open_system.push(folder.to_path_buf());
+        }
+        Rules {
+            roots: vec![folder.to_path_buf()],
+            cloud: Vec::new(),
+            open_system,
+            prefixes: self
+                .prefixes
+                .iter()
+                .filter(|p| !folder.starts_with(p))
+                .cloned()
+                .collect(),
+            last_package: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// The roots, the iCloud ones last.
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
@@ -254,6 +282,26 @@ mod tests {
             cloud: Vec::new(),
         };
         Rules::new(&c, Path::new("/home/u"))
+    }
+
+    #[test]
+    fn for_folder_lets_the_chosen_folder_in() {
+        let r = rules(&["*.log", "~/archive", "~/docs/old"], false);
+        let chosen = r.for_folder(Path::new("/home/u/archive/2020"));
+        assert_eq!(chosen.roots(), [PathBuf::from("/home/u/archive/2020")]);
+        assert!(!chosen.excludes(Path::new("/home/u/archive/2020/a.pdf"), false));
+        // The rest of the rules still apply below it.
+        assert!(chosen.excludes(Path::new("/home/u/archive/2020/run.log"), false));
+        assert!(chosen.excludes(Path::new("/home/u/archive/2020/.git"), true));
+        assert!(chosen.excludes(Path::new("/home/u/archive/2020/target"), true));
+        // An exclusion inside the folder chosen still applies.
+        let docs = r.for_folder(Path::new("/home/u/docs"));
+        assert!(docs.excludes(Path::new("/home/u/docs/old/x"), false));
+        assert!(!docs.excludes(Path::new("/home/u/docs/new/x"), false));
+        if cfg!(target_os = "macos") {
+            let lib = r.for_folder(Path::new("/home/u/Library/Fonts"));
+            assert!(!lib.excludes(Path::new("/home/u/Library/Fonts/a.ttf"), false));
+        }
     }
 
     #[test]

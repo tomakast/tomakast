@@ -7,8 +7,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -25,6 +25,12 @@ pub type EntryId = u32;
 
 /// The parent of a root entry (one with no indexed folder above it).
 const NO_PARENT: EntryId = EntryId::MAX;
+
+/// A walk of one folder (see [`FileIndex::walk_one_into`]) adds what it finds a batch at a
+/// time: at most this many entries per lock of its index...
+pub(crate) const WALK_BATCH: usize = 256;
+/// ...and at the latest this long after the last batch.
+const WALK_BATCH_TIME: Duration = Duration::from_millis(100);
 
 /// One file or folder. A root's name is its full path (shown as its last component or its
 /// title); every other name is one component.
@@ -115,6 +121,9 @@ impl Meta {
 
 /// A path found by the walker, before it is inserted.
 pub(crate) type Found = (PathBuf, Meta);
+
+/// A path found by a walk of one folder, with its name's match keys.
+type Named = (PathBuf, Meta, (NameKeys, Option<TextKeys>));
 
 /// What `upsert` of a path amounts to, worked out without changing the index (see
 /// [`FileIndex::plan`]).
@@ -274,6 +283,66 @@ impl FileIndex {
         drop(batch);
         index.fill_keys();
         index
+    }
+
+    /// Walks `root` alone, whatever the roots of `rules`, with the walker settings of
+    /// [`walk`](Self::walk).
+    pub fn walk_one(root: &Path, rules: &Rules) -> FileIndex {
+        let into = Mutex::new(FileIndex::default());
+        FileIndex::walk_one_into(root, rules, &into, &|| true, &mut || {});
+        into.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`walk_one`](Self::walk_one) into `into` as the walk goes: what is found goes in a
+    /// batch at a time ([`WALK_BATCH`] entries, or what came in [`WALK_BATCH_TIME`]), each
+    /// under one short lock with its match keys made before it, and `grew` is called after
+    /// each. `keep_going` is asked before every entry and every batch: once it says no,
+    /// nothing more goes in. False when `root` cannot be listed; then nothing goes in.
+    pub(crate) fn walk_one_into(
+        root: &Path,
+        rules: &Rules,
+        into: &Mutex<FileIndex>,
+        keep_going: &dyn Fn() -> bool,
+        grew: &mut dyn FnMut(),
+    ) -> bool {
+        forbid_downloads_on_this_thread();
+        if std::fs::read_dir(root).is_err() {
+            return false;
+        }
+        let mut batch: Vec<Named> = Vec::new();
+        let mut add = |batch: &mut Vec<Named>| {
+            if !keep_going() {
+                return false;
+            }
+            let mut index = into.lock().unwrap_or_else(PoisonError::into_inner);
+            for (path, meta, keys) in batch.drain(..) {
+                index.insert_named(&path, meta, keys);
+            }
+            drop(index);
+            grew();
+            true
+        };
+        let mut since = Instant::now();
+        // One walking thread, depth first: a folder comes before what is in it.
+        for entry in walker(root, rules).build() {
+            if !keep_going() {
+                return true;
+            }
+            let Ok(entry) = entry else { continue };
+            let (path, meta) = found_of(&entry);
+            let keys = NameKeys::new(shown_name(&path));
+            batch.push((path, meta, keys));
+            if batch.len() >= WALK_BATCH || since.elapsed() >= WALK_BATCH_TIME {
+                if !add(&mut batch) {
+                    return true;
+                }
+                since = Instant::now();
+            }
+        }
+        if !batch.is_empty() {
+            add(&mut batch);
+        }
+        true
     }
 
     /// The alive entries as bytes, parents first, for [`from_snapshot`](Self::from_snapshot):
@@ -734,7 +803,17 @@ impl FileIndex {
             (NO_PARENT, _) => self.titles.get(path).map(OsString::as_os_str),
             _ => None,
         };
-        let (keys, text) = NameKeys::new(title.unwrap_or(shown_name(path)));
+        let keys = NameKeys::new(title.unwrap_or(shown_name(path)));
+        self.insert_named(path, meta, keys);
+    }
+
+    /// `insert_new` with the name's keys made already.
+    fn insert_named(
+        &mut self,
+        path: &Path,
+        meta: Meta,
+        (keys, text): (NameKeys, Option<TextKeys>),
+    ) {
         if let Some(id) = self.insert_keyed(path, meta, None, keys)
             && let Some(text) = text
         {
@@ -969,6 +1048,7 @@ mod tests {
     use crate::rules::Coverage;
     use std::collections::BTreeSet;
     use std::fs;
+    use std::sync::Mutex;
 
     fn touch(p: &Path) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1034,6 +1114,79 @@ mod tests {
         assert!(!v.is_dir);
         assert_eq!(v.depth, 3);
         assert!(v.mtime > 0);
+    }
+
+    #[test]
+    fn walk_one_walks_one_folder_with_the_rules() {
+        let tmp = crate::tempdir();
+        tree(tmp.path());
+        touch(&tmp.path().join("other/z.txt"));
+        let proj = tmp.path().join("proj");
+        let idx = FileIndex::walk_one(&proj, &rules_for(tmp.path(), &[], false));
+        assert_eq!(
+            paths(&idx),
+            set(&proj, &["src", "src/main.rs"]),
+            "the repository's ignore file applies; nothing outside the folder"
+        );
+        let root = idx.id_of(&proj).unwrap();
+        assert_eq!(idx.entry(root).depth, 0);
+        assert!(idx.is_folder(&proj.join("src")));
+        // A folder chosen is walked though the index would leave it out by its name.
+        let secret = tmp.path().join(".secret");
+        let idx = FileIndex::walk_one(&secret, &rules_for(tmp.path(), &[], false));
+        assert_eq!(paths(&idx), set(&secret, &["x"]));
+    }
+
+    #[test]
+    fn walk_one_into_hands_over_batches_and_stops_when_asked() {
+        let tmp = crate::tempdir();
+        for n in 0..(WALK_BATCH * 3) {
+            touch(&tmp.path().join(format!("f{n}.txt")));
+        }
+        let rules = rules_for(tmp.path(), &[], false);
+        let into = Mutex::new(FileIndex::default());
+        let mut batches = 0;
+        let listed = FileIndex::walk_one_into(tmp.path(), &rules, &into, &|| true, &mut || {
+            batches += 1;
+        });
+        assert!(listed);
+        assert!(batches >= 3, "{batches} batches");
+        assert_eq!(into.lock().unwrap().len(), WALK_BATCH * 3 + 1);
+        // The search keys are filled as entries go in.
+        let index = into.lock().unwrap();
+        let (opened, recent) = (HashMap::new(), std::collections::HashSet::new());
+        let places = crate::names::Places {
+            home: PathBuf::from("/nonexistent-home"),
+            cloud: Vec::new(),
+        };
+        let signals = crate::search::Signals {
+            opened: &opened,
+            recent: &recent,
+            places: &places,
+            now: 0,
+        };
+        let found = crate::search::search(&index, "f17", 5, &signals);
+        assert!(!found.is_empty());
+        drop(index);
+
+        let into = Mutex::new(FileIndex::default());
+        let listed = FileIndex::walk_one_into(tmp.path(), &rules, &into, &|| false, &mut || {});
+        assert!(listed);
+        assert!(
+            into.lock().unwrap().len() < WALK_BATCH * 3 + 1,
+            "stopped early"
+        );
+
+        let gone = tmp.path().join("gone");
+        let into = Mutex::new(FileIndex::default());
+        assert!(!FileIndex::walk_one_into(
+            &gone,
+            &rules,
+            &into,
+            &|| true,
+            &mut || {}
+        ));
+        assert!(into.lock().unwrap().is_empty());
     }
 
     #[test]
