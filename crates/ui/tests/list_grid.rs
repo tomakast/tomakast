@@ -817,3 +817,127 @@ fn a_refresh_keeps_the_scroll_offset(cx: &mut TestAppContext) {
     assert!(first.top() >= area.top(), "{first:?} in {area:?}");
     assert_eq!(enter(cx, &core, &events), "r0");
 }
+
+/// A real 8x4 PNG, written once per test process.
+fn png() -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("tomakast-list-grid-{}.png", std::process::id()));
+    if !path.exists() {
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([200, 80, 40, 255]))
+            .save(&path)
+            .unwrap();
+    }
+    path
+}
+
+/// The same PNG twice: as a type icon (no aspect), and as a thumbnail (aspect 2).
+fn push_icon_and_thumbnail() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = pictures(&[None, Some(2.0)]);
+    for row in &mut rows {
+        row.icon = Some(Icon::File(png()));
+    }
+    push(ListLayout::Justified, rows)
+}
+
+fn bounds_of(cx: &mut TestAppContext, id: (&'static str, usize)) -> Option<Rect> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(gpui_kit::ElementId::from(id))
+            .map(|e| e.bounds())
+    })
+    .unwrap()
+}
+
+/// A type icon is drawn at its size, centred on its tile; only a thumbnail fills the tile.
+#[gpui_kit::test]
+fn only_a_thumbnail_fills_its_tile(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_icon_and_thumbnail).with_view_events(nothing),
+    );
+    let tiles = tiles_in_order(cx);
+    assert_eq!(
+        bounds_of(cx, ("tile-picture", 0)),
+        None,
+        "no picture for an icon"
+    );
+    let icon = bounds_of(cx, ("tile-icon", 0)).expect("the icon, centred");
+    assert!(near(icon.size.width, gpui_kit::px(64.)), "{icon:?}");
+    assert!(near(icon.size.height, gpui_kit::px(64.)), "{icon:?}");
+    assert!(
+        near(icon.center().x, tiles[0].center().x),
+        "{icon:?} in {:?}",
+        tiles[0]
+    );
+    assert!(
+        near(icon.center().y, tiles[0].center().y),
+        "{icon:?} in {:?}",
+        tiles[0]
+    );
+
+    assert_eq!(
+        bounds_of(cx, ("tile-icon", 1)),
+        None,
+        "no icon for a thumbnail"
+    );
+    let picture = bounds_of(cx, ("tile-picture", 1)).expect("the thumbnail");
+    assert!(near(picture.size.width, tiles[1].size.width), "{picture:?}");
+    assert!(
+        near(picture.size.height, tiles[1].size.height),
+        "{picture:?}"
+    );
+    assert!(near(picture.origin.x, tiles[1].origin.x), "{picture:?}");
+    assert!(near(picture.origin.y, tiles[1].origin.y), "{picture:?}");
+}
+
+/// 30 squares in Rows.
+fn push_thirty() -> anyhow::Result<Vec<Effect>> {
+    push(ListLayout::Justified, pictures(&[Some(1.0); 30]))
+}
+
+/// Answers a chosen action with the same 30 rows, the first five now wide panoramas that
+/// take a row each, as thumbnails arriving do.
+fn widen_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    match event {
+        ViewEvent::QueryChanged { revision, .. } => {
+            REVISION.store(revision, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut aspects = [Some(1.0); 30];
+            aspects[..5].fill(Some(3.0));
+            let mut update = list(ListLayout::Justified, pictures(&aspects));
+            update.id = view.clone();
+            update.revision = REVISION.load(Ordering::SeqCst);
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+/// A selected tile in view that a refresh moves out of view is followed.
+#[gpui_kit::test]
+fn a_refresh_follows_a_selected_tile_in_view(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_thirty).with_view_events(widen_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    let area = tiles_area(cx);
+    tiles_in_order(cx);
+    press(cx, "down");
+    let selected = enter(cx, &core, &events);
+    let ix: usize = selected[1..].parse().unwrap();
+    let tiles = tiles_in_order(cx);
+    let tile = tiles[ix];
+    // The panoramas put it further below the first tile than the area is tall.
+    assert!(
+        tile.bottom() - tiles[0].top() > area.size.height,
+        "{selected}: {tile:?} under {:?}",
+        tiles[0]
+    );
+    assert!(
+        tile.top() >= area.top() && tile.bottom() <= area.bottom(),
+        "{tile:?} in {area:?}"
+    );
+}

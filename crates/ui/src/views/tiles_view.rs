@@ -62,6 +62,30 @@ impl TilesState {
         let placed = placed.as_ref().filter(|tiles| tiles.len() == count)?;
         Some(tiles::step(placed, arrangement, from, to))
     }
+
+    /// Whether tile `ix`, as last placed, shows at least in part at the current scroll; also
+    /// when nothing is placed or laid out yet (it is about to be shown).
+    pub(crate) fn shows(&self, ix: usize) -> bool {
+        let placed = self.placed.borrow();
+        let Some(&tile) = placed.as_ref().and_then(|tiles| tiles.get(ix)) else {
+            return true;
+        };
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        viewport <= 0.
+            || in_view(
+                f32::from(self.scroll.offset().y),
+                tile,
+                viewport,
+                theme::VIEW_PADDING,
+            )
+    }
+}
+
+/// Whether any of `tile`, below the area's `padding`, is within the `viewport` scrolled to
+/// `offset` (negative, going down).
+fn in_view(offset: f32, tile: Tile, viewport: f32, padding: f32) -> bool {
+    let top = padding + tile.y;
+    top + tile.h > -offset && top < -offset + viewport
 }
 
 /// The scroll offset (negative, going down) that shows `tile` whole with the area's
@@ -87,15 +111,16 @@ fn ring_color(palette: &Palette) -> Hsla {
     palette.text
 }
 
-/// Tile `ix` of the view: its picture filling it, else its icon centred on the panel's tile
-/// fill; a ring when selected, and over it the cloud mark on its corner for a file not
+/// Tile `ix` of the view: its thumbnail filling it (a row with an aspect: the files module
+/// gives one only with a thumbnail), else its icon (a type icon too) centred on the panel's
+/// tile fill; a ring when selected, and over it the cloud mark on its corner for a file not
 /// downloaded.
 fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -> AnyElement {
     let (icon, in_cloud) = match &row.icon {
         Some(Icon::InCloud(inner)) => (Some(&**inner), true),
         icon => (icon.as_ref(), false),
     };
-    let symbol = |icon: Option<&Icon>, title: &str, palette: &Palette| {
+    let symbol = move |icon: Option<&Icon>, title: &str, palette: &Palette| {
         let spec = IconSpec {
             icon,
             monogram: title,
@@ -105,12 +130,19 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
             .flex()
             .items_center()
             .justify_center()
-            .child(views::icon_element(spec, theme::IMAGE_SIZE, palette))
+            .child(
+                div()
+                    .id(("tile-icon", ix))
+                    .test_support()
+                    .flex_none()
+                    .size(px(theme::IMAGE_SIZE))
+                    .child(views::icon_element(spec, theme::IMAGE_SIZE, palette)),
+            )
             .into_any_element()
     };
     let face = match icon {
         // Sized and fitted here: left to itself an image takes its own aspect ratio.
-        Some(Icon::File(path)) => {
+        Some(Icon::File(path)) if row.aspect.is_some() => {
             let (title, palette) = (row.title.clone(), palette.clone());
             img(path.clone())
                 .flex_none()
@@ -119,6 +151,8 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
                 .object_fit(ObjectFit::Cover)
                 .rounded(px(theme::TILE_IMAGE_RADIUS))
                 .with_fallback(move || symbol(None, &title, &palette))
+                .id(("tile-picture", ix))
+                .test_support()
                 .into_any_element()
         }
         icon => symbol(icon, &row.title, palette),
@@ -215,7 +249,7 @@ pub(crate) fn render(
         .collect();
     let height = tiles::height(&placed);
     state.placed.replace(Some(placed));
-    div()
+    let area = div()
         .id("list-tiles")
         .test_support()
         .track_scroll(&state.scroll)
@@ -232,8 +266,8 @@ pub(crate) fn render(
                 .w_full()
                 .h(px(height))
                 .children(children),
-        )
-        .into_any_element()
+        );
+    views::with_image_cache("list-tiles-images", area)
 }
 
 #[cfg(test)]
@@ -247,6 +281,16 @@ mod tests {
             w: 10.,
             h,
         }
+    }
+
+    #[test]
+    fn a_tile_is_in_view_while_any_of_it_shows() {
+        // The viewport shows 100 .. 400 of the content; the tile is 16 below its `y`.
+        assert!(in_view(-100., at(100., 50.), 300., 16.));
+        assert!(in_view(-100., at(40., 50.), 300., 16.), "its bottom part");
+        assert!(in_view(-100., at(380., 50.), 300., 16.), "its top part");
+        assert!(!in_view(-100., at(30., 50.), 300., 16.), "above");
+        assert!(!in_view(-100., at(384., 50.), 300., 16.), "below");
     }
 
     #[test]

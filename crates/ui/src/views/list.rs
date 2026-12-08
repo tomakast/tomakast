@@ -152,6 +152,9 @@ impl ListState {
     /// stays at its index, clamped to the new length (the first row when `keep` is `None`).
     pub(crate) fn refilter(&mut self, view: &ListView, query: &str, keep: Option<&str>) {
         debug_assert_eq!(self.row_keys.len(), view.rows.len());
+        // Whether the user was looking at the selected tile of Rows or Columns, before the
+        // rows change under it.
+        let watched = self.tiles.shows(self.selected);
         // An update may switch the layout; the tiles placed for another layout are stale.
         if self.layout != view.layout {
             self.tiles.forget();
@@ -201,9 +204,10 @@ impl ListState {
         if kept.is_none() {
             self.reset_detail_scroll();
         }
-        // Rows and Columns refreshed for the same query (a thumbnail arrived) stay where the
-        // user scrolled to; a new query shows its first tile.
-        if keep.is_none() || !self.shows_pictures() {
+        // Rows and Columns refreshed for the same query (a thumbnail arrived) follow the
+        // selected tile only when it was in view, so a user who scrolled away stays there; a
+        // new query shows its first tile, and a selection that moved shows too.
+        if keep.is_none() || kept.is_none() || watched || !self.shows_pictures() {
             self.scroll_to_selected(ScrollStrategy::Top);
         }
     }
@@ -405,7 +409,7 @@ fn render_grid(
                 // The last row is padded, so its tiles are as wide as the others.
                 .children((rows.len()..columns).map(|_| views::grid::filler()))
         });
-    div()
+    let grid = div()
         .id("list-grid")
         .test_support()
         .track_scroll(&state.grid_scroll)
@@ -417,8 +421,8 @@ fn render_grid(
         .p(px(theme::VIEW_PADDING))
         .text_size(theme::text(theme::BODY_TEXT_SIZE))
         .overflow_y_scroll()
-        .children(tile_rows)
-        .into_any_element()
+        .children(tile_rows);
+    views::with_image_cache("list-grid-images", grid)
 }
 
 /// The body of a list view: its rows and detail pane, or its tiles.

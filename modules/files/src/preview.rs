@@ -3,11 +3,11 @@
 //!
 //! An image is shown as a PNG rendition the `tomakast-raster` helper shrinks, under the
 //! thumbnailer's bounds, into `<data_dir>/previews`; text (by MIME type) as its first
-//! 200 KiB; a folder as its entries; a PDF or video as the freedesktop `x-large` (else `large`)
-//! thumbnail the grid or another app made; anything else, or a file not downloaded, as its type icon (the presenter
-//! adds the size and dates). Files are opened as the thumbnailer opens them
-//! ([`open_regular`](crate::thumbs::open_regular)): never through a link, never a FIFO or a
-//! device.
+//! 200 KiB; a folder as its entries; a PDF or video as the freedesktop `x-large` (else
+//! `large`) thumbnail the screen's tiles or another app made; anything else, or a file not
+//! downloaded, as its type icon (the presenter adds the size and dates). Files are opened as
+//! the thumbnailer opens them ([`open_regular`](crate::thumbs::open_regular)): never through a
+//! link, never a FIFO or a device.
 
 // The module answers previews on Linux only; the tests run on macOS too.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]

@@ -1,8 +1,8 @@
-//! Thumbnails of the grid: read from the freedesktop cache other apps share
-//! (`$XDG_CACHE_HOME/thumbnails/{x-large,large,normal}`, named by the MD5 of the file's URI, valid
-//! while their `Thumb::MTime` is the file's modification time), and made in the background
-//! for images that have none, into `x-large` (512 px), so other apps reuse them (Linux). A
-//! `large` or `normal` one is shown too, until ours is made.
+//! Thumbnails of the Grid, Rows and Columns layouts: read from the freedesktop cache other
+//! apps share (`$XDG_CACHE_HOME/thumbnails/{x-large,large,normal}`, named by the MD5 of the
+//! file's URI, valid while their `Thumb::MTime` is the file's modification time), and made in
+//! the background for images that have none, into `x-large` (512 px), so other apps reuse
+//! them (Linux). A `large` or `normal` one is shown too, until ours is made.
 //!
 //! On macOS the system makes them (QuickLook, [`tomakast_platform::thumbnails`]), for every
 //! type it can, into the module's own cache: one folder of `<md5 of the path>-<mtime>-512.png`,
@@ -38,11 +38,12 @@ const JOB_LIMIT: Duration = Duration::from_secs(5);
 /// The module's own cache (macOS) is kept under this many bytes.
 const CACHE_CAP: u64 = 300 * 1024 * 1024;
 /// The cache is pruned again after this many thumbnails are made, so that it stays bounded
-/// while the daemon runs (each is up to a few hundred KB at 512 px).
-const PRUNE_EVERY: usize = 500;
+/// while the daemon runs: at 512 px each is 200-400 KB, so it grows past [`CACHE_CAP`] by
+/// at most about 50 MB between prunes.
+const PRUNE_EVERY: usize = 125;
 
 /// Decodes an image file's bytes into the pixels of its thumbnail, at most `max_side` on a
-/// side (Linux; macOS asks the system): [`SIZE`] for the grid, larger for the preview.
+/// side (Linux; macOS asks the system): [`SIZE`] for the screen's tiles, larger for the preview.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) trait Decode: Send {
     fn thumbnail(

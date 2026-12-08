@@ -18,8 +18,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StyledImage as _, TestSupportExt as _, Window, div, image_cache, img,
+    prelude::FluentBuilder as _, px, retain_all, rgb, svg,
 };
 use tomakast_core::{Accessory, DetailField, Icon, View};
 
@@ -410,6 +410,20 @@ fn tinted_icon_element(
                 .into_any_element()
         }
     }
+}
+
+/// `body`, filling its parent's column, under its own image cache `id`: the images it draws
+/// are decoded once and kept while it is drawn, and released when it no longer is (another
+/// layout or screen). Without one, an image stays in the app's asset cache for the daemon's
+/// life, which a screen of hundreds of thumbnails must not do.
+pub(crate) fn with_image_cache(id: &'static str, body: impl gpui_kit::IntoElement) -> AnyElement {
+    image_cache(retain_all(id))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(body)
+        .into_any_element()
 }
 
 /// The cloud mark of a file not downloaded, `size` square, at its parent's bottom-right
