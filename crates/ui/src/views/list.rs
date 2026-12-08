@@ -201,7 +201,11 @@ impl ListState {
         if kept.is_none() {
             self.reset_detail_scroll();
         }
-        self.scroll_to_selected(ScrollStrategy::Top);
+        // Rows and Columns refreshed for the same query (a thumbnail arrived) stay where the
+        // user scrolled to; a new query shows its first tile.
+        if keep.is_none() || !self.shows_pictures() {
+            self.scroll_to_selected(ScrollStrategy::Top);
+        }
     }
 
     pub(crate) fn selected_row<'v>(&self, view: &'v ListView) -> Option<&'v ListRow> {

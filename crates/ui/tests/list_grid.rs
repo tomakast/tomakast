@@ -752,3 +752,68 @@ fn arrows_move_right_after_a_refresh(cx: &mut TestAppContext) {
     press(cx, "right");
     assert_eq!(enter(cx, &core, &events), "r1");
 }
+
+/// Answers a chosen action with the same 60 squares as [`push_many`], as a thumbnail arriving
+/// does, at the current revision.
+fn refresh_many_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    match event {
+        ViewEvent::QueryChanged { revision, .. } => {
+            REVISION.store(revision, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut update = list(ListLayout::Justified, pictures(&[Some(1.0); 60]));
+            update.id = view.clone();
+            update.revision = REVISION.load(Ordering::SeqCst);
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+/// Scrolls the tiles by `dy` with the wheel (negative: down), then draws a frame.
+fn wheel(cx: &mut TestAppContext, dy: f32) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        use gpui_kit::InputEvent as _;
+        let scroll = gpui_kit::ScrollEvent {
+            position: window.find("list-tiles").bounds().center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(0.),
+                gpui_kit::px(dy),
+            )),
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// A refresh with the same query stays where the user scrolled to; a new query shows the
+/// first tile.
+#[gpui_kit::test]
+fn a_refresh_keeps_the_scroll_offset(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_many).with_view_events(refresh_many_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    let area = tiles_area(cx);
+    wheel(cx, -600.);
+    let scrolled = tiles_in_order(cx)[0].top();
+    assert!(
+        scrolled < area.top(),
+        "the wheel scrolled down: {scrolled:?}"
+    );
+
+    // The selection (r0) is out of view; the refresh keeps the offset.
+    assert_eq!(enter(cx, &core, &events), "r0");
+    assert_eq!(tiles_in_order(cx)[0].top(), scrolled);
+
+    // A new query selects the first tile, and shows it.
+    type_text(cx, &core, "a");
+    let first = tiles_in_order(cx)[0];
+    assert!(first.top() >= area.top(), "{first:?} in {area:?}");
+    assert_eq!(enter(cx, &core, &events), "r0");
+}

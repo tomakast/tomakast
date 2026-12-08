@@ -88,7 +88,8 @@ fn ring_color(palette: &Palette) -> Hsla {
 }
 
 /// Tile `ix` of the view: its picture filling it, else its icon centred on the panel's tile
-/// fill; the cloud mark on its corner for a file not downloaded, and a ring when selected.
+/// fill; a ring when selected, and over it the cloud mark on its corner for a file not
+/// downloaded.
 fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -> AnyElement {
     let (icon, in_cloud) = match &row.icon {
         Some(Icon::InCloud(inner)) => (Some(&**inner), true),
@@ -140,12 +141,6 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
         .items_center()
         .justify_center()
         .child(face)
-        .when(in_cloud, |tile| {
-            tile.child(views::cloud_mark(
-                theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
-                palette,
-            ))
-        })
         .when(selected, |tile| {
             tile.child(
                 div()
@@ -155,6 +150,13 @@ fn tile(ix: usize, row: &ListRow, at: Tile, selected: bool, palette: &Palette) -
                     .border(px(theme::FOCUS_RING_WIDTH))
                     .border_color(ring_color(palette)),
             )
+        })
+        // Over the ring, which would cut through its disc at the shared corner.
+        .when(in_cloud, |tile| {
+            tile.child(views::cloud_mark(
+                theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
+                palette,
+            ))
         })
         .into_any_element()
 }
