@@ -1,6 +1,6 @@
 //! The filters and sort of Search Files: their model, the test an entry must pass, the strict
 //! text match used under a sort other than relevance, and the button labels.
-#![allow(dead_code)] // used by Task 3
+#![allow(dead_code)] // the screen does not use all of it yet
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -185,8 +185,13 @@ pub(crate) fn passes(
     package: impl FnOnce() -> bool,
     clock: &Clock,
 ) -> bool {
-    let f = &f.normalized();
-    if f.size != SizeFilter::Any && e.is_dir {
+    // Only the `Copy` parts are normalised: no allocation per entry.
+    let size = f.size.normalized();
+    let date = DateFilter {
+        range: f.date.range.normalized(),
+        ..f.date
+    };
+    if size != SizeFilter::Any && e.is_dir {
         return false;
     }
     if let KindFilter::Is(kind) = f.kind {
@@ -203,7 +208,7 @@ pub(crate) fn passes(
             return false;
         }
     }
-    date_passes(&f.date, e, clock) && size_passes(f.size, e.size)
+    date_passes(&date, e, clock) && size_passes(size, e.size)
 }
 
 fn date_passes(d: &DateFilter, e: &EntryView, clock: &Clock) -> bool {
@@ -249,9 +254,13 @@ fn size_passes(s: SizeFilter, size: u64) -> bool {
 }
 
 /// A character as the strict match compares it: Latin-normalized and lowercased, one for one
-/// (the matcher's own folding).
+/// (the matcher's own folding), and `ё` as `е`: the matcher's Latin normalisation leaves it,
+/// but a layout reading of `jnxtn` is `отчет`, which must find `отчёт`.
 fn fold_char(c: char) -> char {
-    to_lower_case(normalize(c))
+    match to_lower_case(normalize(c)) {
+        'ё' => 'е',
+        c => c,
+    }
 }
 
 /// The words of a query: split at spaces, folded.
@@ -424,6 +433,8 @@ fn day_label(d: NaiveDate) -> String {
 
 /// The text of a filter bar button.
 pub(crate) fn label(button: Button, f: &Filters) -> String {
+    // The Date button shows the raw switch, so it agrees with the menu's.
+    let field = f.date.field;
     let f = &f.normalized();
     match button {
         Button::Where => match &f.where_ {
@@ -460,7 +471,7 @@ pub(crate) fn label(button: Button, f: &Filters) -> String {
                     to: Some(b),
                 } => format!("Until {}", day_label(b)),
             };
-            match f.date.field {
+            match field {
                 DateField::Modified => range,
                 DateField::Created => format!("Created: {range}"),
             }
@@ -740,6 +751,9 @@ mod tests {
         assert_eq!(l(Button::Sort, &sort(SortKey::Name, true)), "Name Z–A");
         let created = date_filter(DateRange::Last7, DateField::Created);
         assert_eq!(l(Button::Date, &created), "Created: Last 7 days");
+        let created_any = date_filter(DateRange::Any, DateField::Created);
+        assert_eq!(l(Button::Date, &created_any), "Created: Any time");
+        assert!(created_any.is_default());
         let custom = date_filter(
             DateRange::Custom {
                 from: Some(ymd(2026, 3, 12)),

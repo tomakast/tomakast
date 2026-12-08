@@ -9,9 +9,10 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use nucleo_matcher::chars::{graphemes, normalize, to_lower_case};
@@ -21,8 +22,14 @@ use tomakast_core::{
     Matcher, Pattern, ReadingKind, Scripts, TextKeys, is_hidden_char, skeleton, skeleton_alts,
 };
 
+use crate::filter::{
+    Clock, DateField, Filters, Sort, SortKey, Where, natural_cmp, passes, strict_match,
+    strict_words,
+};
+use crate::icloud::CloudRoot;
 use crate::index::{Entry, EntryId, FileIndex};
 use crate::names::{Places, display_name, slashed};
+use crate::shown_as_file;
 
 /// What lifts a result besides its match.
 pub struct Signals<'a> {
@@ -250,21 +257,225 @@ fn split(query: &str) -> (Option<&str>, &str) {
 /// The best `limit` entries whose name matches `query`, best first. A blank query lists
 /// [`recent`].
 pub fn search(index: &FileIndex, query: &str, limit: usize, signals: &Signals) -> Vec<Found> {
+    run(index, query, limit, signals, None)
+}
+
+/// Where a search looks: an entry's path must lie under one of `prefixes` (any, when there are
+/// none) and under none of `exclude`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scope {
+    prefixes: Vec<PathBuf>,
+    exclude: Vec<PathBuf>,
+}
+
+impl Scope {
+    /// The scope of a `Where`. Everywhere is empty (no test); Home is the home folder minus the
+    /// iCloud roots; iCloud is the iCloud roots. A root or a chosen folder carries its path.
+    #[allow(dead_code)] // the screen calls it in a later task
+    pub(crate) fn of(
+        where_: &Where,
+        _roots: &[PathBuf],
+        cloud: &[CloudRoot],
+        home: &Path,
+    ) -> Scope {
+        let cloud_paths = || cloud.iter().map(|r| r.path.clone()).collect();
+        match where_ {
+            Where::Everywhere => Scope::default(),
+            Where::Home => Scope {
+                prefixes: vec![home.to_path_buf()],
+                exclude: cloud_paths(),
+            },
+            Where::ICloud => Scope {
+                prefixes: cloud_paths(),
+                exclude: Vec::new(),
+            },
+            Where::Root(p) | Where::Folder(p) => Scope {
+                prefixes: vec![p.clone()],
+                exclude: Vec::new(),
+            },
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.prefixes.is_empty() && self.exclude.is_empty()
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
+            && !self.exclude.iter().any(|p| path.starts_with(p))
+    }
+}
+
+/// The filters and sort of a search, ready for the scan.
+struct Ctx<'a> {
+    /// The filters without Where (that is the scope's), so testing an entry clones nothing.
+    filters: Filters,
+    scope: &'a Scope,
+    clock: &'a Clock,
+    sort: Sort,
+    /// The date a date sort reads: the Modified/Created switch as set.
+    date_field: DateField,
+}
+
+impl Ctx<'_> {
+    /// Whether the entry passes the kind, date and size filters (and a size sort's leaving
+    /// out of folders and packages).
+    fn admits(&self, index: &FileIndex, id: EntryId, e: &Entry) -> bool {
+        if self.sort.key == SortKey::Size && e.is_dir {
+            return false;
+        }
+        let package = || shown_as_file(&index.path(id), true, e.cloud);
+        passes(&self.filters, &index.entry(id), package, self.clock)
+    }
+}
+
+/// The words of a query as the strict text match reads them, one set per reading.
+struct Strict {
+    typed: Vec<String>,
+    layouts: Vec<(Scripts, Vec<String>)>,
+    skeleton: Option<(Scripts, Vec<String>)>,
+}
+
+impl Strict {
+    fn new(text: &str, q: &Query) -> Strict {
+        Strict {
+            typed: strict_words(text),
+            layouts: q
+                .pattern
+                .readings()
+                .iter()
+                .filter(|r| r.kind == ReadingKind::Layout)
+                .map(|r| (r.script, strict_words(&r.text)))
+                .collect(),
+            skeleton: q
+                .skeleton
+                .map(|(script, _)| (script, strict_words(&skeleton(text)))),
+        }
+    }
+
+    /// Whether some reading of the query is found in the name.
+    fn matches(&self, text: &str, k: &NameKeys) -> bool {
+        strict_match(&self.typed, text)
+            || self
+                .layouts
+                .iter()
+                .any(|(s, words)| k.scripts().contains(*s) && strict_match(words, text))
+            || self.skeleton.as_ref().is_some_and(|(script, words)| {
+                k.scripts().union(*script) != *script
+                    && (strict_match(words, &skeleton(text))
+                        || skeleton_alts(text).iter().any(|a| strict_match(words, a)))
+            })
+    }
+}
+
+/// A candidate: what it is ordered by, then its relevance, then its id.
+#[derive(Clone, Copy)]
+struct Hit {
+    key: i64,
+    rel: u32,
+    id: EntryId,
+}
+
+/// The `limit` first of `hits` in `order`; sorted.
+fn pick(mut hits: Vec<Hit>, limit: usize, order: impl Fn(&Hit, &Hit) -> Ordering) -> Vec<Hit> {
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit - 1, &order);
+        hits.truncate(limit);
+    }
+    hits.sort_unstable_by(order);
+    hits
+}
+
+/// Like [`search`], with the filters and sort of the Search Files screen. Under Relevance the
+/// text is matched as `search` does; under another sort every word must be found in the name
+/// (see [`strict_match`]) and rows are ordered by the sort, ties by relevance. With the
+/// default filters it is `search`.
+#[allow(dead_code)] // the screen calls it in a later task
+pub(crate) fn search_with(
+    index: &FileIndex,
+    query: &str,
+    filters: &Filters,
+    limit: usize,
+    signals: &Signals,
+    scope: &Scope,
+    clock: &Clock,
+) -> Vec<Found> {
+    if filters.is_default() && scope.is_empty() {
+        return search(index, query, limit, signals);
+    }
+    let blank = {
+        let (parent, name) = split(query);
+        parent.is_none() && name.trim().is_empty()
+    };
+    // An empty field under Relevance lists the newest.
+    let sort = match filters.sort {
+        Sort {
+            key: SortKey::Relevance,
+            ..
+        } if blank => Sort {
+            key: SortKey::Date,
+            reversed: false,
+        },
+        s => s,
+    };
+    let ctx = Ctx {
+        filters: Filters {
+            where_: Where::Everywhere,
+            ..filters.clone()
+        },
+        scope,
+        clock,
+        sort,
+        date_field: filters.date.field,
+    };
+    run(index, query, limit, signals, Some(&ctx))
+}
+
+fn run(
+    index: &FileIndex,
+    query: &str,
+    limit: usize,
+    signals: &Signals,
+    ctx: Option<&Ctx>,
+) -> Vec<Found> {
     if limit == 0 {
         return Vec::new();
     }
     let (parent_part, name_part) = split(query);
-    if parent_part.is_none() && name_part.trim().is_empty() {
+    let blank = parent_part.is_none() && name_part.trim().is_empty();
+    if blank && ctx.is_none() {
         return recent(index, limit, signals);
     }
     let scripts = index.scripts();
     let (name_q, parent_q) = MATCHER.with_borrow_mut(|m| {
-        let name_q = Query::new(name_part, scripts, m);
+        let name_q = (!blank).then(|| Query::new(name_part, scripts, m));
         let parent_q = parent_part.map(|p| Pattern::across(p, scripts, m));
         (name_q, parent_q)
     });
-    let lifts = lifts(index, signals);
-    let hits: Vec<(u32, EntryId)> = index
+    let sort = ctx.map_or(Sort::default(), |c| c.sort);
+    let strict = (!blank && sort.key != SortKey::Relevance)
+        .then(|| name_q.as_ref().map(|q| Strict::new(name_part, q)))
+        .flatten();
+    let parent_words = strict.as_ref().and(parent_part).map(strict_words);
+    let lifts = if blank {
+        HashMap::new()
+    } else {
+        lifts(index, signals)
+    };
+    // Name needs the names, so its order reads them from the index.
+    let order = |a: &Hit, b: &Hit| {
+        if sort.key != SortKey::Name {
+            return by_key(a, b);
+        }
+        let entry = |h: &Hit| &index.entries()[h.id as usize];
+        let text = |h: &Hit| match_text(index.name(entry(h)));
+        let ord = natural_cmp(&text(a), &text(b));
+        let ord = if sort.reversed { ord.reverse() } else { ord };
+        ord.then(b.rel.cmp(&a.rel))
+            .then_with(|| index.name(entry(a)).cmp(index.name(entry(b))))
+            .then(a.id.cmp(&b.id))
+    };
+    let hits: Vec<Hit> = index
         .entries()
         .par_chunks(CHUNK)
         .enumerate()
@@ -273,35 +484,110 @@ pub fn search(index: &FileIndex, query: &str, limit: usize, signals: &Signals) -
                 let mut parents: HashMap<EntryId, Option<u32>> = HashMap::new();
                 let mut out = Vec::new();
                 for (i, e) in chunk.iter().enumerate() {
-                    if !e.alive || !name_q.reaches(&e.keys) {
+                    if !e.alive {
                         continue;
                     }
                     let id = (c * CHUNK + i) as EntryId;
-                    let text = match_text(index.name(e));
-                    let kept = || index.text_keys(id);
-                    let Some(mut score) = name_q.score(m, &text, &e.keys, kept) else {
+                    if ctx.is_some_and(|cx| !cx.admits(index, id, e)) {
                         continue;
+                    }
+                    if name_q.as_ref().is_some_and(|q| !q.reaches(&e.keys)) {
+                        continue;
+                    }
+                    let text = name_q.as_ref().map(|_| match_text(index.name(e)));
+                    if let (Some(st), Some(text)) = (&strict, &text)
+                        && !st.matches(text, &e.keys)
+                    {
+                        continue;
+                    }
+                    if let Some(cx) = ctx
+                        && !cx.scope.is_empty()
+                        && !cx.scope.contains(&index.path(id))
+                    {
+                        continue;
+                    }
+                    let mut score = 0;
+                    if let (Some(q), Some(text)) = (&name_q, &text) {
+                        let kept = || index.text_keys(id);
+                        match q.score(m, text, &e.keys, kept) {
+                            Some(s) => score = s,
+                            None if strict.is_some() => {}
+                            None => continue,
+                        }
+                    }
+                    let parent_of = |m: &mut Matcher| match (&parent_words, &parent_q) {
+                        (Some(words), _) => {
+                            let shown = signals.places.shown_parent(&index.path(id));
+                            strict_match(words, &shown).then_some(0)
+                        }
+                        (None, Some(pq)) => parent_score(m, pq, index, id, signals.places),
+                        (None, None) => Some(0),
                     };
-                    if let Some(pq) = &parent_q {
-                        let parent_score =
-                            |m: &mut Matcher| parent_score(m, pq, index, id, signals.places);
+                    if parent_q.is_some() {
                         let s = match e.parent() {
-                            Some(p) => *parents.entry(p).or_insert_with(|| parent_score(m)),
-                            None => parent_score(m),
+                            Some(p) => *parents.entry(p).or_insert_with(|| parent_of(m)),
+                            None => parent_of(m),
                         };
                         let Some(s) = s else { continue };
                         score += s / PARENT_SHARE;
                     }
-                    out.push((ranked(score, lift(e, id, &lifts, signals.now)), id));
+                    let rel = if blank {
+                        0
+                    } else {
+                        ranked(score, lift(e, id, &lifts, signals.now))
+                    };
+                    let key = match sort.key {
+                        SortKey::Relevance => i64::from(rel),
+                        SortKey::Name => 0,
+                        SortKey::Date => {
+                            let t = match ctx.map(|cx| cx.date_field) {
+                                Some(DateField::Created) => e.created,
+                                _ => e.mtime,
+                            };
+                            if sort.reversed { !t } else { t }
+                        }
+                        SortKey::Size => {
+                            let n = e.size.min(i64::MAX as u64) as i64;
+                            if sort.reversed { !n } else { n }
+                        }
+                    };
+                    let rel = if sort.key == SortKey::Relevance {
+                        0
+                    } else {
+                        rel
+                    };
+                    out.push(Hit { key, rel, id });
                 }
-                out
+                pick(out, limit, order)
             })
         })
         .collect();
-    best(hits, limit)
-        .into_iter()
-        .map(|(score, id)| Found { id, score })
+    let hits = pick(hits, limit, order);
+    if sort.key == SortKey::Relevance {
+        return hits
+            .into_iter()
+            .map(|h| Found {
+                id: h.id,
+                score: h.key as u32,
+            })
+            .collect();
+    }
+    let n = hits.len() as u32;
+    hits.into_iter()
+        .enumerate()
+        .map(|(i, h)| Found {
+            id: h.id,
+            score: n - i as u32,
+        })
         .collect()
+}
+
+/// Key first (bigger leads), then relevance, then the lower id.
+fn by_key(a: &Hit, b: &Hit) -> Ordering {
+    b.key
+        .cmp(&a.key)
+        .then(b.rel.cmp(&a.rel))
+        .then(a.id.cmp(&b.id))
 }
 
 /// The score of the folder an entry lies in, shown as in subtitles (`~/x/y`, `iCloud Drive ›
@@ -1029,5 +1315,420 @@ mod tests {
             matched_queries += usize::from(!want.is_empty());
         }
         assert_eq!(matched_queries, QUERIES.len());
+    }
+
+    // ---- filters and sort ----
+
+    use crate::filter::{DateFilter, DateRange, KindFilter, SizeFilter};
+    use crate::index::Meta;
+    use crate::kinds::FileKind;
+
+    fn clock() -> Clock {
+        Clock {
+            now: NOW,
+            utc_offset: 0,
+        }
+    }
+
+    /// (path, is_dir, mtime, size, created)
+    type Spec<'a> = (&'a str, bool, i64, u64, Option<i64>);
+
+    /// An index built in memory from specs; every parent folder is listed before its files.
+    fn mem_index(specs: &[Spec]) -> FileIndex {
+        let mut idx = FileIndex::default();
+        let found: Vec<(PathBuf, Meta)> = specs
+            .iter()
+            .map(|&(p, is_dir, mtime, size, created)| {
+                (
+                    PathBuf::from(p),
+                    Meta {
+                        is_dir,
+                        mtime,
+                        size,
+                        created,
+                        cloud: false,
+                    },
+                )
+            })
+            .collect();
+        idx.insert_found(&found);
+        idx
+    }
+
+    fn file(p: &str, mtime: i64) -> Spec<'_> {
+        (p, false, mtime, 10, Some(mtime))
+    }
+
+    fn sorted(key: SortKey, reversed: bool) -> Filters {
+        Filters {
+            sort: Sort { key, reversed },
+            ..Filters::default()
+        }
+    }
+
+    fn run_with(idx: &FileIndex, q: &str, f: &Filters, scope: &Scope) -> Vec<PathBuf> {
+        let sig = Sig::new(Path::new("/r"));
+        paths(
+            idx,
+            &search_with(idx, q, f, 100, &sig.get(), scope, &clock()),
+        )
+    }
+
+    fn names(idx: &FileIndex, q: &str, f: &Filters) -> Vec<String> {
+        run_with(idx, q, f, &Scope::default())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn default_filters_equal_search() {
+        let tmp = crate::tempdir();
+        for n in generated_names(300) {
+            touch(&tmp.path().join("d").join(n));
+        }
+        let idx = index_of(tmp.path());
+        let sig = Sig::new(tmp.path());
+        for q in ["fire", "otchet", "jnxtn", "proj/", ""] {
+            let want = search(&idx, q, 20, &sig.get());
+            let got = search_with(
+                &idx,
+                q,
+                &Filters::default(),
+                20,
+                &sig.get(),
+                &Scope::default(),
+                &clock(),
+            );
+            assert_eq!(got, want, "query {q:?}");
+        }
+    }
+
+    #[test]
+    fn kind_pdf_empty_field_lists_newest_pdfs() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/a.pdf", 100),
+            file("/r/b.pdf", 300),
+            file("/r/c.txt", 400),
+            file("/r/d.pdf", 200),
+        ]);
+        let f = Filters {
+            kind: KindFilter::Is(FileKind::Pdf),
+            ..Filters::default()
+        };
+        // Relevance with a filter and an empty field is the newest first.
+        assert_eq!(names(&idx, "", &f), ["b.pdf", "d.pdf", "a.pdf"]);
+        let oldest = Filters {
+            sort: Sort {
+                key: SortKey::Date,
+                reversed: true,
+            },
+            ..f
+        };
+        assert_eq!(names(&idx, "", &oldest), ["a.pdf", "d.pdf", "b.pdf"]);
+    }
+
+    #[test]
+    fn newest_strict_drops_weak_fuzzy() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/voucher.pdf", NOW - 500),
+            file("/r/vxoxuxcxhxexr.go", NOW - 100),
+        ]);
+        let relevance = Filters {
+            kind: KindFilter::Any,
+            date: DateFilter {
+                range: DateRange::Last30,
+                ..DateFilter::default()
+            },
+            ..Filters::default()
+        };
+        assert_eq!(
+            names(&idx, "vouch", &relevance),
+            ["voucher.pdf", "vxoxuxcxhxexr.go"]
+        );
+        assert_eq!(
+            names(&idx, "vouch", &sorted(SortKey::Date, false)),
+            ["voucher.pdf"]
+        );
+    }
+
+    #[test]
+    fn newest_finds_wrong_layout_and_translit() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/отчёт.pdf", 100),
+            file("/r/other.txt", 200),
+        ]);
+        let f = sorted(SortKey::Date, false);
+        assert_eq!(names(&idx, "jnxtn", &f), ["отчёт.pdf"]);
+        assert_eq!(names(&idx, "otchet", &f), ["отчёт.pdf"]);
+        assert_eq!(names(&idx, "отчёт", &f), ["отчёт.pdf"]);
+    }
+
+    #[test]
+    fn largest_skips_folders_and_packages_keeps_empty_files() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/big.bin", false, 1, 900, None),
+            ("/r/empty.txt", false, 1, 0, None),
+            ("/r/small.txt", false, 1, 5, None),
+            ("/r/dir", true, 1, 0, None),
+            ("/r/Game.app", true, 1, 0, None),
+        ]);
+        assert_eq!(
+            names(&idx, "", &sorted(SortKey::Size, false)),
+            ["big.bin", "small.txt", "empty.txt"]
+        );
+        assert_eq!(
+            names(&idx, "", &sorted(SortKey::Size, true)),
+            ["empty.txt", "small.txt", "big.bin"]
+        );
+    }
+
+    #[test]
+    fn scope_home_excludes_icloud() {
+        let idx = mem_index(&[
+            ("/h", true, 1, 0, None),
+            ("/h/Library", true, 1, 0, None),
+            ("/h/Library/Drive", true, 1, 0, None),
+            file("/h/Library/Drive/a.txt", 5),
+            file("/h/a.txt", 6),
+            ("/other", true, 1, 0, None),
+            file("/other/a.txt", 7),
+        ]);
+        let cloud = [CloudRoot {
+            path: PathBuf::from("/h/Library/Drive"),
+            shown: "iCloud Drive".into(),
+        }];
+        let f = sorted(SortKey::Date, false);
+        let of = |w: Where| Scope::of(&w, &[], &cloud, Path::new("/h"));
+        let got = |w: Where| run_with(&idx, "a.txt", &f, &of(w));
+        assert_eq!(got(Where::Home), [PathBuf::from("/h/a.txt")]);
+        assert_eq!(
+            got(Where::ICloud),
+            [PathBuf::from("/h/Library/Drive/a.txt")]
+        );
+        assert_eq!(got(Where::Everywhere).len(), 3);
+    }
+
+    #[test]
+    fn scope_folder_prefix() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/a", true, 1, 0, None),
+            file("/r/a/x.txt", 5),
+            ("/r/ab", true, 1, 0, None),
+            file("/r/ab/x.txt", 6),
+        ]);
+        let scope = Scope::of(&Where::Folder("/r/a".into()), &[], &[], Path::new("/h"));
+        let f = sorted(SortKey::Name, false);
+        // `starts_with` compares whole components: `/r/ab` is not under `/r/a`.
+        assert_eq!(
+            run_with(&idx, "x.txt", &f, &scope),
+            [PathBuf::from("/r/a/x.txt")]
+        );
+    }
+
+    #[test]
+    fn parent_part_strict() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/proj", true, 1, 0, None),
+            file("/r/proj/README.md", 5),
+            ("/r/other", true, 1, 0, None),
+            file("/r/other/README.md", 6),
+        ]);
+        let f = sorted(SortKey::Name, false);
+        assert_eq!(
+            run_with(&idx, "proj/read", &f, &Scope::default()),
+            [PathBuf::from("/r/proj/README.md")]
+        );
+    }
+
+    #[test]
+    fn name_sort_is_natural_and_total() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/file10.txt", 1),
+            file("/r/file2.txt", 1),
+            file("/r/File2.txt", 1),
+            file("/r/Apple.txt", 1),
+        ]);
+        let n = names(&idx, "", &sorted(SortKey::Name, false));
+        assert_eq!(n[0], "Apple.txt");
+        assert_eq!(n[3], "file10.txt");
+        assert_eq!(
+            names(&idx, "", &sorted(SortKey::Name, true))[1],
+            "file10.txt"
+        );
+        // Equal under natural order: the raw name decides, the same way every time.
+        assert_eq!(names(&idx, "", &sorted(SortKey::Name, false)), n);
+    }
+
+    #[test]
+    fn relevance_with_filter_empty_field_is_newest_by_date_switch() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            (
+                "/r/old-made-new-touched.txt",
+                false,
+                NOW - 10,
+                1,
+                Some(NOW - 5000),
+            ),
+            ("/r/new-made.txt", false, NOW - 9000, 1, Some(NOW - 100)),
+            ("/r/no-created.txt", false, NOW - 5, 1, None),
+        ]);
+        let mut f = Filters {
+            date: DateFilter {
+                field: DateField::Modified,
+                range: DateRange::Last7,
+            },
+            ..Filters::default()
+        };
+        assert_eq!(
+            names(&idx, "", &f),
+            ["no-created.txt", "old-made-new-touched.txt", "new-made.txt"]
+        );
+        f.date.field = DateField::Created;
+        assert_eq!(
+            names(&idx, "", &f),
+            ["new-made.txt", "old-made-new-touched.txt"]
+        );
+    }
+
+    #[test]
+    fn newest_under_created_without_range_sorts_by_created_missing_last() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/a.txt", false, NOW - 10, 1, Some(NOW - 5000)),
+            ("/r/b.txt", false, NOW - 9000, 1, Some(NOW - 100)),
+            ("/r/none.txt", false, NOW - 5, 1, None),
+        ]);
+        let f = Filters {
+            date: DateFilter {
+                field: DateField::Created,
+                range: DateRange::Any,
+            },
+            sort: Sort {
+                key: SortKey::Date,
+                reversed: false,
+            },
+            ..Filters::default()
+        };
+        let n = names(&idx, "txt", &f);
+        assert_eq!(n, ["b.txt", "a.txt", "none.txt"]);
+        // The root folder has no created date either; nothing is dropped.
+        let all = names(&idx, "", &f);
+        assert_eq!(all.len(), 4);
+        assert_eq!(&all[..2], ["b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn size_filter_with_text_under_relevance() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/a.bin", false, 1, 2_000_000, None),
+            ("/r/a.txt", false, 1, 10, None),
+            ("/r/adir", true, 1, 0, None),
+        ]);
+        let f = Filters {
+            size: SizeFilter::M1To100,
+            ..Filters::default()
+        };
+        assert_eq!(names(&idx, "a", &f), ["a.bin"]);
+    }
+
+    /// 500 000 entries built in memory (no disk): `vouch` with Kind=Pdf under Newest must not
+    /// cost more than 1.5x a plain `search`.
+    #[test]
+    #[ignore]
+    fn filtered_search_is_fast() {
+        use std::time::Instant;
+        const WORDS: &[&str] = &[
+            "voucher",
+            "invoice",
+            "photo",
+            "notes",
+            "Cache",
+            "Chrome",
+            "outcome",
+            "report",
+            "vacation",
+            "houseplan",
+            "unclaimed",
+            "Отчёт",
+        ];
+        const EXTS: &[&str] = &["pdf", "txt", "png", "go", "md"];
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/r".into(), true, 1, 0, None)];
+        for i in 0..500_000usize {
+            let name = format!(
+                "{}_{}_{}.{}",
+                WORDS[i % WORDS.len()],
+                WORDS[(i / 7) % WORDS.len()],
+                i,
+                EXTS[(i / 3) % EXTS.len()]
+            );
+            specs.push((format!("/r/{name}"), false, NOW - i as i64, 1000, Some(NOW)));
+        }
+        let t = Instant::now();
+        let mut idx = FileIndex::default();
+        let found: Vec<(PathBuf, Meta)> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| {
+                (
+                    PathBuf::from(p),
+                    Meta {
+                        is_dir: *d,
+                        mtime: *m,
+                        size: *s,
+                        created: *c,
+                        cloud: false,
+                    },
+                )
+            })
+            .collect();
+        idx.insert_found(&found);
+        eprintln!("built {} entries in {:?}", idx.len(), t.elapsed());
+        let sig = Sig::new(Path::new("/h"));
+        let f = Filters {
+            kind: KindFilter::Is(FileKind::Pdf),
+            sort: Sort {
+                key: SortKey::Date,
+                reversed: false,
+            },
+            ..Filters::default()
+        };
+        let best_of = |run: &dyn Fn() -> usize| {
+            (0..7)
+                .map(|_| {
+                    let t = Instant::now();
+                    assert!(run() > 0);
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let plain = best_of(&|| search(&idx, "vouch", 100, &sig.get()).len());
+        let filtered = best_of(&|| {
+            search_with(
+                &idx,
+                "vouch",
+                &f,
+                100,
+                &sig.get(),
+                &Scope::default(),
+                &clock(),
+            )
+            .len()
+        });
+        eprintln!("search: {plain:?}, search_with (Pdf, Newest): {filtered:?}");
+        assert!(
+            filtered.as_secs_f64() <= plain.as_secs_f64() * 1.5,
+            "{filtered:?} vs {plain:?}"
+        );
     }
 }
