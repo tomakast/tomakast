@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, BorrowAppContext as _, Bounds, Pixels, QuitMode, Role,
-    TestAppContext,
+    ScrollDelta, TestAppContext, point, px,
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
@@ -2019,6 +2019,67 @@ fn list_detail_links_follow_the_policy(cx: &mut TestAppContext) {
     policy.allow.set(true);
     click(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/x"));
+}
+
+/// Each row's detail: a link to the row on the first line, then more lines than the pane
+/// shows.
+fn push_long_detail_list() -> anyhow::Result<Vec<Effect>> {
+    let mut rows = sub_rows();
+    for row in &mut rows {
+        let lines: Vec<String> = (0..60).map(|n| format!("Line {n}")).collect();
+        row.detail_markdown = Some(format!(
+            "[{0}](https://a.test/{0})\n\n{1}",
+            row.id,
+            lines.join("\n\n")
+        ));
+    }
+    let mut view = list("Details", SearchMode::CoreFilter, rows);
+    view.show_detail = true;
+    Ok(vec![Effect::PushView(View::List(view))])
+}
+
+/// Long notes in the list's detail pane scroll with the wheel, and the next row's detail
+/// opens at its top.
+#[gpui_kit::test]
+fn the_list_detail_scrolls_and_starts_at_the_top_of_each_row(cx: &mut TestAppContext) {
+    // The default policy opens every module's links.
+    pushed(cx, FakeModule::new(items(), push_long_detail_list));
+    // The pane's first line, past its padding: the selected row's link, when at the top.
+    let click_top = |cx: &mut TestAppContext| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window.click_at("list-detail", point(px(24.), px(24.)), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let scroll_down = |cx: &mut TestAppContext| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "list-detail",
+                ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    scroll_down(cx);
+    click_top(cx);
+    assert_eq!(cx.opened_url(), None, "the pane scrolled past the link");
+
+    press(cx, "down");
+    click_top(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/beta"));
+
+    scroll_down(cx);
+    press(cx, "up");
+    click_top(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/alpha"));
 }
 
 /// A window closed without `hide` (by the compositor) closes its views too.
