@@ -3097,6 +3097,10 @@ mod tests {
             }
             assert_eq!(accessory(&by_created), expected);
             assert_ne!(accessory(&by_created), [Accessory::Text(modified)]);
+            // An empty field with a filter set lists the newest by the switch's date: it shows.
+            module.pick(screen::KIND, "kind:image");
+            let newest = module.pick(screen::SORT, "sort:relevance");
+            assert_eq!(accessory(&newest), expected);
         }
 
         #[test]

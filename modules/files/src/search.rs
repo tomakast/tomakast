@@ -268,6 +268,9 @@ pub(crate) struct Scope {
     exclude: Vec<PathBuf>,
     /// Nothing lies in it (iCloud with no iCloud roots).
     nothing: bool,
+    /// The one folder searched in (Home, a root, a chosen folder): not among its own results.
+    /// iCloud has none: its app folders are roots of their own, and still folders in it.
+    top: Option<PathBuf>,
 }
 
 impl Scope {
@@ -281,16 +284,19 @@ impl Scope {
                 prefixes: vec![home.to_path_buf()],
                 exclude: cloud_paths(),
                 nothing: false,
+                top: Some(home.to_path_buf()),
             },
             Where::ICloud => Scope {
                 prefixes: cloud_paths(),
                 exclude: Vec::new(),
                 nothing: cloud.is_empty(),
+                top: None,
             },
             Where::Root(p) | Where::Folder(p) => Scope {
                 prefixes: vec![p.clone()],
                 exclude: Vec::new(),
                 nothing: false,
+                top: Some(p.clone()),
             },
         }
     }
@@ -307,15 +313,12 @@ impl Scope {
         self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
-    /// Whether `path` lies under the scope's folders; a folder itself is not in its scope (a
-    /// search in `docs` lists what is in it, not `docs`).
+    /// Whether `path` lies in the scope; the folder searched in is not (a search in `docs`
+    /// lists what is in it, not `docs`).
     fn contains(&self, path: &Path) -> bool {
         !self.nothing
-            && (self.prefixes.is_empty()
-                || self
-                    .prefixes
-                    .iter()
-                    .any(|p| path != p && path.starts_with(p)))
+            && self.top.as_deref() != Some(path)
+            && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
             && !self.exclude.iter().any(|p| path.starts_with(p))
     }
 }
@@ -1537,6 +1540,42 @@ mod tests {
             [PathBuf::from("/h/Library/Drive/a.txt")]
         );
         assert_eq!(got(Where::Everywhere).len(), 3);
+    }
+
+    /// A folder searched in is not among its own results; an app's iCloud folder, a root of
+    /// its own, is still a folder in iCloud.
+    #[test]
+    fn scope_leaves_out_only_the_folder_searched_in() {
+        let idx = mem_index(&[
+            ("/h", true, 1, 0, None),
+            ("/h/Notes", true, 1, 0, None),
+            ("/h/Library", true, 1, 0, None),
+            ("/h/Library/Drive", true, 1, 0, None),
+            ("/h/Library/Notes", true, 1, 0, None),
+            file("/h/Library/Notes/n.txt", 5),
+        ]);
+        let cloud = [
+            CloudRoot {
+                path: PathBuf::from("/h/Library/Drive"),
+                shown: "iCloud Drive".into(),
+            },
+            CloudRoot {
+                path: PathBuf::from("/h/Library/Notes"),
+                shown: "iCloud Drive › Notes".into(),
+            },
+        ];
+        let f = sorted(SortKey::Name, false);
+        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
+        assert_eq!(
+            run_with(&idx, "notes", &f, &of(Where::ICloud)),
+            [PathBuf::from("/h/Library/Notes")]
+        );
+        assert_eq!(
+            run_with(&idx, "notes", &f, &of(Where::Home)),
+            [PathBuf::from("/h/Notes")]
+        );
+        let folder = of(Where::Folder("/h/Notes".into()));
+        assert!(run_with(&idx, "notes", &f, &folder).is_empty());
     }
 
     #[test]
