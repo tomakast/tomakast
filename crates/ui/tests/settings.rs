@@ -4637,7 +4637,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
     }
     let gap = |a: usize| bounds[a + 1].top() - bounds[a].bottom();
     let between_entries = gap(0);
-    let between_sections = gap(7);
+    let between_sections = gap(order.iter().position(|l| *l == "About").unwrap());
     assert_eq!(
         between_sections - between_entries,
         gpui_kit::px(20.),
