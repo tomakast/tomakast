@@ -405,11 +405,18 @@ fn files_defaults_without_a_table() {
         FilesSettings::default(),
         FilesSettings {
             in_root: true,
-            roots: vec!["~".into()],
+            roots: if cfg!(target_os = "macos") {
+                vec![
+                    "~".into(),
+                    tomakast_core::settings::ICLOUD_DRIVE_ROOT.into(),
+                ]
+            } else {
+                vec!["~".into()]
+            },
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
-            icloud: true,
+            builtin_preview: false,
         }
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -432,31 +439,35 @@ fn files_table_parses() {
             exclude: vec!["~/Games".into(), "*.iso".into()],
             hidden: true,
             gitignore: false,
-            icloud: true,
+            builtin_preview: false,
         }
     );
 }
 
 #[test]
-fn files_icloud_defaults_on_and_parses_off() {
-    assert!(Settings::parse("").unwrap().files.icloud);
+fn files_roots_default_to_home_and_icloud_drive_on_macos() {
+    let roots = Settings::parse("").unwrap().files.roots;
+    if cfg!(target_os = "macos") {
+        assert_eq!(roots, ["~", tomakast_core::settings::ICLOUD_DRIVE_ROOT]);
+    } else {
+        assert_eq!(roots, ["~"]);
+    }
+}
+
+#[test]
+fn files_builtin_preview_defaults_off_and_parses_on() {
+    assert!(!Settings::parse("").unwrap().files.builtin_preview);
     assert!(
-        Settings::parse("[files]\nhidden = true\n")
+        Settings::parse("[files]\nbuiltin_preview = true\n")
             .unwrap()
             .files
-            .icloud
-    );
-    assert!(
-        !Settings::parse("[files]\nicloud = false\n")
-            .unwrap()
-            .files
-            .icloud
+            .builtin_preview
     );
 }
 
 #[test]
-fn files_icloud_wrong_type_is_ignored() {
-    let s = Settings::parse("[files]\nicloud = \"no\"\nhidden = true\n").unwrap();
+fn files_builtin_preview_wrong_type_is_ignored() {
+    let s = Settings::parse("[files]\nbuiltin_preview = \"no\"\nhidden = true\n").unwrap();
     assert_eq!(
         s.files,
         FilesSettings {

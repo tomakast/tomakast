@@ -30,7 +30,7 @@ mono_size = 12
 next_event = "1h"
 [files]
 in_root = false
-icloud = false
+builtin_preview = true
 hidden = true
 gitignore = false
 roots = ["~/Projects"]
@@ -57,7 +57,7 @@ exclude = ["*.iso"]
     assert_eq!(s.text.mono_size, 12);
     assert_eq!(s.calendar.next_event, Some(60));
     assert!(!s.files.in_root);
-    assert!(!s.files.icloud);
+    assert!(s.files.builtin_preview);
     assert!(s.files.hidden);
     assert!(!s.files.gitignore);
     assert_eq!(s.files.roots, ["~/Projects"]);
@@ -77,7 +77,10 @@ fn the_files_defaults_are_the_parser_s() {
         file["v"].clone()
     };
     assert_eq!(default(&["files", "in_root"]), parsed.in_root.into());
-    assert_eq!(default(&["files", "icloud"]), parsed.icloud.into());
+    assert_eq!(
+        default(&["files", "builtin_preview"]),
+        parsed.builtin_preview.into()
+    );
     assert_eq!(default(&["files", "hidden"]), parsed.hidden.into());
     assert_eq!(default(&["files", "gitignore"]), parsed.gitignore.into());
     assert_eq!(default(&["files", "roots"]), parsed.roots.into());
@@ -101,7 +104,7 @@ fn a_list_of_strings_fits_only_as_strings() {
 
 #[test]
 fn files_keys_are_recognized() {
-    let file: toml::Table = "[files]\nroots = [\"~\"]\nicloud = false\nzz = 1\n"
+    let file: toml::Table = "[files]\nroots = [\"~\"]\nbuiltin_preview = true\nzz = 1\n"
         .parse()
         .unwrap();
     let paths: Vec<String> = unrecognized(&file)

@@ -1,31 +1,39 @@
-//! Files: what the file search looks through, the `[files]` keys. Four switches (iCloud Drive
-//! on macOS only), then two lists, each change written at once: Folders, the folders indexed,
-//! shown as the launcher shows paths, whose picker writes a folder under the home folder with
-//! `~`; and Excluded, the folders and name patterns left out, as written, with a picker and a
-//! field that takes a name pattern (one that does not parse is refused under the field). Every
-//! entry has a remove button, and each list resets to its default.
+//! Files: what the file search looks through, the `[files]` keys. The switches (the built-in
+//! preview on macOS only), then two lists, each change written at once: Folders, the folders
+//! indexed (`~` and, on macOS, iCloud Drive by default), shown as the launcher shows paths,
+//! whose picker writes a folder under the home folder with `~`; and Excluded, the folders and
+//! name patterns left out, as written, with a picker and a field that takes a name pattern
+//! (one that does not parse is refused under the field). A list is a titled box of lines, as
+//! on the Widgets page: each entry with its icon and a remove icon button, then the list's
+//! add and reset buttons.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::component::Disableable as _;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     App, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 use tomakast_core::FilesSettings;
+use tomakast_core::settings::ICLOUD_DRIVE_ROOT;
 use tomakast_core::settings_edit::ListEdit;
 use tomakast_core::settings_schema::KeyValue;
 
-use super::general::{key_state, row, switch_row};
+use super::general::{key_state, switch_row};
 use super::{Reset, error_line, key_control, note, with_unrecognized};
 use crate::settings::SettingsPage;
-use crate::settings::layout::{Group, Page, PageIcon, Row, RowOptions, Section, control_button};
+use crate::settings::layout::{
+    Group, Page, PageIcon, Row, RowOptions, Section, control_button, page_icon,
+};
 use crate::settings::window::{SettingsWindow, key};
 use crate::theme::{self, Palette};
 
 const IN_ROOT: &[&str] = &["files", "in_root"];
-const ICLOUD: &[&str] = &["files", "icloud"];
+const BUILTIN_PREVIEW: &[&str] = &["files", "builtin_preview"];
 const HIDDEN: &[&str] = &["files", "hidden"];
 const GITIGNORE: &[&str] = &["files", "gitignore"];
 pub(crate) const ROOTS: &[&str] = &["files", "roots"];
@@ -34,52 +42,44 @@ pub(crate) const EXCLUDE: &[&str] = &["files", "exclude"];
 pub(crate) const PATTERN_ERROR: &str = "files.exclude.pattern";
 /// The name pattern field's title and accessible name.
 pub(crate) const PATTERN_LABEL: &str = "Name pattern";
-/// The folder of iCloud Drive in the home folder, and what the launcher shows it as.
-const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
+/// What the launcher shows iCloud Drive as.
 const ICLOUD_DRIVE_SHOWN: &str = "iCloud Drive";
+/// The size of a list entry's icon.
+const ENTRY_ICON_SIZE: f32 = 16.;
 
 pub(super) fn page(
     view: &SettingsWindow,
     this: &WeakEntity<SettingsWindow>,
     palette: &Palette,
 ) -> Page {
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut switches = Group::new().row(switch_row(view, this, IN_ROOT));
-    #[cfg(target_os = "macos")]
-    {
-        switches = switches.row(switch_row(view, this, ICLOUD));
-    }
-    let switches = switches
+    let mut switches = Group::new()
+        .row(switch_row(view, this, IN_ROOT))
         .row(switch_row(view, this, HIDDEN))
         .row(switch_row(view, this, GITIGNORE));
+    if cfg!(target_os = "macos") {
+        switches = switches.row(switch_row(view, this, BUILTIN_PREVIEW));
+    }
     let home = std::env::home_dir();
     let roots = list(view, ROOTS);
-    let mut folders = Group::new()
-        .row(list_row(view, this, ROOTS))
-        .rows(roots.iter().map(|entry| {
-            entry_row(
-                view,
-                this,
-                ROOTS,
-                entry,
-                shown_folder(entry, home.as_deref()),
-            )
-        }));
+    let mut folders = list_group(ROOTS).rows(roots.iter().enumerate().map(|(ix, entry)| {
+        let shown = shown_folder(entry, home.as_deref());
+        let icon = folder_icon(entry, home.as_deref());
+        entry_row(view, this, ROOTS, ix, entry, shown, icon)
+    }));
     if roots.is_empty() {
-        // On unless the file turns it off.
-        let icloud = !matches!(
-            view.file.value(key(ICLOUD)),
-            KeyValue::Valid(toml::Value::Boolean(false))
-        );
-        folders = folders.row(note("files-empty", empty_note(icloud).into(), palette));
+        folders = folders.row(note("files-empty", "Nothing is indexed".into(), palette));
     }
-    let excluded = Group::new()
+    let folders = folders.row(list_row(view, this, ROOTS));
+    let excluded = list_group(EXCLUDE)
+        .rows(list(view, EXCLUDE).iter().enumerate().map(|(ix, entry)| {
+            let icon = if FilesSettings::is_path_entry(entry) {
+                folder_icon(entry, home.as_deref())
+            } else {
+                "asterisk"
+            };
+            entry_row(view, this, EXCLUDE, ix, entry, entry.clone(), icon)
+        }))
         .row(list_row(view, this, EXCLUDE))
-        .rows(
-            list(view, EXCLUDE)
-                .iter()
-                .map(|entry| entry_row(view, this, EXCLUDE, entry, entry.clone())),
-        )
         .row(pattern_row(view, this));
     let page = Page::new(
         SettingsPage::Files,
@@ -93,13 +93,38 @@ pub(super) fn page(
     with_unrecognized(page, view, this, |path| path[0] == "files")
 }
 
-/// What the page says when no folder is indexed: iCloud Drive still is, on macOS with its
-/// switch on.
-fn empty_note(icloud: bool) -> &'static str {
-    if cfg!(target_os = "macos") && icloud {
-        "Nothing is indexed but iCloud Drive"
+/// The box of the list at `path`, under the key's title and description.
+fn list_group(path: &'static [&'static str]) -> Group {
+    let key = key(path);
+    let group = Group::new().title(key.title);
+    match key.description {
+        Some(description) => group.description(description),
+        None => group,
+    }
+}
+
+/// The icon of a folder entry: a house for the home folder, a cloud in iCloud Drive (macOS),
+/// a folder elsewhere.
+fn folder_icon(entry: &str, home: Option<&Path>) -> &'static str {
+    let Some(home) = home else {
+        return if entry == "~" { "house" } else { "folder" };
+    };
+    let path = expanded(entry, home);
+    if path == home {
+        "house"
+    } else if cfg!(target_os = "macos") && path.starts_with(expanded(ICLOUD_DRIVE_ROOT, home)) {
+        "cloud"
     } else {
-        "Nothing is indexed"
+        "folder"
+    }
+}
+
+/// `entry` with a leading `~` made the home folder.
+fn expanded(entry: &str, home: &Path) -> PathBuf {
+    match entry.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => PathBuf::from(entry),
     }
 }
 
@@ -125,8 +150,8 @@ pub(crate) fn default_list(path: &[&str]) -> Vec<String> {
     }
 }
 
-/// The list's own row: its title, the reset button while the file holds it, and "Add
-/// Folder…", which opens the system's folder picker.
+/// The list's last line: "Add Folder…", which opens the system's folder picker, and the reset
+/// button while the file holds the list; search finds the list by the key's words.
 fn list_row(
     view: &SettingsWindow,
     this: &WeakEntity<SettingsWindow>,
@@ -141,10 +166,11 @@ fn list_row(
         })
     };
     let this = this.clone();
-    let render = move |options: RowOptions, _: &mut Window, cx: &mut App| {
+    Row::custom(move |options: RowOptions, _: &mut Window, cx: &mut App| {
         let palette = theme::palette(cx);
         let this = this.clone();
         let add = control_button("add-folder", &palette, cx)
+            .icon(Lucide::Plus)
             .label("Add Folder…")
             .accessibility_label(format!("Add folder to {}", key.title))
             .disabled(options.disabled)
@@ -152,34 +178,81 @@ fn list_row(
                 let _ = this.update(cx, |view, cx| view.pick_folder(path, window, cx));
             })
             .into_any_element();
-        key_control(&state, key.title, add, options.disabled, reset.clone(), cx)
-    };
-    row(view, key, render)
+        div().w_full().flex().justify_end().child(key_control(
+            &state,
+            key.title,
+            add,
+            options.disabled,
+            reset.clone(),
+            cx,
+        ))
+    })
+    .keywords(key.keywords.iter().copied())
+    .keywords([key.path.join(".")])
+    .disabled(view.file.error().is_some())
 }
 
-/// An entry of the list at `path`, titled `shown`, with its remove button.
+/// Entry `ix` of the list at `path`, titled `shown`, with `icon` (a bundled Lucide name) at
+/// the left and its remove icon button at the right.
 fn entry_row(
     view: &SettingsWindow,
     this: &WeakEntity<SettingsWindow>,
     path: &'static [&'static str],
+    ix: usize,
     entry: &str,
     shown: String,
+    icon: &'static str,
 ) -> Row {
     let label = format!("Remove {shown} from {}", key(path).title);
+    let id = match path {
+        ["files", "roots"] => "files-root-remove",
+        _ => "files-exclude-remove",
+    };
+    let keywords = [shown.clone(), entry.to_string()];
     let entry = entry.to_string();
     let this = this.clone();
-    Row::new(shown, move |options, _, cx| {
+    Row::custom(move |options, _, cx| {
+        let palette = theme::palette(cx);
         let this = this.clone();
         let entry = entry.clone();
-        control_button("remove", &theme::palette(cx), cx)
-            .label("Remove")
+        let remove = Button::new((id, ix))
+            .icon(Lucide::Trash)
+            .ghost()
+            .xsmall()
             .accessibility_label(label.clone())
+            .tooltip("Remove")
             .disabled(options.disabled)
             .on_click(move |_, window, cx| {
                 let edit = ListEdit::Remove(&entry);
                 let _ = this.update(cx, |view, cx| view.edit_list(path, edit, window, cx));
-            })
+            });
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(theme::SETTINGS_ENTRY_ICON_GAP))
+            .child(div().flex_none().child(page_icon(
+                &PageIcon::Named(icon),
+                ENTRY_ICON_SIZE,
+                &palette,
+            )))
+            .child(
+                Label::new(shown.clone())
+                    .text_size(theme::text(theme::ROW_TEXT_SIZE))
+                    .text_color(palette.text)
+                    .truncate(),
+            );
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(name)
+            .child(remove)
     })
+    .keywords(keywords)
     .disabled(view.file.error().is_some())
 }
 
@@ -259,13 +332,9 @@ fn shown_folder(entry: &str, home: Option<&Path>) -> String {
     let Some(home) = home else {
         return entry.to_string();
     };
-    let path = match entry.strip_prefix('~') {
-        Some("") => home.to_path_buf(),
-        Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
-        _ => PathBuf::from(entry),
-    };
+    let path = expanded(entry, home);
     if cfg!(target_os = "macos")
-        && let Ok(rest) = path.strip_prefix(home.join(ICLOUD_DRIVE))
+        && let Ok(rest) = path.strip_prefix(expanded(ICLOUD_DRIVE_ROOT, home))
     {
         return std::iter::once(ICLOUD_DRIVE_SHOWN.to_string())
             .chain(rest.iter().map(|name| name.to_string_lossy().into_owned()))
@@ -283,7 +352,7 @@ fn shown_folder(entry: &str, home: Option<&Path>) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{empty_note, pattern_error, shown_folder, written_folder};
+    use super::{folder_icon, pattern_error, shown_folder, written_folder};
 
     const HOME: &str = "/Users/u";
 
@@ -341,13 +410,20 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_note_names_icloud_only_where_it_is_indexed() {
-        assert_eq!(empty_note(false), "Nothing is indexed");
-        let on = if cfg!(target_os = "macos") {
-            "Nothing is indexed but iCloud Drive"
+    fn folders_have_a_house_a_cloud_or_a_folder() {
+        let home = Some(Path::new(HOME));
+        assert_eq!(folder_icon("~", home), "house");
+        assert_eq!(folder_icon("/Users/u", home), "house");
+        assert_eq!(folder_icon("~/Projects", home), "folder");
+        assert_eq!(folder_icon("/srv", home), "folder");
+        assert_eq!(folder_icon("~", None), "house");
+        let cloud = if cfg!(target_os = "macos") {
+            "cloud"
         } else {
-            "Nothing is indexed"
+            "folder"
         };
-        assert_eq!(empty_note(true), on);
+        let drive = "~/Library/Mobile Documents/com~apple~CloudDocs";
+        assert_eq!(folder_icon(drive, home), cloud);
+        assert_eq!(folder_icon(&format!("{drive}/Work"), home), cloud);
     }
 }

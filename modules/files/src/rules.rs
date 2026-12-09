@@ -80,7 +80,12 @@ impl Rules {
                 shown: root.shown.clone(),
             })
             .collect();
-        roots.extend(cloud.iter().map(|root| root.path.clone()));
+        // iCloud Drive is a root as written too: walked once.
+        for root in &cloud {
+            if !roots.contains(&root.path) {
+                roots.push(root.path.clone());
+            }
+        }
         let mut system = Vec::new();
         if cfg!(target_os = "macos") {
             system.push(resolve(home.join("Library")));
@@ -342,6 +347,22 @@ mod tests {
             ..Coverage::default()
         };
         Rules::new(&c, Path::new("/Users/u"))
+    }
+
+    #[test]
+    fn icloud_drive_written_as_a_root_is_walked_once() {
+        let c = Coverage {
+            roots: vec![
+                "~".into(),
+                "~/Library/Mobile Documents/com~apple~CloudDocs".into(),
+            ],
+            global_ignore: false,
+            cloud: vec![icloud_drive()],
+            ..Coverage::default()
+        };
+        let r = Rules::new(&c, Path::new("/Users/u"));
+        assert_eq!(r.roots(), [PathBuf::from("/Users/u"), icloud_drive().path]);
+        assert_eq!(r.root_title(&icloud_drive().path), Some("iCloud Drive"));
     }
 
     #[test]

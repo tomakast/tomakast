@@ -26,12 +26,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tomakast_core::settings::{FilesSettings, Settings};
+use tomakast_core::settings::{FilesSettings, ICLOUD_DRIVE_ROOT, Settings};
 
 use crate::cloud::forbid_downloads_on_this_thread;
 use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
 use crate::index::{FileIndex, Meta, Upsert};
-use crate::rules::{Coverage, Rules};
+use crate::rules::{Coverage, Rules, expand};
 
 /// A batch is applied at the latest this long after its first event, even while events keep
 /// coming (a file being written all the time must not hold the others back).
@@ -301,12 +301,20 @@ fn coverage(files: &FilesSettings, global_ignore: bool, cloud: Vec<CloudRoot>) -
     }
 }
 
-/// The iCloud roots to walk: none when `[files] icloud` is off (`find` is not even called).
+/// The iCloud roots to walk: iCloud Drive and the apps' folders in it while `[files] roots`
+/// holds iCloud Drive ([`ICLOUD_DRIVE_ROOT`], or its path written out); none otherwise
+/// (`find` is not even called).
 fn wanted_cloud_roots(
     files: &FilesSettings,
+    home: &Path,
     find: impl FnOnce() -> Vec<CloudRoot>,
 ) -> Vec<CloudRoot> {
-    if files.icloud { find() } else { Vec::new() }
+    let drive = expand(ICLOUD_DRIVE_ROOT, home);
+    if files.roots.iter().any(|root| expand(root, home) == drive) {
+        find()
+    } else {
+        Vec::new()
+    }
 }
 
 /// The changes a debounce window gathered.
@@ -473,8 +481,7 @@ impl Worker {
         let changed = files.roots != self.files.roots
             || files.exclude != self.files.exclude
             || files.hidden != self.files.hidden
-            || files.gitignore != self.files.gitignore
-            || files.icloud != self.files.icloud;
+            || files.gitignore != self.files.gitignore;
         self.files = files;
         if changed {
             self.rebuild_rules();
@@ -485,7 +492,9 @@ impl Worker {
     /// Looks for the iCloud roots again (an app installed since the last walk adds its
     /// folder), and rebuilds the rules when they changed.
     fn find_cloud_roots(&mut self) {
-        let cloud = wanted_cloud_roots(&self.files, || cloud_roots_on_this_mac(&self.home));
+        let cloud = wanted_cloud_roots(&self.files, &self.home, || {
+            cloud_roots_on_this_mac(&self.home)
+        });
         if cloud != self.cloud {
             self.cloud = cloud;
             self.rebuild_rules();
@@ -1673,20 +1682,33 @@ mod tests {
     }
 
     #[test]
-    fn icloud_off_leaves_no_cloud_roots() {
+    fn the_icloud_drive_entry_brings_the_cloud_roots() {
+        let home = Path::new("/h");
         let root = || {
             vec![CloudRoot {
                 path: PathBuf::from("/h/Library/Mobile Documents/com~apple~CloudDocs"),
                 shown: "iCloud Drive".into(),
             }]
         };
-        let on = FilesSettings::default();
-        let off = FilesSettings {
-            icloud: false,
+        let with = |roots: &[&str]| FilesSettings {
+            roots: roots.iter().map(|r| r.to_string()).collect(),
             ..FilesSettings::default()
         };
-        assert_eq!(wanted_cloud_roots(&on, root).len(), 1);
-        assert!(wanted_cloud_roots(&off, || panic!("looked for roots")).is_empty());
+        let found = |roots: &[&str]| wanted_cloud_roots(&with(roots), home, root).len();
+        assert_eq!(found(&["~", ICLOUD_DRIVE_ROOT]), 1);
+        // Written out, or with a trailing slash, it is the same folder.
+        assert_eq!(
+            found(&["/h/Library/Mobile Documents/com~apple~CloudDocs/"]),
+            1
+        );
+        // Without it, or with only a folder inside it, none, and none looked for.
+        for roots in [
+            &["~"][..],
+            &["~/Library/Mobile Documents/com~apple~CloudDocs/Work"][..],
+        ] {
+            let none = wanted_cloud_roots(&with(roots), home, || panic!("looked for roots"));
+            assert!(none.is_empty(), "{roots:?}");
+        }
     }
 
     #[test]

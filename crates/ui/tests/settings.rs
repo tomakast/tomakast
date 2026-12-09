@@ -5862,6 +5862,8 @@ fn files_remove_root_writes_list(cx: &mut TestAppContext) {
 fn files_bad_pattern_is_refused_and_not_written(cx: &mut TestAppContext) {
     let s = setup(cx, "[files]\nhidden = true\n");
     open(cx, Some(SettingsPage::Files));
+    // The field is under the fold of the test window.
+    scroll_page(cx, -2000.);
     click(cx, "Name pattern");
     type_text(cx, "[a");
     click(cx, "Add pattern to Excluded");
@@ -5916,50 +5918,61 @@ fn files_outside_edit_updates_page(cx: &mut TestAppContext) {
     assert!(has_label(cx, "Remove *.iso from Excluded"));
 }
 
-/// iCloud Drive has a switch on macOS only, where it is indexed.
+/// The built-in preview has a switch on macOS only, where Quick Look is the other one.
 #[gpui_kit::test]
-fn icloud_switch_only_on_macos(cx: &mut TestAppContext) {
-    let s = setup(cx, "[files]\nicloud = false\n");
+fn builtin_preview_switch_only_on_macos(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
     open(cx, Some(SettingsPage::Files));
     let macos = cfg!(target_os = "macos");
-    assert_eq!(has_label(cx, "iCloud Drive"), macos);
+    assert_eq!(has_label(cx, "Built-in preview"), macos);
     if macos {
-        assert_eq!(checked(cx, "iCloud Drive"), Some(false));
-        click(cx, "iCloud Drive");
-        assert_eq!(read(&s.config), "[files]\nicloud = true\n");
+        assert_eq!(checked(cx, "Built-in preview"), Some(false));
+        click(cx, "Built-in preview");
+        assert_eq!(read(&s.config), "[files]\nbuiltin_preview = true\n");
     }
 }
 
-/// With no folder, the page says what is still indexed.
+/// iCloud Drive is a Folders entry by default on macOS, removed like any other; it has no
+/// switch of its own.
+#[gpui_kit::test]
+fn icloud_drive_is_a_default_folder_on_macos(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert!(has_label(cx, "Remove ~ from Folders"));
+    assert!(!has_label(cx, "iCloud Drive"), "no switch");
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(has_label(cx, "Remove iCloud Drive from Folders"), macos);
+    if macos {
+        click(cx, "Remove iCloud Drive from Folders");
+        assert_eq!(read(&s.config), "[files]\nroots = [\"~\"]\n");
+        assert!(!has_label(cx, "Remove iCloud Drive from Folders"));
+    }
+}
+
+/// With no folder, the list says nothing is indexed.
 #[gpui_kit::test]
 fn empty_roots_note(cx: &mut TestAppContext) {
     let s = setup(cx, "[files]\nroots = []\n");
     open(cx, Some(SettingsPage::Files));
-    let note = if cfg!(target_os = "macos") {
-        "Nothing is indexed but iCloud Drive"
-    } else {
-        "Nothing is indexed"
-    };
-    assert!(has_label(cx, note));
-    std::fs::write(&s.config, "[files]\nroots = []\nicloud = false\n").unwrap();
-    config_changed(cx);
     assert!(has_label(cx, "Nothing is indexed"));
-    assert!(!has_label(cx, "Nothing is indexed but iCloud Drive"));
     std::fs::write(&s.config, "[files]\nroots = [\"/srv\"]\n").unwrap();
     config_changed(cx);
     assert!(!has_label(cx, "Nothing is indexed"));
-    assert!(!has_label(cx, "Nothing is indexed but iCloud Drive"));
 }
 
 #[gpui_kit::test]
-fn settings_search_finds_icloud_row(cx: &mut TestAppContext) {
+fn settings_search_finds_icloud_drive_and_the_preview_switch(cx: &mut TestAppContext) {
     let _s = setup(cx, "");
     open(cx, None);
     click(cx, "Search...");
     type_text(cx, "icloud");
     if cfg!(target_os = "macos") {
         assert_eq!(pages(cx), ["Files"]);
-        assert!(has_label(cx, "iCloud Drive"));
+        assert!(has_label(cx, "Remove iCloud Drive from Folders"));
+        press(cx, "cmd-a");
+        type_text(cx, "quick look");
+        assert_eq!(pages(cx), ["Files"]);
+        assert!(has_label(cx, "Built-in preview"));
     } else {
         assert!(pages(cx).is_empty());
     }
@@ -5971,6 +5984,8 @@ fn files_a_pattern_already_excluded_is_kept_and_said(cx: &mut TestAppContext) {
     let text = "[files]\nexclude = [\"*.iso\"]\n";
     let s = setup(cx, text);
     open(cx, Some(SettingsPage::Files));
+    // The field is under the fold of the test window.
+    scroll_page(cx, -2000.);
     click(cx, "Name pattern");
     type_text(cx, "*.iso");
     press(cx, "enter");

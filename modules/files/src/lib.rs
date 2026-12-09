@@ -775,10 +775,14 @@ impl FilesModule {
     }
 
     /// What the Where menu lists: iCloud Drive when it is indexed, and the `[files] roots`
-    /// when there is more than `~` (`~` itself is the Home folder, listed already).
+    /// besides `~` and iCloud Drive (the Home folder and iCloud Drive, listed already).
     fn where_choices(&self) -> WhereChoices {
         let places = self.places();
         let home = &self.config.home;
+        let drive = rules::resolve(rules::expand(
+            tomakast_core::settings::ICLOUD_DRIVE_ROOT,
+            home,
+        ));
         let roots: Vec<PathBuf> = self
             .roots
             .lock()
@@ -791,7 +795,7 @@ impl FilesModule {
             roots: roots
                 .into_iter()
                 .enumerate()
-                .filter(|(_, root)| root != home)
+                .filter(|(_, root)| root != home && *root != drive)
                 .map(|(n, root)| {
                     let title = places.shown_path(&root);
                     (n, root, title)

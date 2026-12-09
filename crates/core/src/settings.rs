@@ -449,19 +449,34 @@ pub struct FilesSettings {
     /// Inside git repositories, leave out what `.gitignore` files, `.git/info/exclude` and the
     /// global gitignore list.
     pub gitignore: bool,
-    /// Index iCloud Drive and the apps' iCloud folders (macOS only).
-    pub icloud: bool,
+    /// macOS: the launcher's own preview of files (as on Linux) instead of Quick Look.
+    pub builtin_preview: bool,
 }
+
+/// The `[files] roots` entry of iCloud Drive: with it, the index walks iCloud Drive and the
+/// apps' iCloud folders in it (macOS only).
+pub const ICLOUD_DRIVE_ROOT: &str = "~/Library/Mobile Documents/com~apple~CloudDocs";
+
+/// `[files] roots` by default, as TOML: the home folder, and iCloud Drive on macOS.
+pub const DEFAULT_ROOTS_TOML: &str = if cfg!(target_os = "macos") {
+    "[\"~\", \"~/Library/Mobile Documents/com~apple~CloudDocs\"]"
+} else {
+    "[\"~\"]"
+};
 
 impl Default for FilesSettings {
     fn default() -> FilesSettings {
+        let mut roots = vec!["~".to_string()];
+        if cfg!(target_os = "macos") {
+            roots.push(ICLOUD_DRIVE_ROOT.to_string());
+        }
         FilesSettings {
             in_root: true,
-            roots: vec!["~".into()],
+            roots,
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
-            icloud: true,
+            builtin_preview: false,
         }
     }
 }
@@ -656,7 +671,9 @@ impl Settings {
                     settings.text.mono_size = u8::try_from(n).expect("a valid value is 8 to 32");
                 }
                 (["files", "in_root"], toml::Value::Boolean(on)) => settings.files.in_root = on,
-                (["files", "icloud"], toml::Value::Boolean(on)) => settings.files.icloud = on,
+                (["files", "builtin_preview"], toml::Value::Boolean(on)) => {
+                    settings.files.builtin_preview = on;
+                }
                 (["files", "hidden"], toml::Value::Boolean(on)) => settings.files.hidden = on,
                 (["files", "gitignore"], toml::Value::Boolean(on)) => {
                     settings.files.gitignore = on;
