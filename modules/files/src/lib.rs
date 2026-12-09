@@ -64,8 +64,9 @@ const MORE: &str = "more";
 const INDEX_FILE: &str = "index.bin";
 /// The folder of `data_dir` the system's file icons are rendered into (macOS).
 const ICONS_DIR: &str = "icons";
-/// The folder of `data_dir` the preview's image renditions are kept in (Linux).
-#[cfg(target_os = "linux")]
+/// The folder of `data_dir` the preview's image renditions are kept in (Linux, and macOS with
+/// the built-in preview).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
@@ -309,9 +310,12 @@ pub struct FilesModule {
     /// `[files] roots`, as the index thread last read it: the Where menu lists them.
     roots: Arc<Mutex<Vec<String>>>,
     /// `[files] hidden`, as the index thread last read it: the preview lists a folder's dot
-    /// entries only when it is on (Linux).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// entries only when it is on (Linux, and macOS with the built-in preview).
     hidden: Arc<AtomicBool>,
+    /// `[files] builtin_preview`, as the index thread last read it: on macOS, the launcher's
+    /// own preview rather than Quick Look.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    builtin_preview: Arc<AtomicBool>,
     handed: Handed,
     /// The screen's layout and the paths opened through the launcher, kept in
     /// `<data_dir>/state.json`.
@@ -350,7 +354,7 @@ pub struct FilesModule {
     open_with: Option<open_with::Pending>,
     /// Shrinks images for the preview, made on the first one (a raster helper of its own:
     /// the thumbnails' is busy on their thread).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     preview_decoder: Option<Box<dyn thumbs::Decode>>,
 }
 
@@ -425,6 +429,7 @@ impl FilesModule {
             in_root: Arc::new(AtomicBool::new(true)),
             roots: Arc::new(Mutex::new(vec!["~".to_string()])),
             hidden: Arc::new(AtomicBool::new(false)),
+            builtin_preview: Arc::new(AtomicBool::new(false)),
             handed: Handed::default(),
             state: State::default(),
             recent,
@@ -444,7 +449,7 @@ impl FilesModule {
             open_with_backend: Box::new(open_with::SystemBackend),
             #[cfg(target_os = "linux")]
             open_with: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             preview_decoder: None,
         }
     }
@@ -472,9 +477,10 @@ impl FilesModule {
         self.state = State::load(&self.config.data_dir);
         self.recent.refresh();
         self.thumbs = Some(thumbs::Thumbs::new(self.config.thumbnail_root.clone()));
-        let (in_root, hidden, roots) = (
+        let (in_root, hidden, builtin_preview, roots) = (
             self.in_root.clone(),
             self.hidden.clone(),
+            self.builtin_preview.clone(),
             self.roots.clone(),
         );
         let refresh = self.refresh.clone();
@@ -491,6 +497,7 @@ impl FilesModule {
             move |files| {
                 in_root.store(files.in_root, Ordering::Relaxed);
                 hidden.store(files.hidden, Ordering::Relaxed);
+                builtin_preview.store(files.builtin_preview, Ordering::Relaxed);
                 files
                     .roots
                     .clone_into(&mut roots.lock().unwrap_or_else(PoisonError::into_inner));
@@ -1038,20 +1045,42 @@ impl FilesModule {
         }
     }
 
-    /// Quick Look draws the file: nothing of it is read here.
+    /// Quick Look draws the file, and nothing of it is read here; with `[files]
+    /// builtin_preview` on, the launcher's own preview, as on Linux, with the system's icon
+    /// of the file on its info card.
     #[cfg(target_os = "macos")]
     fn preview_body(
         &mut self,
-        _: &Path,
-        _: &std::fs::Metadata,
-        _: bool,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
     ) -> tomakast_core::PreviewBody {
-        tomakast_core::PreviewBody::System
+        if !self.builtin_preview.load(Ordering::Relaxed) {
+            return tomakast_core::PreviewBody::System;
+        }
+        match self.own_preview_body(path, meta, dataless) {
+            tomakast_core::PreviewBody::Info(_) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                tomakast_core::PreviewBody::Info(self.icon_of(path, name, meta.is_dir(), dataless))
+            }
+            body => body,
+        }
     }
 
     /// The launcher's own preview: see [`preview::body`].
     #[cfg(target_os = "linux")]
     fn preview_body(
+        &mut self,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
+    ) -> tomakast_core::PreviewBody {
+        self.own_preview_body(path, meta, dataless)
+    }
+
+    /// The launcher's own preview: see [`preview::body`].
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn own_preview_body(
         &mut self,
         path: &Path,
         meta: &std::fs::Metadata,
@@ -1986,6 +2015,59 @@ mod tests {
         assert_eq!(folder.size, None);
         assert_eq!(folder.title, "firebird");
         assert_eq!(folder.body, tomakast_core::PreviewBody::System);
+    }
+
+    /// With `[files] builtin_preview` on, macOS previews as Linux does: text, a folder's
+    /// entries, and an info card with the system's icon of the file for the rest; a change of
+    /// the switch applies to the next preview.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn builtin_preview_on_macos_reads_like_linux() {
+        use tomakast_core::PreviewBody;
+        let env = Env::new();
+        fs::write(env.config_file(), "[files]\nbuiltin_preview = true\n").unwrap();
+        let fire = env.touch("docs/fire.txt");
+        fs::write(&fire, "hello fire\n").unwrap();
+        let other = env.touch("docs/fireplace.bin");
+        let dir = env.home.join("docs/firebird");
+        fs::create_dir_all(dir.join("nest")).unwrap();
+        fs::write(dir.join("a.txt"), b"x").unwrap();
+        let mut module = env.start(&fire);
+        wait_for("all three", || {
+            module.indexed(&dir) && module.indexed(&other)
+        });
+        wait_for("the switch read", || {
+            module.builtin_preview.load(Ordering::Relaxed)
+        });
+        let items = module.root("fire");
+        let item = |path: &Path| {
+            items
+                .iter()
+                .find(|i| i.id == item_id(path))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            preview_of(&mut module, &item(&fire)).body,
+            PreviewBody::Text("hello fire\n".into())
+        );
+        assert_eq!(
+            preview_of(&mut module, &item(&dir)).body,
+            PreviewBody::Entries(vec!["nest".into(), "a.txt".into()])
+        );
+        let PreviewBody::Info(icon) = preview_of(&mut module, &item(&other)).body else {
+            panic!("an unknown file is an info card");
+        };
+        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        // Off again: Quick Look draws the next one.
+        fs::write(env.config_file(), "[files]\nbuiltin_preview = false\n").unwrap();
+        wait_for("the switch read again", || {
+            !module.builtin_preview.load(Ordering::Relaxed)
+        });
+        assert_eq!(
+            preview_of(&mut module, &item(&fire)).body,
+            PreviewBody::System
+        );
     }
 
     #[test]

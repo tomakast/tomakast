@@ -66,7 +66,7 @@ pub use settings::{
 pub use strip::images::{raster_helper, set_raster_helper};
 pub use strip::{CanvasPaintBudget, ReducedMotionSource, tile_name};
 pub use theme::set_theme_preference;
-pub use views::preview::set_preview_overlay;
+pub use views::preview::{set_preview_overlay, set_preview_overlay_beside};
 pub use window::LauncherController;
 
 use launcher_view::{BAR_KEY_CONTEXT, KEY_CONTEXT, ROOT_KEY_CONTEXT};
@@ -202,9 +202,10 @@ pub fn init(cx: &mut App) {
             .map(|&key| KeyBinding::new(key, NoAction, Some(FIELD_KEY_CONTEXT))),
     );
     theme::paint_kit_popups(cx);
-    // The preview in the system Quick Look panel.
+    // The preview in the system Quick Look panel, or the launcher's own with the files
+    // module's built-in preview on.
     #[cfg(target_os = "macos")]
-    set_preview_presenter(cx, Box::new(quicklook::QuickLook::default()));
+    set_preview_overlay_beside(cx, Box::new(quicklook::QuickLook::default()));
     // The launcher's own, over the results.
     #[cfg(target_os = "linux")]
     set_preview_overlay(cx);

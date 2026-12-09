@@ -92,11 +92,14 @@ built-in preview without booting Linux. It aims at parity with Linux, nothing mo
 - **Type detection on macOS.**
   - There is no shared-mime-info on macOS, so `MimeDb::system()` is empty there.
   - Decide what is text, image, PDF or video from the extension, through
-    `kinds::kind_of_name`. Text means `TextCode`, plus extensionless files whose first
-    bytes are UTF-8.
+    `kinds::kind_of_name`. Text means `TextCode`. Built: no sniffing of extensionless
+    files; Linux goes by name too.
   - Pick the info card's icon the way the rows pick theirs on macOS.
 - **Images.**
   - Use the Linux rendition path (the raster helper) if it builds and runs on macOS.
   - Otherwise use the thumbnail cache's large picture (`cached_for_preview`). For PDF and
     video, the thumbnail.
+  - Built: renditions for PNG, JPEG, WebP and GIF (the helper ships in the app bundle).
+    Other images, PDFs and videos use the module's own Quick Look thumbnail (512 px) once
+    the screen's tiles have made one; otherwise they get the info card.
 - **Exact icon names** from the bundled Lucide set.

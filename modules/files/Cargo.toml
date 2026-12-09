@@ -29,14 +29,10 @@ tomakast-raster.workspace = true
 # the root list ranks files against (Linux).
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tomakast-module-apps.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The thumbnails the grid writes: `png` (the version `image` uses) adds the freedesktop text
-# chunks; `libc` opens image files without following links or waiting on a pipe.
+# The images the grid's thumbnails (Linux) and the built-in preview's renditions are written
+# as: `png` (the version `image` uses) adds the freedesktop text chunks; `libc` opens image
+# files without following links or waiting on a pipe.
 png = "=0.18.1"
-libc.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]

@@ -112,6 +112,39 @@ pub fn set_preview_overlay(cx: &mut App) {
     set_preview_presenter(cx, Box::new(overlay));
 }
 
+/// Makes the launcher draw its previews with `system` (macOS: Quick Look) when the module
+/// leaves the drawing to it ([`PreviewBody::System`]), and itself, over the results, for every
+/// other body (the files module's built-in preview): what [`crate::init`] does on macOS.
+pub fn set_preview_overlay_beside(cx: &mut App, system: Box<dyn Presenter>) {
+    let overlay = Overlay::default();
+    cx.set_global(overlay.clone());
+    set_preview_presenter(cx, Box::new(Beside { system, overlay }));
+}
+
+/// The system's presenter for a [`PreviewBody::System`], the overlay for the rest; the one not
+/// drawing is hidden.
+struct Beside {
+    system: Box<dyn Presenter>,
+    overlay: Overlay,
+}
+
+impl Presenter for Beside {
+    fn show(&mut self, preview: &Preview, placeholder: bool) {
+        if preview.body == PreviewBody::System {
+            self.overlay.hide();
+            self.system.show(preview, placeholder);
+        } else {
+            self.system.hide();
+            self.overlay.show(preview, placeholder);
+        }
+    }
+
+    fn hide(&mut self) {
+        self.system.hide();
+        self.overlay.hide();
+    }
+}
+
 /// The overlay, while it shows a preview: it fills the area it is put in (the results).
 pub(crate) fn render(cx: &App) -> Option<AnyElement> {
     let shown = cx.try_global::<Overlay>()?.0.borrow();
@@ -371,6 +404,51 @@ fn info(p: &Preview, placeholder: bool, palette: &Palette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a presenter was asked: the title shown, or `None` once hidden.
+    #[derive(Clone, Default)]
+    struct Probe(Rc<RefCell<Option<String>>>);
+
+    impl Presenter for Probe {
+        fn show(&mut self, preview: &Preview, _: bool) {
+            *self.0.borrow_mut() = Some(preview.title.clone());
+        }
+        fn hide(&mut self) {
+            self.0.borrow_mut().take();
+        }
+    }
+
+    #[test]
+    fn the_system_draws_a_system_body_and_the_overlay_the_rest() {
+        let system = Probe::default();
+        let overlay = Overlay::default();
+        let mut both = Beside {
+            system: Box::new(system.clone()),
+            overlay: overlay.clone(),
+        };
+        let preview = |title: &str, body| Preview {
+            path: title.into(),
+            title: title.into(),
+            size: None,
+            modified: 0,
+            created: None,
+            dataless: false,
+            body,
+        };
+        let overlay_title = || overlay.0.borrow().as_ref().map(|s| s.preview.title.clone());
+        both.show(&preview("ql", PreviewBody::System), false);
+        assert_eq!(system.0.borrow().as_deref(), Some("ql"));
+        assert_eq!(overlay_title(), None);
+        both.show(&preview("own", PreviewBody::Text("hi".into())), false);
+        assert_eq!(system.0.borrow().as_deref(), None);
+        assert_eq!(overlay_title().as_deref(), Some("own"));
+        both.show(&preview("ql again", PreviewBody::System), false);
+        assert_eq!(overlay_title(), None);
+        assert_eq!(system.0.borrow().as_deref(), Some("ql again"));
+        both.hide();
+        assert_eq!(system.0.borrow().as_deref(), None);
+        assert_eq!(overlay_title(), None);
+    }
 
     #[test]
     fn a_line_is_drawn_whole() {

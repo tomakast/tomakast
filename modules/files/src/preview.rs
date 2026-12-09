@@ -1,5 +1,5 @@
-//! What the launcher's own preview of a file or folder shows (Linux; macOS hands the file to
-//! Quick Look, and nothing here runs there).
+//! What the launcher's own preview of a file or folder shows (Linux, and macOS with
+//! `[files] builtin_preview` on; otherwise macOS hands the file to Quick Look).
 //!
 //! An image is shown as a PNG rendition the `tomakast-raster` helper shrinks, under the
 //! thumbnailer's bounds, into `<data_dir>/previews`; text (by MIME type) as its first
@@ -9,8 +9,8 @@
 //! the thumbnailer opens them ([`open_regular`](crate::thumbs::open_regular)): never through a
 //! link, never a FIFO or a device.
 
-// The module answers previews on Linux only; the tests run on macOS too.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// The module answers previews on Linux and macOS only; the tests run everywhere.
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use std::fs::Metadata;
 use std::path::Path;
@@ -54,11 +54,13 @@ pub(crate) fn body(
     sources: &mut Sources<'_>,
 ) -> PreviewBody {
     let is_dir = meta.is_dir();
-    let kind = path
-        .file_name()
-        .filter(|_| !is_dir)
-        .and_then(|name| sources.mime.mime_of(name))
-        .map(str::to_string);
+    let kind = path.file_name().filter(|_| !is_dir).and_then(|name| {
+        sources
+            .mime
+            .mime_of(name)
+            .map(str::to_string)
+            .or_else(|| by_kind(name).map(str::to_string))
+    });
     let info = |mime: &MimeDb| PreviewBody::Info(mime.icon_of(kind.as_deref(), is_dir));
     if dataless {
         return info(sources.mime);
@@ -74,7 +76,7 @@ pub(crate) fn body(
         return text(path).map_or_else(|| info(sources.mime), PreviewBody::Text);
     }
     let mtime = crate::index::mtime_secs(meta);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(png) = rendition(path, mtime, sources) {
         return PreviewBody::Image(png);
     }
@@ -88,6 +90,23 @@ pub(crate) fn body(
         return PreviewBody::Image(thumb);
     }
     info(sources.mime)
+}
+
+/// The MIME type a file called `name` is shown as where the system has no MIME database
+/// (macOS): text, PDF, image or video by the Kind filter's table of extensions; `None` for
+/// the rest. Elsewhere `None`: the database knows these.
+fn by_kind(name: &std::ffi::OsStr) -> Option<&'static str> {
+    use crate::kinds::{FileKind, kind_of_name};
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    match kind_of_name(name) {
+        FileKind::TextCode => Some("text/plain"),
+        FileKind::Pdf => Some("application/pdf"),
+        FileKind::Image => Some("image/x-generic"),
+        FileKind::Video => Some("video/x-generic"),
+        _ => None,
+    }
 }
 
 /// Whether files of type `mime` are shown as text: `text/*`, or a subclass of one.
@@ -148,7 +167,7 @@ fn entries(path: &Path, hidden: bool) -> Option<Vec<String>> {
 /// at most [`MAX_SIDE`] on a side, made by the raster helper under the thumbnailer's bounds
 /// (a regular file of at most 50 MB modified at `mtime`) and kept, by path and `mtime`, under
 /// `sources.renditions`, pruned by last use; `None` when it cannot be made.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rendition(path: &Path, mtime: i64, sources: &mut Sources<'_>) -> Option<std::path::PathBuf> {
     if mtime == 0 || !crate::thumbs::decodable(path) {
         return None;
@@ -357,7 +376,7 @@ mod tests {
         assert!(matches!(env.body(&unknown, false), PreviewBody::Info(_)));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn preview_of_an_image_is_a_bounded_rendition() {
         let env = Env::new();

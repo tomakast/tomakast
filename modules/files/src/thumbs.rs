@@ -351,6 +351,10 @@ impl Thumbs {
     /// grid made, for the preview (Linux). `mtime` 0 (unknown) never matches.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn cached_for_preview(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
+        // macOS: the module's own cache, by path and time, of the system's thumbnails.
+        if cfg!(target_os = "macos") {
+            return cached_in(&self.root, path, mtime).map(|cached| cached.path);
+        }
         let name = thumbnail_name(path);
         ["x-large", "large"]
             .iter()
@@ -682,7 +686,7 @@ pub(crate) fn generate(
 }
 
 /// [`generate`] with the edge of the result given: at most `max_side` pixels on a side.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn render(
     path: &Path,
     mtime: i64,
@@ -709,7 +713,7 @@ pub(crate) fn render(
 /// The bytes of the file at `path`, opened once: not through a link, without waiting (a
 /// pipe would hold the thread), and only if it is a regular file of at most 50 MB modified
 /// at `mtime`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_image_file(path: &Path, mtime: i64) -> anyhow::Result<Vec<u8>> {
     use anyhow::ensure;
     use std::io::Read;
@@ -744,7 +748,7 @@ pub(crate) fn open_regular(path: &Path) -> anyhow::Result<(std::fs::File, std::f
 }
 
 /// `width` x `height` straight RGBA pixels as a PNG with the spec's text chunks.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn encode(width: u32, height: u32, rgba: &[u8], uri: &str, mtime: i64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -760,7 +764,7 @@ fn encode(width: u32, height: u32, rgba: &[u8], uri: &str, mtime: i64) -> anyhow
 
 /// Writes `bytes` to `out` as the spec asks: the folder 0700, the file 0600 from its
 /// creation, a temp file in the same folder renamed over `out`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn write_private(out: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
