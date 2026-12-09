@@ -278,7 +278,8 @@ pub(crate) struct Scope {
 
 impl Scope {
     /// The scope of a `Where`. Everywhere is empty (no test); Home is the home folder minus the
-    /// iCloud roots; iCloud is the iCloud roots. A root or a chosen folder carries its path.
+    /// iCloud roots; iCloud is the iCloud roots, and with none it holds nothing. A root or a
+    /// chosen folder carries its path.
     pub(crate) fn of(where_: &Where, cloud: &[CloudRoot], home: &Path) -> Scope {
         let cloud_paths = || cloud.iter().map(|r| r.path.clone()).collect();
         match where_ {
@@ -316,13 +317,107 @@ impl Scope {
         self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
-    /// Whether `path` lies in the scope; the folder searched in is not (a search in `docs`
-    /// lists what is in it, not `docs`).
-    fn contains(&self, path: &Path) -> bool {
-        !self.nothing
-            && self.top.as_deref() != Some(path)
-            && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| path.starts_with(p)))
-            && !self.exclude.iter().any(|p| path.starts_with(p))
+    /// Where each folder of `index` lies, worked out once per search: an entry is then tested
+    /// by its folder's id, with no path built.
+    fn resolve(&self, index: &FileIndex) -> InScope {
+        let ids = |paths: &[PathBuf]| -> Vec<EntryId> {
+            paths.iter().filter_map(|p| index.id_of(p)).collect()
+        };
+        let mut scope = InScope {
+            nothing: self.nothing,
+            top: self.top.as_deref().and_then(|p| index.id_of(p)),
+            prefixes: ids(&self.prefixes),
+            exclude: ids(&self.exclude),
+            folders: Vec::new(),
+        };
+        if self.nothing {
+            return scope;
+        }
+        let entries = index.entries();
+        let mut folders = vec![UNKNOWN; entries.len()];
+        let mut chain = Vec::new();
+        for (id, e) in entries.iter().enumerate() {
+            // Folders, and a root that is a file.
+            if !e.alive || (!e.is_dir && e.parent().is_some()) || folders[id] != UNKNOWN {
+                continue;
+            }
+            // Up to a folder already placed or a root, then down again.
+            let mut cur = id as EntryId;
+            let mut above = loop {
+                chain.push(cur);
+                match entries[cur as usize].parent() {
+                    Some(p) if folders[p as usize] != UNKNOWN => break folders[p as usize],
+                    Some(p) => cur = p,
+                    None => {
+                        let path = index.path(cur);
+                        let under = |ps: &[PathBuf]| ps.iter().any(|p| path.starts_with(p));
+                        chain.pop();
+                        let mut state = 0;
+                        if self.prefixes.is_empty() || under(&self.prefixes) {
+                            state |= UNDER_PREFIX;
+                        }
+                        if under(&self.exclude) {
+                            state |= UNDER_EXCLUDE;
+                        }
+                        folders[cur as usize] = state;
+                        break state;
+                    }
+                }
+            };
+            while let Some(f) = chain.pop() {
+                above = scope.own(f, above);
+                folders[f as usize] = above;
+            }
+        }
+        scope.folders = folders;
+        scope
+    }
+}
+
+/// A folder's place is not worked out yet.
+const UNKNOWN: u8 = u8::MAX;
+/// At or under one of the scope's prefixes (every folder, when there are none).
+const UNDER_PREFIX: u8 = 1;
+/// At or under one of the folders the scope leaves out.
+const UNDER_EXCLUDE: u8 = 2;
+
+/// A [`Scope`] resolved against one index.
+struct InScope {
+    nothing: bool,
+    /// The folder searched in.
+    top: Option<EntryId>,
+    /// The indexed ones among the prefixes and the folders left out; one above every root
+    /// is told by the root's path.
+    prefixes: Vec<EntryId>,
+    exclude: Vec<EntryId>,
+    /// By id, where each folder lies ([`UNDER_PREFIX`], [`UNDER_EXCLUDE`]).
+    folders: Vec<u8>,
+}
+
+impl InScope {
+    /// The place of entry `id` in a folder placed at `above`.
+    fn own(&self, id: EntryId, above: u8) -> u8 {
+        let mut state = above;
+        if self.prefixes.contains(&id) {
+            state |= UNDER_PREFIX;
+        }
+        if self.exclude.contains(&id) {
+            state |= UNDER_EXCLUDE;
+        }
+        state
+    }
+
+    /// Whether entry `id` lies in the scope; the folder searched in does not (a search in
+    /// `docs` lists what is in it, not `docs`).
+    fn contains(&self, id: EntryId, e: &Entry) -> bool {
+        if self.nothing || self.top == Some(id) {
+            return false;
+        }
+        let state = match e.parent() {
+            Some(p) => self.own(id, self.folders[p as usize]),
+            None => self.folders[id as usize],
+        };
+        state == UNDER_PREFIX
     }
 }
 
@@ -574,6 +669,9 @@ fn run(
         }
         false
     };
+    let in_scope = ctx
+        .filter(|cx| !cx.scope.is_empty())
+        .map(|cx| cx.scope.resolve(index));
     // Under a sort the relevance only breaks ties: it is worked out for the rows that may be
     // kept, not for every match. The parent part counts nothing there (it only filters).
     let deferred = strict.is_some();
@@ -646,10 +744,7 @@ fn run(
                     {
                         continue;
                     }
-                    if let Some(cx) = ctx
-                        && !cx.scope.is_empty()
-                        && !cx.scope.contains(&index.path(id))
-                    {
+                    if in_scope.as_ref().is_some_and(|s| !s.contains(id, e)) {
                         continue;
                     }
                     let rel = if blank || deferred {
@@ -1854,6 +1949,55 @@ mod tests {
         );
         let folder = of(Where::Folder("/h/Notes".into()));
         assert!(run_with(&idx, "notes", &f, &folder).is_empty());
+    }
+
+    /// Roots inside the home folder, which is no entry itself: Home still holds them, minus
+    /// the iCloud roots, and a chosen folder deeper than a root holds what is under it.
+    #[test]
+    fn scope_with_roots_below_an_unindexed_home() {
+        let idx = mem_index(&[
+            ("/h/Docs", true, 1, 0, None),
+            ("/h/Docs/sub", true, 1, 0, None),
+            file("/h/Docs/sub/a.txt", 5),
+            file("/h/Docs/a.txt", 6),
+            ("/h/Library/Drive", true, 1, 0, None),
+            ("/h/Library/Drive/w", true, 1, 0, None),
+            file("/h/Library/Drive/w/a.txt", 7),
+            ("/srv", true, 1, 0, None),
+            file("/srv/a.txt", 8),
+        ]);
+        assert!(idx.id_of(Path::new("/h")).is_none());
+        let cloud = [CloudRoot {
+            path: PathBuf::from("/h/Library/Drive"),
+            shown: "iCloud Drive".into(),
+        }];
+        let f = sorted(SortKey::Name, false);
+        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
+        let got = |q: &str, w: Where| {
+            let mut found = run_with(&idx, q, &f, &of(w));
+            found.sort();
+            found
+        };
+        let p = PathBuf::from;
+        assert_eq!(
+            got("a.txt", Where::Home),
+            [p("/h/Docs/a.txt"), p("/h/Docs/sub/a.txt")]
+        );
+        assert_eq!(got("a.txt", Where::ICloud), [p("/h/Library/Drive/w/a.txt")]);
+        assert_eq!(
+            got("", Where::ICloud),
+            [
+                p("/h/Library/Drive"),
+                p("/h/Library/Drive/w"),
+                p("/h/Library/Drive/w/a.txt")
+            ]
+        );
+        assert_eq!(
+            got("", Where::Folder(p("/h/Docs/sub"))),
+            [p("/h/Docs/sub/a.txt")]
+        );
+        assert_eq!(got("a.txt", Where::Root(p("/srv"))), [p("/srv/a.txt")]);
+        assert!(got("", Where::Folder(p("/nowhere"))).is_empty());
     }
 
     #[test]
