@@ -66,7 +66,6 @@ const INDEX_FILE: &str = "index.bin";
 const ICONS_DIR: &str = "icons";
 /// The folder of `data_dir` the preview's image renditions are kept in (Linux, and macOS with
 /// the built-in preview).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
@@ -477,6 +476,7 @@ impl FilesModule {
         self.state = State::load(&self.config.data_dir);
         self.recent.refresh();
         self.thumbs = Some(thumbs::Thumbs::new(self.config.thumbnail_root.clone()));
+        let previews = self.config.data_dir.join(PREVIEWS_DIR);
         let (in_root, hidden, builtin_preview, roots) = (
             self.in_root.clone(),
             self.hidden.clone(),
@@ -498,6 +498,10 @@ impl FilesModule {
                 in_root.store(files.in_root, Ordering::Relaxed);
                 hidden.store(files.hidden, Ordering::Relaxed);
                 builtin_preview.store(files.builtin_preview, Ordering::Relaxed);
+                // Off on macOS: the built-in preview's images go (up to its cap of disk).
+                if cfg!(target_os = "macos") && !files.builtin_preview {
+                    let _ = std::fs::remove_dir_all(&previews);
+                }
                 files
                     .roots
                     .clone_into(&mut roots.lock().unwrap_or_else(PoisonError::into_inner));
@@ -782,10 +786,11 @@ impl FilesModule {
     }
 
     /// What the Where menu lists: iCloud Drive when it is indexed, and the `[files] roots`
-    /// besides `~` and iCloud Drive (the Home folder and iCloud Drive, listed already).
+    /// besides `~` and the iCloud roots (the Home folder and iCloud Drive, listed already).
     fn where_choices(&self) -> WhereChoices {
         let places = self.places();
         let home = &self.config.home;
+        // Left out also while iCloud is signed out, when it has no cloud roots.
         let drive = rules::resolve(rules::expand(
             tomakast_core::settings::ICLOUD_DRIVE_ROOT,
             home,
@@ -802,7 +807,11 @@ impl FilesModule {
             roots: roots
                 .into_iter()
                 .enumerate()
-                .filter(|(_, root)| root != home && *root != drive)
+                .filter(|(_, root)| {
+                    root != home
+                        && *root != drive
+                        && !places.cloud.iter().any(|cloud| cloud.path == *root)
+                })
                 .map(|(n, root)| {
                     let title = places.shown_path(&root);
                     (n, root, title)
@@ -1058,7 +1067,17 @@ impl FilesModule {
         if !self.builtin_preview.load(Ordering::Relaxed) {
             return tomakast_core::PreviewBody::System;
         }
-        match self.own_preview_body(path, meta, dataless) {
+        // The bytes read here never download a file the check below missed (one taken off
+        // the Mac since): the read fails instead.
+        cloud::forbid_downloads_on_this_thread();
+        // A package (an app, an `.rtfd`) is one file, as in the rows: not its insides.
+        let package = meta.is_dir() && rules::is_package(path);
+        let body = if package {
+            tomakast_core::PreviewBody::Info(Icon::Named(String::new()))
+        } else {
+            self.own_preview_body(path, meta, dataless)
+        };
+        match body {
             tomakast_core::PreviewBody::Info(_) => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 tomakast_core::PreviewBody::Info(self.icon_of(path, name, meta.is_dir(), dataless))
@@ -2032,9 +2051,11 @@ mod tests {
         let dir = env.home.join("docs/firebird");
         fs::create_dir_all(dir.join("nest")).unwrap();
         fs::write(dir.join("a.txt"), b"x").unwrap();
+        let app = env.home.join("docs/firetruck.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
         let mut module = env.start(&fire);
-        wait_for("all three", || {
-            module.indexed(&dir) && module.indexed(&other)
+        wait_for("all four", || {
+            module.indexed(&dir) && module.indexed(&other) && module.indexed(&app)
         });
         wait_for("the switch read", || {
             module.builtin_preview.load(Ordering::Relaxed)
@@ -2057,6 +2078,16 @@ mod tests {
         );
         let PreviewBody::Info(icon) = preview_of(&mut module, &item(&other)).body else {
             panic!("an unknown file is an info card");
+        };
+        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        // A package is one file, not its insides.
+        let trucks = module.root("firetruck");
+        let truck = trucks
+            .iter()
+            .find(|i| i.id == item_id(&app))
+            .expect("the app is found");
+        let PreviewBody::Info(icon) = preview_of(&mut module, truck).body else {
+            panic!("a package is an info card");
         };
         assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
         // Off again: Quick Look draws the next one.

@@ -230,7 +230,12 @@ impl PreviewState {
             });
             return pending.ask == Ask::Follow;
         };
-        let placeholder = pending.ask == Ask::Follow && preview.dataless;
+        // An info card of a file not downloaded is all the module shows of it, asked for or
+        // not (the files module's built-in preview never reads one): not a placeholder that
+        // Enter would ask for again, but the file, which Enter opens.
+        let placeholder = pending.ask == Ask::Follow
+            && preview.dataless
+            && !matches!(preview.body, tomakast_core::PreviewBody::Info(_));
         present(cx, |p| p.show(&preview, placeholder));
         self.answer = Some(Answer {
             target: pending.target,

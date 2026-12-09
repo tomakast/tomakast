@@ -31,7 +31,7 @@ use tomakast_core::settings::{FilesSettings, ICLOUD_DRIVE_ROOT, Settings};
 use crate::cloud::forbid_downloads_on_this_thread;
 use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
 use crate::index::{FileIndex, Meta, Upsert};
-use crate::rules::{Coverage, Rules, expand};
+use crate::rules::{Coverage, Rules, expand, resolve};
 
 /// A batch is applied at the latest this long after its first event, even while events keep
 /// coming (a file being written all the time must not hold the others back).
@@ -302,15 +302,20 @@ fn coverage(files: &FilesSettings, global_ignore: bool, cloud: Vec<CloudRoot>) -
 }
 
 /// The iCloud roots to walk: iCloud Drive and the apps' folders in it while `[files] roots`
-/// holds iCloud Drive ([`ICLOUD_DRIVE_ROOT`], or its path written out); none otherwise
-/// (`find` is not even called).
+/// holds iCloud Drive ([`ICLOUD_DRIVE_ROOT`], or its path written out in any case or through
+/// a link: paths are compared resolved, as the rules hold them); none otherwise (`find` is
+/// not even called).
 fn wanted_cloud_roots(
     files: &FilesSettings,
     home: &Path,
     find: impl FnOnce() -> Vec<CloudRoot>,
 ) -> Vec<CloudRoot> {
-    let drive = expand(ICLOUD_DRIVE_ROOT, home);
-    if files.roots.iter().any(|root| expand(root, home) == drive) {
+    let drive = resolve(expand(ICLOUD_DRIVE_ROOT, home));
+    if files
+        .roots
+        .iter()
+        .any(|root| resolve(expand(root, home)) == drive)
+    {
         find()
     } else {
         Vec::new()
@@ -1679,6 +1684,29 @@ mod tests {
             live.watched() == BTreeSet::from([env.path("sub")])
         });
         assert_eq!(live.seen().watchers, 2);
+    }
+
+    /// Written in another case (APFS ignores it) or through a link, it is still iCloud Drive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_icloud_drive_entry_is_matched_resolved() {
+        let tmp = crate::tempdir();
+        let home = tmp.path();
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        fs::create_dir_all(&drive).unwrap();
+        std::os::unix::fs::symlink(&drive, home.join("iCloud")).unwrap();
+        for entry in ["~/library/mobile documents/com~apple~clouddocs", "~/iCloud"] {
+            let files = FilesSettings {
+                roots: vec![entry.to_string()],
+                ..FilesSettings::default()
+            };
+            let mut asked = false;
+            wanted_cloud_roots(&files, home, || {
+                asked = true;
+                Vec::new()
+            });
+            assert!(asked, "{entry}");
+        }
     }
 
     #[test]

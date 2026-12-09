@@ -163,7 +163,8 @@ pub(crate) fn render_preview(shown: &Shown, palette: &Palette, cx: &App) -> AnyE
         (PreviewBody::Text(_), Some(text)) => with_title(p, text_body(p, text, cx), palette),
         (PreviewBody::Text(_), None) => info(p, false, palette),
         (PreviewBody::Entries(names), _) => with_title(p, entries(p, names, palette), palette),
-        (PreviewBody::Info(_) | PreviewBody::System, _) => info(p, false, palette),
+        // A file not downloaded that the module did not read, asked for or not.
+        (PreviewBody::Info(_) | PreviewBody::System, _) => info(p, p.dataless, palette),
     };
     div()
         .id("preview-overlay")

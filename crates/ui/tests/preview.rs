@@ -1106,7 +1106,14 @@ fn another_modules_rows_have_no_preview(cx: &mut TestAppContext) {
 
 /// The rows of the overlay's file list: a text file, a folder, a song, a text file in
 /// iCloud only, and a photo.
-const OVERLAY_ROWS: [&str; 5] = ["notes.txt", "folder", "song.mp3", "cloud.txt", "photo.png"];
+const OVERLAY_ROWS: [&str; 6] = [
+    "notes.txt",
+    "folder",
+    "song.mp3",
+    "cloud.txt",
+    "photo.png",
+    "cloud.bin",
+];
 
 /// A line of the text file, found nowhere else in the launcher.
 const TEXT_LINE: &str = "let overlay_text = 42;";
@@ -1180,6 +1187,12 @@ fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
         },
         "photo.png" => Preview {
             body: PreviewBody::Image(PathBuf::from("/previews/photo.png")),
+            ..file
+        },
+        // Not downloaded, and not read (the files module's built-in preview on macOS).
+        "cloud.bin" => Preview {
+            dataless: true,
+            body: PreviewBody::Info(Icon::Named("file".into())),
             ..file
         },
         // A placeholder shows none of its body.
@@ -1343,6 +1356,36 @@ fn overlay_placeholder_says_not_downloaded(cx: &mut TestAppContext) {
     assert_eq!(overlay_title(cx).as_deref(), Some("cloud.txt"));
     assert_eq!(label_of(cx, "preview-status"), None);
     assert_eq!(label_of(cx, "preview-text").as_deref(), Some("cloud.txt"));
+}
+
+/// The files module's built-in preview of a file not downloaded is its info card, read from
+/// nothing, asked for or not: it says so, and Enter opens the file rather than asking again.
+#[gpui_kit::test]
+fn overlay_info_card_of_a_file_not_downloaded_says_so_and_enter_opens(cx: &mut TestAppContext) {
+    let module =
+        files_module(vec![search_files()], push_overlay_files).with_view_events(answer_overlay);
+    let events = module.view_events.clone();
+    let core = start(cx, vec![module], Store::open_in_memory().unwrap(), |cx| {
+        tomakast_ui::init(cx);
+        tomakast_ui::set_preview_overlay(cx);
+    });
+    press(cx, "enter");
+    deliver(cx, &core);
+    down(cx, 4);
+    open(cx, &core);
+    press(cx, "down");
+    deliver(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("cloud.bin"));
+    assert_eq!(
+        label_of(cx, "preview-status").as_deref(),
+        Some("In iCloud, not downloaded")
+    );
+    press(cx, "enter");
+    deliver(cx, &core);
+    let opened = events.lock().unwrap().iter().any(|(_, e)| {
+        matches!(e, ViewEvent::ActionChosen { action_id, row_id } if action_id == "open" && row_id == "cloud.bin")
+    });
+    assert!(opened, "Enter opens the file");
 }
 
 #[gpui_kit::test]

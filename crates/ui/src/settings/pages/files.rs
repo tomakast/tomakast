@@ -112,11 +112,26 @@ fn folder_icon(entry: &str, home: Option<&Path>) -> &'static str {
     let path = expanded(entry, home);
     if path == home {
         "house"
-    } else if cfg!(target_os = "macos") && path.starts_with(expanded(ICLOUD_DRIVE_ROOT, home)) {
+    } else if in_icloud_drive(&path, home).is_some() {
         "cloud"
     } else {
         "folder"
     }
+}
+
+/// The part of `path` under iCloud Drive, on macOS when it is in it: compared resolved (a
+/// link, another case), as the files module compares it.
+fn in_icloud_drive(path: &Path, home: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let resolved = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let drive = resolved(expanded(ICLOUD_DRIVE_ROOT, home));
+    let rest = resolved(path.to_path_buf())
+        .strip_prefix(&drive)
+        .ok()?
+        .to_path_buf();
+    Some(rest)
 }
 
 /// `entry` with a leading `~` made the home folder.
@@ -333,9 +348,7 @@ fn shown_folder(entry: &str, home: Option<&Path>) -> String {
         return entry.to_string();
     };
     let path = expanded(entry, home);
-    if cfg!(target_os = "macos")
-        && let Ok(rest) = path.strip_prefix(expanded(ICLOUD_DRIVE_ROOT, home))
-    {
+    if let Some(rest) = in_icloud_drive(&path, home) {
         return std::iter::once(ICLOUD_DRIVE_SHOWN.to_string())
             .chain(rest.iter().map(|name| name.to_string_lossy().into_owned()))
             .collect::<Vec<_>>()
