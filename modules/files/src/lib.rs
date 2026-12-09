@@ -797,6 +797,7 @@ impl FilesModule {
                     (n, root, title)
                 })
                 .collect(),
+            places,
         }
     }
 

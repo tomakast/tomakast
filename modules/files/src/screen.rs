@@ -13,6 +13,7 @@ use crate::filter::{
     mb_text,
 };
 use crate::kinds::FileKind;
+use crate::names::Places;
 use crate::state::Layout;
 
 /// The screen's view id.
@@ -51,6 +52,8 @@ pub(crate) struct WhereChoices {
     /// The `[files] roots` entries listed, as `(n, path, title)`: `n` is the entry's place
     /// in the setting, its option id `where:root:<n>`.
     pub roots: Vec<(usize, PathBuf, String)>,
+    /// How paths are shown: a chosen folder shows under Choose Folder….
+    pub places: Places,
 }
 
 /// What choosing a filter option does.
@@ -182,8 +185,14 @@ pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
             .iter()
             .map(|(k, _, title)| option(format!("where:root:{k}"), title)),
     );
+    // The folder chosen shows under it: two folders of the same name differ in the bar.
+    let folder = match &f.where_ {
+        Where::Folder(p) => Some(choices.places.shown_path(p)),
+        _ => None,
+    };
     places.push(MenuOption {
         picks_folder: true,
+        subtitle: folder,
         ..option("where:choose".into(), "Choose Folder…")
     });
     let place = match &f.where_ {
@@ -939,6 +948,32 @@ mod tests {
         let back = pick(&created, "date:modified");
         assert_eq!(back, week);
         assert!(choose(&week, DATE, "date:switch", &WhereChoices::default()).is_none());
+    }
+
+    /// Two chosen folders of the same name give two bars: Choose Folder… shows the one chosen,
+    /// as subtitles show paths, while it stays the option the menu marks.
+    #[test]
+    fn choose_folder_shows_the_folder_chosen() {
+        let choices = WhereChoices {
+            places: Places {
+                home: PathBuf::from("/h"),
+                cloud: Vec::new(),
+            },
+            ..WhereChoices::default()
+        };
+        let at = |p: &str| Filters {
+            where_: Where::Folder(PathBuf::from(p)),
+            ..Filters::default()
+        };
+        let place = |f: &Filters| bar(f, &choices).swap_remove(0);
+        let (a, b) = (place(&at("/h/a/Photos")), place(&at("/srv/Photos")));
+        assert_eq!(a.label, b.label);
+        assert_ne!(a, b);
+        let choose = |b: &ToolbarButton| b.options.last().unwrap().clone();
+        assert_eq!(choose(&a).subtitle.as_deref(), Some("~/a/Photos"));
+        assert_eq!(choose(&b).subtitle.as_deref(), Some("/srv/Photos"));
+        assert_eq!(a.selected.as_deref(), Some("where:choose"));
+        assert_eq!(choose(&place(&Filters::default())).subtitle, None);
     }
 
     #[test]
