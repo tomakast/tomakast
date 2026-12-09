@@ -1,12 +1,14 @@
 //! The filters and sort of Search Files: their model, the test an entry must pass, the strict
 //! text match used under a sort other than relevance, and the button labels.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, NaiveDate};
 use nucleo_matcher::chars::{normalize, to_lower_case};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 use crate::index::EntryView;
 use crate::kinds::{FileKind, kind_of_name};
@@ -176,16 +178,20 @@ impl Clock {
     }
 }
 
-/// Whether an entry passes every filter but Where (which needs its path). `package` says
-/// whether a folder with an extension is a package; it is asked only when a kind test needs
-/// it. A package counts as a file of its extension's kind; any size filter drops folders and
-/// packages, whose size is unknown.
-pub(crate) fn passes(
-    f: &Filters,
-    e: &EntryView,
-    package: impl FnOnce() -> bool,
-    clock: &Clock,
-) -> bool {
+/// What the filters say of an entry, short of Where (which needs its path) and of whether a
+/// folder with an extension is a package, which reads the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admit {
+    No,
+    Yes,
+    /// It passes if it is a package (`true`) or if it is not one (`false`). The search asks
+    /// only for entries that pass the name test too.
+    IfPackage(bool),
+}
+
+/// Whether an entry passes every filter but Where. A package counts as a file of its
+/// extension's kind; any size filter drops folders and packages, whose size is unknown.
+pub(crate) fn admits(f: &Filters, e: &EntryView, clock: &Clock) -> Admit {
     // Only the `Copy` parts are normalised: no allocation per entry.
     let size = f.size.normalized();
     let date = DateFilter {
@@ -193,23 +199,47 @@ pub(crate) fn passes(
         ..f.date
     };
     if size != SizeFilter::Any && e.is_dir {
-        return false;
+        return Admit::No;
     }
-    if let KindFilter::Is(kind) = f.kind {
-        let ok = if !e.is_dir {
-            e.kind == kind
-        } else if Path::new(e.name).extension().is_none() {
-            kind == FileKind::Folder
-        } else if kind == FileKind::Folder {
-            !package()
-        } else {
-            kind_of_name(e.name) == kind && package()
-        };
-        if !ok {
-            return false;
+    let kind = match f.kind {
+        KindFilter::Any => Admit::Yes,
+        KindFilter::Is(kind) if !e.is_dir => {
+            if e.kind == kind {
+                Admit::Yes
+            } else {
+                Admit::No
+            }
         }
+        KindFilter::Is(kind) if Path::new(e.name).extension().is_none() => {
+            if kind == FileKind::Folder {
+                Admit::Yes
+            } else {
+                Admit::No
+            }
+        }
+        KindFilter::Is(FileKind::Folder) => Admit::IfPackage(false),
+        KindFilter::Is(kind) if kind_of_name(e.name) == kind => Admit::IfPackage(true),
+        KindFilter::Is(_) => Admit::No,
+    };
+    if kind == Admit::No || !date_passes(&date, e, clock) || !size_passes(size, e.size) {
+        return Admit::No;
     }
-    date_passes(&date, e, clock) && size_passes(size, e.size)
+    kind
+}
+
+/// [`admits`], with `package` asked when it must be.
+#[cfg(test)]
+pub(crate) fn passes(
+    f: &Filters,
+    e: &EntryView,
+    package: impl FnOnce() -> bool,
+    clock: &Clock,
+) -> bool {
+    match admits(f, e, clock) {
+        Admit::No => false,
+        Admit::Yes => true,
+        Admit::IfPackage(want) => package() == want,
+    }
 }
 
 fn date_passes(d: &DateFilter, e: &EntryView, clock: &Clock) -> bool {
@@ -255,7 +285,8 @@ fn size_passes(s: SizeFilter, size: u64) -> bool {
 
 /// A character as the strict match compares it: Latin-normalized and lowercased, one for one
 /// (the matcher's own folding), and `ё` as `е`: the matcher's Latin normalisation leaves it,
-/// but a layout reading of `jnxtn` is `отчет`, which must find `отчёт`.
+/// but a layout reading of `jnxtn` is `отчет`, which must find `отчёт`. An ASCII character
+/// folds to its lowercase.
 fn fold_char(c: char) -> char {
     match to_lower_case(normalize(c)) {
         'ё' => 'е',
@@ -263,13 +294,44 @@ fn fold_char(c: char) -> char {
     }
 }
 
-/// The words of a query: split at spaces, folded.
-pub(crate) fn strict_words(query: &str) -> Vec<String> {
-    query
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .map(|w| composed(w).chars().map(fold_char).collect())
-        .collect()
+/// One word of a strict match, folded.
+#[derive(Clone, Debug)]
+struct Word {
+    chars: Vec<char>,
+    /// The same, when every character is ASCII: an ASCII name is searched as bytes.
+    ascii: Option<String>,
+}
+
+/// The words of one reading of a query, as the strict match reads them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Words(Vec<Word>);
+
+impl Words {
+    /// The words of `query`, split as Relevance splits them (at spaces; `\ ` is a space in a
+    /// word) and, in a parent part (`at_slash`), at `/` too; folded.
+    pub(crate) fn new(query: &str, at_slash: bool) -> Words {
+        let query = composed(query);
+        let pattern = Pattern::new(
+            &query,
+            CaseMatching::Respect,
+            Normalization::Never,
+            AtomKind::Fuzzy,
+        );
+        let mut words = Vec::new();
+        for atom in &pattern.atoms {
+            let text: String = atom.needle_text().chars().collect();
+            let parts = text.split(|c| at_slash && c == '/');
+            for part in parts.filter(|p| !p.is_empty()) {
+                let chars: Vec<char> = part.chars().map(fold_char).collect();
+                let ascii = chars
+                    .iter()
+                    .all(char::is_ascii)
+                    .then(|| chars.iter().collect());
+                words.push(Word { chars, ascii });
+            }
+        }
+        Words(words)
+    }
 }
 
 fn is_separator(c: char) -> bool {
@@ -279,9 +341,7 @@ fn is_separator(c: char) -> bool {
 /// The character indexes at which a part of the name starts: its start, after a separator
 /// (`_ - .` space, and `/ ›` in a parent path), at a lower-to-upper change and at a
 /// letter-digit change.
-pub(crate) fn part_starts(name: &str) -> Vec<usize> {
-    let chars: Vec<char> = composed(name).chars().collect();
-    let mut starts = Vec::new();
+fn part_starts_into(chars: &[char], starts: &mut Vec<usize>) {
     for (i, &c) in chars.iter().enumerate() {
         if is_separator(c) {
             continue;
@@ -299,28 +359,111 @@ pub(crate) fn part_starts(name: &str) -> Vec<usize> {
             starts.push(i);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn part_starts(name: &str) -> Vec<usize> {
+    let chars: Vec<char> = composed(name).chars().collect();
+    let mut starts = Vec::new();
+    part_starts_into(&chars, &mut starts);
     starts
 }
 
+/// The buffers of the strict match, one set per thread: no allocation per name.
+#[derive(Default)]
+struct Scratch {
+    /// An ASCII name, lowercased.
+    lower: String,
+    /// The name's characters, and folded.
+    chars: Vec<char>,
+    folded: Vec<char>,
+    starts: Vec<usize>,
+    dead: Vec<bool>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::default();
+}
+
 /// Whether every word is in the name, as a substring or as prefixes of the name's parts used
-/// in order (parts may be skipped). Words are folded (`strict_words`); the name is folded
-/// here. The caller tries each reading of the name.
-pub(crate) fn strict_match(words: &[String], name: &str) -> bool {
+/// in order (parts may be skipped). The name is folded here; the caller tries each reading
+/// of the name.
+pub(crate) fn strict_match(words: &Words, name: &str) -> bool {
+    if words.0.is_empty() {
+        return true;
+    }
     let name = composed(name);
-    let folded: Vec<char> = name.chars().map(fold_char).collect();
-    let starts = part_starts(&name);
-    words.iter().all(|w| {
-        let w: Vec<char> = w.chars().collect();
-        w.is_empty()
-            || folded.windows(w.len()).any(|win| win == w.as_slice())
-            || prefixes_match(
-                &w,
-                &folded,
-                &starts,
-                0,
-                &mut vec![false; w.len() * (starts.len() + 1)],
-            )
+    SCRATCH.with_borrow_mut(|s| s.matches(&words.0, &name))
+}
+
+/// Whether every word is in one of `texts`, each word in any of them: the skeletons of a
+/// name, one per script, so a name in several scripts is read in all of them at once.
+pub(crate) fn strict_match_each(words: &Words, texts: &[String]) -> bool {
+    SCRATCH.with_borrow_mut(|s| {
+        words.0.iter().all(|w| {
+            texts
+                .iter()
+                .any(|t| s.matches(std::slice::from_ref(w), &composed(t)))
+        })
     })
+}
+
+impl Scratch {
+    fn matches(&mut self, words: &[Word], name: &str) -> bool {
+        let Scratch {
+            lower,
+            chars,
+            folded,
+            starts,
+            dead,
+        } = self;
+        let ascii = name.is_ascii();
+        if ascii {
+            lower.clear();
+            lower.push_str(name);
+            lower.make_ascii_lowercase();
+        }
+        // Filled when first needed: most words are found as substrings.
+        let mut read = false;
+        let mut parted = false;
+        for w in words {
+            let found = if ascii {
+                // A word with a character beyond ASCII is in no ASCII name.
+                let Some(a) = &w.ascii else { return false };
+                lower.contains(a.as_str())
+            } else {
+                if !read {
+                    chars.clear();
+                    chars.extend(name.chars());
+                    folded.clear();
+                    folded.extend(chars.iter().map(|&c| fold_char(c)));
+                    read = true;
+                }
+                folded.windows(w.chars.len()).any(|win| win == w.chars)
+            };
+            if found {
+                continue;
+            }
+            if !read {
+                chars.clear();
+                chars.extend(name.chars());
+                folded.clear();
+                folded.extend(chars.iter().map(|&c| fold_char(c)));
+                read = true;
+            }
+            if !parted {
+                starts.clear();
+                part_starts_into(chars, starts);
+                parted = true;
+            }
+            dead.clear();
+            dead.resize(w.chars.len() * (starts.len() + 1), false);
+            if !prefixes_match(&w.chars, folded, starts, 0, dead) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Whether `word` is used up by prefixes of the parts at `starts[from..]`, in order. `dead`
@@ -703,7 +846,7 @@ mod tests {
 
     #[test]
     fn strict_substring_and_parts() {
-        let m = |q: &str, name: &str| strict_match(&strict_words(q), name);
+        let m = |q: &str, name: &str| strict_match(&Words::new(q, false), name);
         assert!(m("vouch", "54386920_voucher.pdf"));
         assert!(m("vouch", "VoucherOld.txt"));
         assert!(m("ivp", "IMG_vacation_party.jpg"));
@@ -727,9 +870,62 @@ mod tests {
     }
 
     #[test]
+    fn words_split_as_relevance_splits_them() {
+        let m = |q: &str, name: &str| strict_match(&Words::new(q, false), name);
+        assert!(m("my\\ file", "my file.txt"));
+        assert!(!m("my\\ file", "file my.txt"));
+        assert!(m("my file", "file my.txt"));
+        assert!(m("  ", "anything"));
+        // A parent part splits at `/` too.
+        let p = |q: &str, text: &str| strict_match(&Words::new(q, true), text);
+        assert!(p("pr/su", "~/proj/sub"));
+        assert!(!m("pr/su", "~/proj/sub"));
+        assert!(p("icloud drive/work", "iCloud Drive/Work"));
+        // A word beyond ASCII is in no ASCII name; an ASCII word is found in any.
+        assert!(!m("отч", "report.txt"));
+        assert!(m("rep", "Отчёт report.txt"));
+        assert!(m("ot", "Отчёт_OldThing.txt"));
+    }
+
+    /// The kind test leaves whether a dotted folder is a package for the search to ask, after
+    /// the name test.
+    #[test]
+    fn kind_test_leaves_the_package_question() {
+        let kind = |k: FileKind| Filters {
+            kind: KindFilter::Is(k),
+            ..Filters::default()
+        };
+        let at = |f: &Filters, e: &EntryView| admits(f, e, &clock());
+        let dotted = entry("x.pages", true, 0, 0, None);
+        assert_eq!(
+            at(&kind(FileKind::Folder), &dotted),
+            Admit::IfPackage(false)
+        );
+        assert_eq!(
+            at(&kind(FileKind::Document), &dotted),
+            Admit::IfPackage(true)
+        );
+        assert_eq!(at(&kind(FileKind::Pdf), &dotted), Admit::No);
+        assert_eq!(
+            at(&kind(FileKind::Folder), &entry("docs", true, 0, 0, None)),
+            Admit::Yes
+        );
+        assert_eq!(at(&Filters::default(), &dotted), Admit::Yes);
+        // A date that fails needs no package test.
+        let old = Filters {
+            date: DateFilter {
+                field: DateField::Modified,
+                range: DateRange::Today,
+            },
+            ..kind(FileKind::Folder)
+        };
+        assert_eq!(at(&old, &dotted), Admit::No);
+    }
+
+    #[test]
     fn strict_match_is_not_exponential() {
         let name = vec!["a"; 100].join("_");
-        let words = strict_words("aaaaaaaaaaaaaaaab");
+        let words = Words::new("aaaaaaaaaaaaaaaab", false);
         let t = std::time::Instant::now();
         assert!(!strict_match(&words, &name));
         assert!(t.elapsed() < std::time::Duration::from_millis(50));

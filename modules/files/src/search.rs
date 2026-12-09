@@ -23,8 +23,8 @@ use tomakast_core::{
 };
 
 use crate::filter::{
-    Clock, DateField, Filters, Sort, SortKey, Where, natural_cmp_keys, natural_key, passes,
-    strict_match, strict_words,
+    Admit, Clock, DateField, Filters, Sort, SortKey, Where, Words, admits, natural_cmp_keys,
+    natural_key, strict_match, strict_match_each,
 };
 use crate::icloud::CloudRoot;
 use crate::index::{Entry, EntryId, FileIndex, NO_TIME};
@@ -83,6 +83,8 @@ const CHUNK: usize = 2048;
 
 thread_local! {
     static MATCHER: RefCell<Matcher> = RefCell::new(Matcher::new());
+    /// The skeletons of the name the strict match is reading.
+    static SKELETONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Keys that hold nothing: what a name's keys amount to when the query cannot use them.
@@ -324,6 +326,14 @@ impl Scope {
     }
 }
 
+/// Whether a folder with an extension is a package: it reads the disk.
+pub(crate) type PackageTest<'a> = &'a (dyn Fn(&FileIndex, EntryId, &Entry) -> bool + Sync);
+
+/// The package test of the index: the one the display uses.
+fn is_package(index: &FileIndex, id: EntryId, e: &Entry) -> bool {
+    shown_as_file(&index.path(id), true, e.cloud)
+}
+
 /// The filters and sort of a search, ready for the scan.
 struct Ctx<'a> {
     /// The filters without Where (that is the scope's), so testing an entry clones nothing.
@@ -333,55 +343,73 @@ struct Ctx<'a> {
     sort: Sort,
     /// The date a date sort reads: the Modified/Created switch as set.
     date_field: DateField,
+    package: PackageTest<'a>,
 }
 
 impl Ctx<'_> {
-    /// Whether the entry passes the kind, date and size filters (and a size sort's leaving
-    /// out of folders and packages).
-    fn admits(&self, index: &FileIndex, id: EntryId, e: &Entry) -> bool {
+    /// What the kind, date and size filters (and a size sort's leaving out of folders and
+    /// packages) say of the entry.
+    fn admits(&self, index: &FileIndex, id: EntryId, e: &Entry) -> Admit {
         if self.sort.key == SortKey::Size && e.is_dir {
-            return false;
+            return Admit::No;
         }
-        let package = || shown_as_file(&index.path(id), true, e.cloud);
-        passes(&self.filters, &index.entry(id), package, self.clock)
+        admits(&self.filters, &index.entry(id), self.clock)
     }
 }
 
 /// The words of a query as the strict text match reads them, one set per reading.
 struct Strict {
-    typed: Vec<String>,
-    layouts: Vec<(Scripts, Vec<String>)>,
-    skeleton: Option<(Scripts, Vec<String>)>,
+    typed: Words,
+    layouts: Vec<(Scripts, Words)>,
+    skeleton: Option<(Scripts, Words)>,
 }
 
 impl Strict {
-    fn new(text: &str, q: &Query) -> Strict {
+    /// `at_slash`: a parent part, whose words split at `/` too.
+    fn new(text: &str, q: &Query, at_slash: bool) -> Strict {
         Strict {
-            typed: strict_words(text),
+            typed: Words::new(text, at_slash),
             layouts: q
                 .pattern
                 .readings()
                 .iter()
                 .filter(|r| r.kind == ReadingKind::Layout)
-                .map(|r| (r.script, strict_words(&r.text)))
+                .map(|r| (r.script, Words::new(&r.text, at_slash)))
                 .collect(),
             skeleton: q
                 .skeleton
-                .map(|(script, _)| (script, strict_words(&skeleton(text)))),
+                .map(|(script, _)| (script, Words::new(&skeleton(text), at_slash))),
         }
     }
 
-    /// Whether some reading of the query is found in the name.
-    fn matches(&self, text: &str, k: &NameKeys) -> bool {
+    /// Whether some reading of the query is found in `text`, whose scripts are `scripts`.
+    /// The cheaper readings go first. The skeletons of the text are read from `kept` (the
+    /// keys the index keeps for a name in a script other than Latin), else made, only when
+    /// the others fail.
+    fn matches<'k>(
+        &self,
+        text: &str,
+        scripts: Scripts,
+        kept: impl FnOnce() -> Option<&'k TextKeys>,
+    ) -> bool {
         strict_match(&self.typed, text)
             || self
                 .layouts
                 .iter()
-                .any(|(s, words)| k.scripts().contains(*s) && strict_match(words, text))
+                .any(|(s, words)| scripts.contains(*s) && strict_match(words, text))
             || self.skeleton.as_ref().is_some_and(|(script, words)| {
-                k.scripts().union(*script) != *script
-                    && (strict_match(words, &skeleton(text))
-                        || skeleton_alts(text).iter().any(|a| strict_match(words, a)))
+                scripts.union(*script) != *script
+                    && match kept() {
+                        Some(keys) => SKELETONS.with_borrow_mut(|texts| {
+                            texts.clear();
+                            texts.extend(keys.skeletons().map(|s| s.chars().collect::<String>()));
+                            strict_match_each(words, texts)
+                        }),
+                        None => {
+                            strict_match(words, &skeleton(text))
+                                || skeleton_alts(text).iter().any(|a| strict_match(words, a))
+                        }
+                    }
             })
     }
 }
@@ -419,6 +447,30 @@ pub(crate) fn search_with(
     scope: &Scope,
     clock: &Clock,
 ) -> Vec<Found> {
+    search_scoped(
+        index,
+        query,
+        filters,
+        limit,
+        signals,
+        scope,
+        clock,
+        &is_package,
+    )
+}
+
+/// [`search_with`] with the package test given.
+#[allow(clippy::too_many_arguments)]
+fn search_scoped(
+    index: &FileIndex,
+    query: &str,
+    filters: &Filters,
+    limit: usize,
+    signals: &Signals,
+    scope: &Scope,
+    clock: &Clock,
+    package: PackageTest,
+) -> Vec<Found> {
     if filters.is_default() && scope.is_empty() {
         return search(index, query, limit, signals);
     }
@@ -446,6 +498,7 @@ pub(crate) fn search_with(
         clock,
         sort,
         date_field: filters.date.field,
+        package,
     };
     run(index, query, limit, signals, Some(&ctx))
 }
@@ -469,14 +522,18 @@ fn run(
     let scripts = index.scripts();
     let (name_q, parent_q) = MATCHER.with_borrow_mut(|m| {
         let name_q = (!blank).then(|| Query::new(name_part, scripts, m));
-        let parent_q = parent_part.map(|p| Pattern::across(p, scripts, m));
+        let parent_q = parent_part.map(|p| Query::new(p, scripts, m));
         (name_q, parent_q)
     });
     let sort = ctx.map_or(Sort::default(), |c| c.sort);
     let strict = (!blank && sort.key != SortKey::Relevance)
-        .then(|| name_q.as_ref().map(|q| Strict::new(name_part, q)))
+        .then(|| name_q.as_ref().map(|q| Strict::new(name_part, q, false)))
         .flatten();
-    let parent_words = strict.as_ref().and(parent_part).map(strict_words);
+    // The parent part reads as the name does, its words split at `/` too.
+    let parent_strict = strict
+        .as_ref()
+        .and(parent_part.zip(parent_q.as_ref()))
+        .map(|(p, q)| Strict::new(p, q, true));
     let lifts = if blank {
         HashMap::new()
     } else {
@@ -507,21 +564,18 @@ fn run(
                         continue;
                     }
                     let id = (c * CHUNK + i) as EntryId;
-                    if ctx.is_some_and(|cx| !cx.admits(index, id, e)) {
-                        continue;
-                    }
+                    // Whether it must be a package (or not), asked once its name matched.
+                    let package = match ctx.map(|cx| cx.admits(index, id, e)) {
+                        Some(Admit::No) => continue,
+                        Some(Admit::IfPackage(want)) => Some(want),
+                        Some(Admit::Yes) | None => None,
+                    };
                     if name_q.as_ref().is_some_and(|q| !q.reaches(&e.keys)) {
                         continue;
                     }
                     let text = name_q.as_ref().map(|_| match_text(index.name(e)));
                     if let (Some(st), Some(text)) = (&strict, &text)
-                        && !st.matches(text, &e.keys)
-                    {
-                        continue;
-                    }
-                    if let Some(cx) = ctx
-                        && !cx.scope.is_empty()
-                        && !cx.scope.contains(&index.path(id))
+                        && !st.matches(text, e.keys.scripts(), || index.text_keys(id))
                     {
                         continue;
                     }
@@ -534,12 +588,12 @@ fn run(
                             None => continue,
                         }
                     }
-                    let parent_of = |m: &mut Matcher| match (&parent_words, &parent_q) {
-                        (Some(words), _) => {
-                            let shown = signals.places.shown_parent(&index.path(id));
-                            strict_match(words, &shown).then_some(0)
+                    let parent_of = |m: &mut Matcher| match (&parent_strict, &parent_q) {
+                        (Some(st), _) => {
+                            let text = parent_text(index, id, signals.places);
+                            st.matches(&text, Scripts::of(&text), || None).then_some(0)
                         }
-                        (None, Some(pq)) => parent_score(m, pq, index, id, signals.places),
+                        (None, Some(pq)) => parent_score(m, &pq.pattern, index, id, signals.places),
                         (None, None) => Some(0),
                     };
                     if parent_q.is_some() {
@@ -549,6 +603,17 @@ fn run(
                         };
                         let Some(s) = s else { continue };
                         score += s / PARENT_SHARE;
+                    }
+                    if let (Some(want), Some(cx)) = (package, ctx)
+                        && (cx.package)(index, id, e) != want
+                    {
+                        continue;
+                    }
+                    if let Some(cx) = ctx
+                        && !cx.scope.is_empty()
+                        && !cx.scope.contains(&index.path(id))
+                    {
+                        continue;
                     }
                     let rel = if blank {
                         0
@@ -630,9 +695,15 @@ fn parent_score(
     id: EntryId,
     places: &Places,
 ) -> Option<u32> {
-    let shown = places.shown_parent(&index.path(id));
-    let text = composed(&slashed(&shown)).into_owned();
+    let text = parent_text(index, id, places);
     m.score_text(pattern, &text, &TextKeys::new(&text))
+}
+
+/// The folder an entry lies in as the parent part of a query reads it: shown as in subtitles,
+/// ` › ` read as `/`, composed.
+fn parent_text(index: &FileIndex, id: EntryId, places: &Places) -> String {
+    let shown = places.shown_parent(&index.path(id));
+    composed(&slashed(&shown)).into_owned()
 }
 
 /// The `limit` highest by score, then by id; sorted.
@@ -1563,6 +1634,26 @@ mod tests {
         assert_eq!(names(&idx, "отчёт", &f), ["отчёт.pdf"]);
     }
 
+    /// A name in two scripts is read in its transliteration, every word in the script it is
+    /// in, as before the skeletons were read from the index.
+    #[test]
+    fn newest_reads_a_name_in_two_scripts() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/Отчёт report.pdf", 100),
+            file("/r/Отчёт_photo.png", 200),
+            file("/r/other.txt", 300),
+        ]);
+        let f = sorted(SortKey::Date, false);
+        assert_eq!(names(&idx, "otchet rep", &f), ["Отчёт report.pdf"]);
+        assert_eq!(
+            names(&idx, "otchet", &f),
+            ["Отчёт_photo.png", "Отчёт report.pdf"]
+        );
+        assert_eq!(names(&idx, "otchet_ph", &f), ["Отчёт_photo.png"]);
+        assert!(names(&idx, "otchet zzz", &f).is_empty());
+    }
+
     #[test]
     fn largest_skips_folders_and_packages_keeps_empty_files() {
         let idx = mem_index(&[
@@ -1831,6 +1922,148 @@ mod tests {
         }
     }
 
+    /// The package test reads the disk: it is asked only of entries whose name matched.
+    #[test]
+    fn package_test_only_for_entries_whose_name_matched() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/r".into(), true, 1, 0, None)];
+        for i in 0..50 {
+            specs.push((format!("/r/v{i}.pages"), true, 1, 0, None));
+        }
+        specs.push(("/r/match.pages".into(), true, 1, 0, None));
+        let specs: Vec<Spec> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| (p.as_str(), *d, *m, *s, *c))
+            .collect();
+        let idx = mem_index(&specs);
+        let sig = Sig::new(Path::new("/r"));
+        for kind in [FileKind::Folder, FileKind::Document] {
+            for sort in [
+                Sort::default(),
+                Sort {
+                    key: SortKey::Date,
+                    reversed: false,
+                },
+            ] {
+                let f = Filters {
+                    kind: KindFilter::Is(kind),
+                    sort,
+                    ..Filters::default()
+                };
+                let asked = AtomicUsize::new(0);
+                let package = |_: &FileIndex, _: EntryId, _: &Entry| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    false
+                };
+                let run = |q: &str| {
+                    asked.store(0, Ordering::SeqCst);
+                    let found = search_scoped(
+                        &idx,
+                        q,
+                        &f,
+                        100,
+                        &sig.get(),
+                        &Scope::default(),
+                        &clock(),
+                        &package,
+                    );
+                    (found.len(), asked.load(Ordering::SeqCst))
+                };
+                assert_eq!(run("zzz"), (0, 0), "{kind:?} {sort:?}");
+                let want = usize::from(kind == FileKind::Folder);
+                assert_eq!(run("match"), (want, 1), "{kind:?} {sort:?}");
+            }
+        }
+    }
+
+    /// Under a sort, the parent part is read in every reading Relevance reads it in, and
+    /// across the shown path's ` › `.
+    #[test]
+    fn strict_parent_part_finds_what_relevance_finds() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/Проект", true, 1, 0, None),
+            file("/r/Проект/readme.md", 5),
+            ("/r/other", true, 1, 0, None),
+            file("/r/other/readme.md", 6),
+        ]);
+        let newest = sorted(SortKey::Date, false);
+        for q in ["проект/readme", "ghjtrn/readme", "proekt/readme"] {
+            assert_eq!(names(&idx, q, &Filters::default()), ["readme.md"], "{q}");
+            assert_eq!(
+                run_with(&idx, q, &newest, &Scope::default()),
+                [PathBuf::from("/r/Проект/readme.md")],
+                "{q}"
+            );
+        }
+
+        let tmp = crate::tempdir();
+        let (idx, sig) = icloud_home(tmp.path());
+        let drive = tmp
+            .path()
+            .join("Library/Mobile Documents/com~apple~CloudDocs");
+        let obsidian = tmp
+            .path()
+            .join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
+        for (q, want) in [
+            ("icloud/work/a", drive.join("Work/a.pdf")),
+            ("icloud drive/work/a", drive.join("Work/a.pdf")),
+            ("obsidian/notes/x", obsidian.join("Notes/x.md")),
+            ("icloud/obsidian/notes/x", obsidian.join("Notes/x.md")),
+        ] {
+            let relevance = paths(&idx, &search(&idx, q, 10, &sig.get()));
+            let found = search_with(
+                &idx,
+                q,
+                &newest,
+                10,
+                &sig.get(),
+                &Scope::default(),
+                &clock(),
+            );
+            assert_eq!(relevance, std::slice::from_ref(&want), "{q}");
+            assert_eq!(paths(&idx, &found), [want], "{q}");
+        }
+
+        let idx = mem_index(&[
+            ("/h", true, 1, 0, None),
+            ("/h/proj", true, 1, 0, None),
+            ("/h/proj/sub", true, 1, 0, None),
+            file("/h/proj/sub/readme.md", 5),
+        ]);
+        let sig = Sig::new(Path::new("/h"));
+        let found = search_with(
+            &idx,
+            "pr/su/read",
+            &newest,
+            10,
+            &sig.get(),
+            &Scope::default(),
+            &clock(),
+        );
+        assert_eq!(
+            paths(&idx, &found),
+            [PathBuf::from("/h/proj/sub/readme.md")]
+        );
+    }
+
+    /// `\ ` is a space inside a word, under a sort as under Relevance.
+    #[test]
+    fn strict_escaped_space_is_part_of_the_word() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/my file.txt", 5),
+            file("/r/file my.txt", 6),
+        ]);
+        let q = "my\\ file";
+        assert_eq!(names(&idx, q, &Filters::default()), ["my file.txt"]);
+        assert_eq!(
+            names(&idx, q, &sorted(SortKey::Date, false)),
+            ["my file.txt"]
+        );
+    }
+
     #[test]
     fn size_filter_with_text_under_relevance() {
         let idx = mem_index(&[
@@ -1951,9 +2184,257 @@ mod tests {
             .len()
         });
         eprintln!("search_with (empty field, Name): {name_sort:?}");
+        // A one-letter query matches most names: the strict test runs on nearly every entry.
+        let plain_e = best_of(&|| search(&idx, "e", 100, &sig.get()).len());
+        let sorted_e = |key| {
+            let f = Filters {
+                sort: Sort {
+                    key,
+                    reversed: false,
+                },
+                ..Filters::default()
+            };
+            best_of(&|| {
+                search_with(&idx, "e", &f, 100, &sig.get(), &Scope::default(), &clock()).len()
+            })
+        };
+        let (newest_e, name_e) = (sorted_e(SortKey::Date), sorted_e(SortKey::Name));
+        eprintln!("search e: {plain_e:?}, Newest e: {newest_e:?}, Name e: {name_e:?}");
         assert!(
             filtered.as_secs_f64() <= plain.as_secs_f64() * 1.5,
             "{filtered:?} vs {plain:?}"
+        );
+        for (what, t) in [("Newest", newest_e), ("Name", name_e)] {
+            assert!(
+                t.as_secs_f64() <= plain_e.as_secs_f64() * 1.5,
+                "{what} e: {t:?} vs {plain_e:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn strict_and_scope_costs() {
+        use std::time::Instant;
+        const WORDS: &[&str] = &[
+            "voucher",
+            "invoice",
+            "photo",
+            "notes",
+            "Cache",
+            "Chrome",
+            "outcome",
+            "report",
+            "vacation",
+            "houseplan",
+            "unclaimed",
+            "report2",
+        ];
+        const EXTS: &[&str] = &["pdf", "txt", "png", "go", "md"];
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/h".into(), true, 1, 0, None)];
+        let mut n = 0usize;
+        for a in 0..10 {
+            let pa = format!("/h/Projects{a}");
+            specs.push((pa.clone(), true, 1, 0, None));
+            for b in 0..10 {
+                let pb = format!("{pa}/src_module{b}");
+                specs.push((pb.clone(), true, 1, 0, None));
+                for c in 0..10 {
+                    let pc = format!("{pb}/subfolder{c}");
+                    specs.push((pc.clone(), true, 1, 0, None));
+                    for d in 0..5 {
+                        let pd = format!("{pc}/deeper_dir{d}");
+                        specs.push((pd.clone(), true, 1, 0, None));
+                        for _ in 0..100 {
+                            let i = n;
+                            n += 1;
+                            let name = format!(
+                                "{}_{}_{}.{}",
+                                WORDS[i % WORDS.len()],
+                                WORDS[(i / 7) % WORDS.len()],
+                                i,
+                                EXTS[(i / 3) % EXTS.len()]
+                            );
+                            specs.push((
+                                format!("{pd}/{name}"),
+                                false,
+                                NOW - i as i64,
+                                1000 + i as u64,
+                                Some(NOW),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut idx = FileIndex::default();
+        let found: Vec<(PathBuf, Meta)> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| {
+                (
+                    PathBuf::from(p),
+                    Meta {
+                        is_dir: *d,
+                        mtime: *m,
+                        size: *s,
+                        created: *c,
+                        cloud: false,
+                    },
+                )
+            })
+            .collect();
+        idx.insert_found(&found);
+        eprintln!("entries {}", idx.len());
+        let sig = Sig::new(Path::new("/h"));
+        let best_of = |run: &dyn Fn() -> usize| {
+            (0..7)
+                .map(|_| {
+                    let t = Instant::now();
+                    run();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let sw = |q: &str, f: &Filters, sc: &Scope| {
+            search_with(&idx, q, f, 100, &sig.get(), sc, &clock()).len()
+        };
+        let none = Scope::default();
+        let home = Scope::of(&Where::Home, &[], Path::new("/h"));
+        let newest = sorted(SortKey::Date, false);
+        let byname = sorted(SortKey::Name, false);
+        let pdf = Filters {
+            kind: KindFilter::Is(FileKind::Pdf),
+            ..Filters::default()
+        };
+        let home_f = Filters {
+            where_: Where::Home,
+            ..Filters::default()
+        };
+        eprintln!(
+            "search vouch        {:?}",
+            best_of(&|| search(&idx, "vouch", 100, &sig.get()).len())
+        );
+        eprintln!(
+            "search e            {:?}",
+            best_of(&|| search(&idx, "e", 100, &sig.get()).len())
+        );
+        eprintln!(
+            "search re           {:?}",
+            best_of(&|| search(&idx, "re", 100, &sig.get()).len())
+        );
+        eprintln!(
+            "newest vouch        {:?}",
+            best_of(&|| sw("vouch", &newest, &none))
+        );
+        eprintln!(
+            "newest e            {:?}",
+            best_of(&|| sw("e", &newest, &none))
+        );
+        eprintln!(
+            "newest re           {:?}",
+            best_of(&|| sw("re", &newest, &none))
+        );
+        eprintln!(
+            "newest rep vou      {:?}",
+            best_of(&|| sw("rep vou", &newest, &none))
+        );
+        eprintln!(
+            "newest otchet       {:?}",
+            best_of(&|| sw("otchet", &newest, &none))
+        );
+        eprintln!(
+            "name  e             {:?}",
+            best_of(&|| sw("e", &byname, &none))
+        );
+        eprintln!("empty pdf           {:?}", best_of(&|| sw("", &pdf, &none)));
+        eprintln!(
+            "empty name          {:?}",
+            best_of(&|| sw("", &byname, &none))
+        );
+        eprintln!(
+            "empty Home          {:?}",
+            best_of(&|| sw("", &home_f, &home))
+        );
+        eprintln!(
+            "vouch Home          {:?}",
+            best_of(&|| sw("vouch", &home_f, &home))
+        );
+        eprintln!(
+            "e Home newest       {:?}",
+            best_of(&|| sw(
+                "e",
+                &Filters {
+                    where_: Where::Home,
+                    ..newest.clone()
+                },
+                &home
+            ))
+        );
+        eprintln!(
+            "rel e pdf           {:?}",
+            best_of(&|| sw("e", &pdf, &none))
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn kind_folder_package_costs() {
+        use std::time::Instant;
+        let tmp = crate::tempdir();
+        for i in 0..5000 {
+            fs::create_dir_all(tmp.path().join(format!("p{}/v{i}.d", i % 50))).unwrap();
+        }
+        for i in 0..20 {
+            fs::create_dir_all(tmp.path().join(format!("App{i}.app/Contents"))).unwrap();
+        }
+        let idx = index_of(tmp.path());
+        eprintln!("entries {}", idx.len());
+        let sig = Sig::new(tmp.path());
+        let best_of = |run: &dyn Fn() -> usize| {
+            (0..5)
+                .map(|_| {
+                    let t = Instant::now();
+                    run();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let folder = Filters {
+            kind: KindFilter::Is(FileKind::Folder),
+            ..Filters::default()
+        };
+        eprintln!(
+            "search zzz          {:?}",
+            best_of(&|| search(&idx, "zzz", 100, &sig.get()).len())
+        );
+        eprintln!(
+            "Folder zzz          {:?}",
+            best_of(&|| search_with(
+                &idx,
+                "zzz",
+                &folder,
+                100,
+                &sig.get(),
+                &Scope::default(),
+                &clock()
+            )
+            .len())
+        );
+        eprintln!(
+            "Folder empty        {:?}",
+            best_of(&|| search_with(
+                &idx,
+                "",
+                &folder,
+                100,
+                &sig.get(),
+                &Scope::default(),
+                &clock()
+            )
+            .len())
         );
     }
 }
