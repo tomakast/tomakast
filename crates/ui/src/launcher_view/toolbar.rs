@@ -10,7 +10,7 @@ use crate::shortcut;
 use crate::stack::StackEntry;
 use crate::theme;
 use crate::views::ViewState;
-use crate::views::action_panel::{ActionPanel, MenuPlace, PanelEntry, PanelTarget};
+use crate::views::action_panel::{ActionPanel, MenuPlace, PanelEntry, PanelTarget, is_current};
 
 /// The gap between a button and the menu under it.
 const MENU_GAP: f32 = 4.;
@@ -81,14 +81,21 @@ impl LauncherView {
             .iter()
             .map(|option| PanelEntry::Choice {
                 option: option.clone(),
-                current: button.selected.as_deref() == Some(option.id.as_str()),
+                current: is_current(button, option),
             })
             .collect();
         let target = PanelTarget::Toolbar {
             instance,
             button: button.id.clone(),
         };
-        self.panel = Some(ActionPanel::menu(target, entries, window, cx));
+        let selected = button.selected.clone();
+        self.panel = Some(ActionPanel::menu(
+            target,
+            entries,
+            selected.as_deref(),
+            window,
+            cx,
+        ));
         cx.notify();
     }
 

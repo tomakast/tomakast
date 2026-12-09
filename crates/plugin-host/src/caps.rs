@@ -1022,6 +1022,7 @@ mod tests {
         tomakast_core::MenuOption {
             picks_folder: false,
             keeps_open: false,
+            checked: false,
             id: id.into(),
             title: "Option".into(),
             subtitle: None,

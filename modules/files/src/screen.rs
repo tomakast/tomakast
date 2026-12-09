@@ -147,6 +147,7 @@ fn option(id: String, title: &str) -> MenuOption {
         keywords: Vec::new(),
         picks_folder: false,
         keeps_open: false,
+        checked: false,
     }
 }
 
@@ -217,18 +218,22 @@ pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
             .map(|(id, _, _)| format!("kind:{id}")),
     };
 
-    // The switch first: choosing it flips it with the menu left open. It is the option the
-    // menu marks; the range shows in the button's label.
-    let mut dates: Vec<MenuOption> = options("date", &DATE_FIELDS)
-        .into_iter()
-        .map(|o| MenuOption {
+    // The switch first: choosing it flips it with the menu left open. Its current side is
+    // checked; the range is the option selected.
+    let mut dates: Vec<MenuOption> = DATE_FIELDS
+        .iter()
+        .map(|(id, title, field)| MenuOption {
             keeps_open: true,
-            ..o
+            checked: *field == f.date.field,
+            ..option(format!("date:{id}"), title)
         })
         .collect();
     dates.extend(options("date", &DATES));
     dates.push(option("date:custom".into(), "Custom range…"));
-    let date = chosen("date", &DATE_FIELDS, &f.date.field);
+    let date = match n.date.range {
+        DateRange::Custom { .. } => Some("date:custom".to_string()),
+        range => chosen("date", &DATES, &range),
+    };
 
     let mut sizes = options("size", &SIZES);
     sizes.push(option("size:custom".into(), "Custom range…"));
@@ -780,7 +785,7 @@ mod tests {
             [
                 Some("where:everywhere"),
                 Some("kind:any"),
-                Some("date:modified"),
+                Some("date:any"),
                 Some("size:any"),
                 Some("sort:relevance")
             ]
@@ -925,8 +930,8 @@ mod tests {
         assert_eq!(found("size"), ["sort:largest"]);
     }
 
-    /// The switch at the top of the Date menu chooses the date, keeps the range, and is the
-    /// option the menu marks.
+    /// The switch at the top of the Date menu chooses the date and keeps the range: the range
+    /// is selected, the switch's current side checked.
     #[test]
     fn date_switch_is_a_pair_marked_as_current() {
         let pick = |f: &Filters, id: &str| -> Filters {
@@ -936,13 +941,23 @@ mod tests {
             }
         };
         let date = |f: &Filters| bar(f, &WhereChoices::default())[2].clone();
+        let checked = |f: &Filters| -> Vec<String> {
+            date(f)
+                .options
+                .iter()
+                .filter(|o| o.checked)
+                .map(|o| o.id.clone())
+                .collect()
+        };
         let week = pick(&Filters::default(), "date:7");
-        assert_eq!(date(&week).selected.as_deref(), Some("date:modified"));
+        assert_eq!(date(&week).selected.as_deref(), Some("date:7"));
+        assert_eq!(checked(&week), ["date:modified"]);
         let created = pick(&week, "date:created");
         assert_eq!(created.date.field, DateField::Created);
         assert_eq!(created.date.range, DateRange::Last7);
         assert_eq!(date(&created).label, "Created: Last 7 days");
-        assert_eq!(date(&created).selected.as_deref(), Some("date:created"));
+        assert_eq!(date(&created).selected.as_deref(), Some("date:7"));
+        assert_eq!(checked(&created), ["date:created"]);
         // Chosen again it stays.
         assert_eq!(pick(&created, "date:created"), created);
         let back = pick(&created, "date:modified");

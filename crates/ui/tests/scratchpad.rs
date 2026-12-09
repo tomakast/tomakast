@@ -921,6 +921,7 @@ fn option(id: &str, title: &str, native: &str, russian: &str) -> MenuOption {
     MenuOption {
         picks_folder: false,
         keeps_open: false,
+        checked: false,
         id: id.into(),
         title: title.into(),
         subtitle: Some(native.into()),

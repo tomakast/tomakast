@@ -11,7 +11,8 @@ use gpui_kit::{
     anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use tomakast_core::{
-    Action, ItemId, Matcher, MenuOption, Pattern, Scripts, TextKeys, TileKey, WidgetSize,
+    Action, ItemId, Matcher, MenuOption, Pattern, Scripts, TextKeys, TileKey, ToolbarButton,
+    WidgetSize,
 };
 
 use crate::icons::IconSpec;
@@ -90,6 +91,12 @@ pub(crate) enum PanelEntry {
     /// In a toolbar button's menu: one of its options; `current` is the selected one, which
     /// shows a check mark.
     Choice { option: MenuOption, current: bool },
+}
+
+/// Whether `option` of `button` shows the check mark: it is the button's selected option, or
+/// checked itself (a switch's current side).
+pub(crate) fn is_current(button: &ToolbarButton, option: &MenuOption) -> bool {
+    button.selected.as_deref() == Some(option.id.as_str()) || option.checked
 }
 
 /// The title of the launcher's own entry that opens a plugin's settings page.
@@ -222,14 +229,18 @@ impl ActionPanel {
 
     /// A toolbar button's menu over `entries`, with its current choice selected; it hangs
     /// where [`render`](Self::render) is told.
+    /// A toolbar menu, its highlight on the option `selected` (else on the first marked one).
     pub(crate) fn menu(
         target: PanelTarget,
         entries: Vec<PanelEntry>,
+        selected: Option<&str>,
         window: &mut Window,
         cx: &mut Context<LauncherView>,
     ) -> Self {
         let mut panel = Self::open(target, entries, true, "Filter…", window, cx);
-        if let Some(ix) = panel.entries.iter().position(PanelEntry::current) {
+        let chosen = |e: &PanelEntry| matches!(e, PanelEntry::Choice { option, .. } if Some(option.id.as_str()) == selected);
+        let ix = panel.entries.iter().position(chosen);
+        if let Some(ix) = ix.or_else(|| panel.entries.iter().position(PanelEntry::current)) {
             panel.select(ix);
         }
         panel
@@ -314,12 +325,15 @@ impl ActionPanel {
         self.scroll_pending.set(true);
     }
 
-    /// A toolbar menu left open while its button changed (a choice that keeps it open): the
-    /// check mark moves to the option now `selected`.
-    pub(crate) fn mark_current(&mut self, selected: Option<&str>) {
+    /// A toolbar menu left open while its button changed (a choice that keeps it open): its
+    /// options and marks follow the button as it is now.
+    pub(crate) fn mark_current(&mut self, button: &ToolbarButton) {
         for entry in &mut self.entries {
             if let PanelEntry::Choice { option, current } = entry {
-                *current = selected == Some(option.id.as_str());
+                if let Some(now) = button.options.iter().find(|o| o.id == option.id) {
+                    *option = now.clone();
+                }
+                *current = is_current(button, option);
             }
         }
     }

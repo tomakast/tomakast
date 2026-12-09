@@ -3037,7 +3037,18 @@ mod tests {
             let fire = env.touch("fire.txt");
             let mut module = env.start(&fire);
             module.push_screen();
-            let marked = |view: &ListView| button(view, screen::DATE).selected.clone();
+            // The switch's current side is checked; the range stays the option selected.
+            let marked = |view: &ListView| {
+                let b = button(view, screen::DATE);
+                let checked: Vec<&str> = b
+                    .options
+                    .iter()
+                    .filter(|o| o.checked)
+                    .map(|o| o.id.as_str())
+                    .collect();
+                assert_eq!(checked.len(), 1);
+                Some(checked[0].to_string())
+            };
 
             let created = module.pick(screen::DATE, "date:created");
             assert_eq!(button(&created, screen::DATE).label, "Created: Any time");
@@ -3052,6 +3063,10 @@ mod tests {
             let week = module.pick(screen::DATE, "date:7");
             assert_eq!(button(&week, screen::DATE).label, "Created: Last 7 days");
             assert_eq!(marked(&week).as_deref(), Some("date:created"));
+            assert_eq!(
+                button(&week, screen::DATE).selected.as_deref(),
+                Some("date:7")
+            );
             let back = module.pick(screen::DATE, "date:modified");
             assert_eq!(button(&back, screen::DATE).label, "Last 7 days");
         }
@@ -3095,10 +3110,9 @@ mod tests {
             assert_eq!(env.wakes.load(Ordering::SeqCst), wakes + 1);
             let until = module.refreshed();
             assert_eq!(button(&until, screen::DATE).label, "Until 14 Nov");
-            // The menu marks the Modified/Created switch; the range shows in the label.
             assert_eq!(
                 button(&until, screen::DATE).selected.as_deref(),
-                Some("date:modified")
+                Some("date:custom")
             );
             assert_eq!(row_ids(&until), [local(&old)]);
 

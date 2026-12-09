@@ -257,6 +257,9 @@ pub struct MenuOption {
     /// Choosing it leaves the menu open, showing the button's options as the reply sets
     /// them: a switch the user may flip and then choose on. Internal, like `picks_folder`.
     pub keeps_open: bool,
+    /// Drawn with the mark of the button's `selected` option, apart from it: the current
+    /// side of a switch in a menu whose `selected` is another option. Internal.
+    pub checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -87,6 +87,7 @@ fn option(id: &str, title: &str) -> MenuOption {
         keywords: Vec::new(),
         picks_folder: false,
         keeps_open: false,
+        checked: false,
     }
 }
 
@@ -827,39 +828,41 @@ fn a_refresh_under_a_range_form_does_not_use_up_the_reset(cx: &mut TestAppContex
     assert_eq!(enter(cx, &core, &events), "r5", "the range's first row");
 }
 
-/// The module state of [`choosing_the_date_switch_keeps_the_menu_open`]: Created chosen.
+/// The module state of [`choosing_the_date_switch_keeps_the_menu_open`]: Created chosen, and
+/// the range chosen.
 static CREATED: AtomicBool = AtomicBool::new(false);
+static RANGE: Mutex<String> = Mutex::new(String::new());
 
-/// The bar with a Modified/Created switch at the top of the Date menu, marked as set.
+/// The bar with a Modified/Created switch at the top of the Date menu: the range is the
+/// option selected, the switch's current side checked.
 fn switch_list() -> ListView {
     let mut view = list(ListLayout::Rows, bar());
-    let switch = |id: &str, title: &str| MenuOption {
+    let created = CREATED.load(Ordering::SeqCst);
+    let switch = |id: &str, title: &str, on: bool| MenuOption {
         keeps_open: true,
+        checked: on,
         ..option(id, title)
     };
     let date = &mut view.filters[2];
     date.options.splice(
         0..0,
         [
-            switch("date:modified", "Modified"),
-            switch("date:created", "Created"),
+            switch("date:modified", "Modified", !created),
+            switch("date:created", "Created", created),
         ],
     );
-    let created = CREATED.load(Ordering::SeqCst);
-    date.selected = Some(
-        if created {
-            "date:created"
-        } else {
-            "date:modified"
-        }
-        .into(),
-    );
+    date.options.insert(3, option("date:7", "Last 7 days"));
+    let range = RANGE.lock().unwrap().clone();
+    let (id, title) = match range.as_str() {
+        "date:7" => ("date:7", "Last 7 days"),
+        _ => ("date:any", "Any time"),
+    };
+    date.selected = Some(id.into());
     date.label = if created {
-        "Created: Any time"
+        format!("Created: {title}")
     } else {
-        "Any time"
-    }
-    .into();
+        title.to_string()
+    };
     view
 }
 
@@ -874,57 +877,82 @@ fn switch_on_event(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect
     match row_id.as_str() {
         "date:created" => CREATED.store(true, Ordering::SeqCst),
         "date:modified" => CREATED.store(false, Ordering::SeqCst),
-        _ => {}
+        range => *RANGE.lock().unwrap() = range.to_string(),
     }
     let mut update = switch_list();
     update.id = view.clone();
     Ok(vec![Effect::UpdateView(View::List(update))])
 }
 
-/// Which rows of the open menu show the check mark.
-fn marked(cx: &mut TestAppContext) -> Vec<usize> {
+/// The titles of the open menu's rows that show the check mark.
+fn marked(cx: &mut TestAppContext) -> Vec<String> {
+    let rows = menu_rows(cx);
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
         window.render_frame(cx);
-        (0..10)
+        (0..rows.len())
             .filter(|&ix| window.try_find(("action-current", ix)).is_some())
+            .map(|ix| rows[ix].clone())
             .collect()
     })
     .unwrap()
 }
 
-/// The Modified/Created switch flips with one key and leaves the Date menu open, its mark on
-/// the date now chosen.
+/// The Modified/Created switch flips with Enter on it and leaves the Date menu open. The menu
+/// marks both the range and the switch's current side, and opens on the range.
 #[gpui_kit::test]
 fn choosing_the_date_switch_keeps_the_menu_open(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_switch).with_view_events(switch_on_event);
     let events = module.view_events.clone();
     let core = pushed(cx, module);
     press_mod(cx, "3");
-    assert_eq!(&menu_rows(cx)[..2], ["Modified", "Created"]);
-    assert_eq!(marked(cx), [0]);
-    press(cx, "down");
-    press(cx, "enter");
-    deliver(cx, &core);
     assert_eq!(
-        chosen(&events),
-        [action_chosen("date:created", "filter-date")]
+        menu_rows(cx),
+        [
+            "Modified",
+            "Created",
+            "Any time",
+            "Last 7 days",
+            "Today",
+            "Custom range…"
+        ]
     );
-    assert!(exists(cx, "action-panel"), "the menu stays open");
-    assert_eq!(marked(cx), [1], "Created is now the current one");
-    assert_eq!(button(cx, 2).label(), Some("Date: Created: Any time"));
-    // The same key flips it back.
-    press(cx, "up");
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert!(exists(cx, "action-panel"));
-    assert_eq!(marked(cx), [0]);
-    // An ordinary option still closes the menu.
-    press(cx, "down");
+    assert_eq!(marked(cx), ["Modified", "Any time"]);
+    // Last 7 days: an ordinary option, which closes the menu.
     press(cx, "down");
     press(cx, "enter");
     deliver(cx, &core);
     assert!(!exists(cx, "action-panel"));
+    // The menu opens on the range, marked with the switch's side.
+    press_mod(cx, "3");
+    assert_eq!(marked(cx), ["Modified", "Last 7 days"]);
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events).last(),
+        Some(&action_chosen("date:7", "filter-date"))
+    );
+    press_mod(cx, "3");
+    // Down from the top to Created: Enter flips the switch, and the menu stays open.
+    for _ in 0..4 {
+        press(cx, "up");
+    }
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events).last(),
+        Some(&action_chosen("date:created", "filter-date"))
+    );
+    assert!(exists(cx, "action-panel"), "the menu stays open");
+    assert_eq!(marked(cx), ["Created", "Last 7 days"]);
+    assert_eq!(button(cx, 2).label(), Some("Date: Created: Last 7 days"));
+    // Up and Enter flip it back.
+    press(cx, "up");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert!(exists(cx, "action-panel"));
+    assert_eq!(marked(cx), ["Modified", "Last 7 days"]);
 }
 
 /// The module state of [`a_choice_that_changes_nothing_resets_nothing_later`]: the module

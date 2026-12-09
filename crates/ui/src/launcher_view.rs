@@ -808,7 +808,7 @@ impl LauncherView {
             }) = self.stack.get(instance)
             && let Some(b) = list.filters.iter().find(|b| &b.id == button)
         {
-            panel.mark_current(b.selected.as_deref());
+            panel.mark_current(b);
         }
         cx.notify();
     }

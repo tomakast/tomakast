@@ -289,6 +289,7 @@ impl From<wit::View> for core_view::View {
                                 .map(|o| core_view::MenuOption {
                                     picks_folder: false,
                                     keeps_open: false,
+                                    checked: false,
                                     id: o.id,
                                     title: o.title,
                                     subtitle: o.subtitle,
