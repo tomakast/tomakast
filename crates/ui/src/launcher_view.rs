@@ -725,6 +725,7 @@ impl LauncherView {
         &mut self,
         owner: (&str, u64),
         instance: Option<u64>,
+        request: Option<RequestId>,
         view: View,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -744,6 +745,16 @@ impl LauncherView {
         let instance = target.instance;
         // Read before the update: the selection indexes the current rows.
         let selected = target.state.selected_id(&target.view);
+        // The reply to a filter choice with the bar as it was: the choice changed nothing,
+        // so no later update selects the first row for it. Stale or not.
+        if let (Some(request), View::List(list)) = (request, &view)
+            && let Some(StackEntry {
+                state: ViewState::List(state),
+                ..
+            }) = self.stack.get_mut(instance)
+        {
+            state.choice_answered(request, &list.filters);
+        }
         match self.stack.update(instance, view) {
             Updated::Applied => {}
             Updated::Stale => {
@@ -970,17 +981,21 @@ impl LauncherView {
     }
 
     /// Sends `event` to the module that owns view `instance` and records it
-    /// in the ledger; a failure to send shows an error toast.
+    /// in the ledger; a failure to send shows an error toast. The request, when one was sent.
     fn send_view_event(
         &mut self,
         instance: u64,
         event: ViewEvent,
         kind: RequestKind,
         cx: &mut Context<Self>,
-    ) {
-        if let Err(e) = self.issue_view_event(instance, event, kind, cx) {
-            tracing::warn!(error = %e, "view event failed");
-            self.show_error_toast(e, cx);
+    ) -> Option<RequestId> {
+        match self.issue_view_event(instance, event, kind, cx) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::warn!(error = %e, "view event failed");
+                self.show_error_toast(e, cx);
+                None
+            }
         }
     }
 
@@ -1570,19 +1585,30 @@ impl LauncherView {
         action_id: String,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.row_action(instance, row_id, action_id, cx).is_some()
+    }
+
+    /// [`Self::run_row_action`]: `None` while the Enter gate holds it back, else the request
+    /// sent, if one was.
+    pub(crate) fn row_action(
+        &mut self,
+        instance: u64,
+        row_id: String,
+        action_id: String,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<RequestId>> {
         let Some(entry) = self.stack.get(instance) else {
-            return true;
+            return Some(None);
         };
         if self.gated(&entry.provider, Some(instance), cx) {
-            return false;
+            return None;
         }
         // A pad's waiting edit goes first, so the action acts on the text as it is.
         if let Some(edit) = self.unsent_text(instance, cx) {
             self.send_view_event(instance, edit, RequestKind::Query, cx);
         }
         let event = ViewEvent::ActionChosen { row_id, action_id };
-        self.send_view_event(instance, event, RequestKind::Action, cx);
-        true
+        Some(self.send_view_event(instance, event, RequestKind::Action, cx))
     }
 
     /// The selection the panel and the footer act on: the root item's or the

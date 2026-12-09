@@ -13,8 +13,8 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 use tomakast_core::{
-    ListLayout, ListRow, ListView, Matcher, Pattern, Scripts, SearchMode, TextKeys, ToolbarButton,
-    View,
+    ListLayout, ListRow, ListView, Matcher, Pattern, RequestId, Scripts, SearchMode, TextKeys,
+    ToolbarButton, View,
 };
 
 use crate::chrome;
@@ -74,8 +74,9 @@ pub(crate) struct ListState {
     /// A filter was chosen while the list had these filters: the first update with other
     /// filters shows the new rows from the first one rather than keeping the selected row.
     /// Updates with these filters (built before the choice, or a refresh while a range form
-    /// is up) keep it.
-    reset_selection: Option<Vec<ToolbarButton>>,
+    /// is up) keep it. The request is the choice's: its reply with these filters chose
+    /// nothing.
+    reset_selection: Option<(Vec<ToolbarButton>, Option<RequestId>)>,
     _input_events: Subscription,
 }
 
@@ -151,10 +152,14 @@ impl ListState {
         self.bar_bounds.borrow().get(ix).copied().flatten()
     }
 
-    /// A filter was chosen while the list had `filters`: the first update with other
-    /// filters selects the first row.
-    pub(crate) fn reset_selection(&mut self, filters: Vec<ToolbarButton>) {
-        self.reset_selection = Some(filters);
+    /// A filter was chosen, by `request`, while the list had `filters`: the first update with
+    /// other filters selects the first row.
+    pub(crate) fn reset_selection(
+        &mut self,
+        filters: Vec<ToolbarButton>,
+        request: Option<RequestId>,
+    ) {
+        self.reset_selection = Some((filters, request));
     }
 
     /// Whether the selection goes back to the first row at an update to `filters`: it does
@@ -162,12 +167,25 @@ impl ListState {
     pub(crate) fn take_reset_selection(&mut self, filters: &[ToolbarButton]) -> bool {
         let changed = self
             .reset_selection
-            .as_deref()
-            .is_some_and(|before| before != filters);
+            .as_ref()
+            .is_some_and(|(before, _)| before != filters);
         if changed {
             self.reset_selection = None;
         }
         changed
+    }
+
+    /// The reply to `request` updates the list to `filters`: when it is the choice's and the
+    /// filters are those it was made on, the choice changed nothing and nothing resets later.
+    /// A reply that pushes a form (Custom range…) updates nothing and comes to no call.
+    pub(crate) fn choice_answered(&mut self, request: RequestId, filters: &[ToolbarButton]) {
+        if self
+            .reset_selection
+            .as_ref()
+            .is_some_and(|(before, choice)| *choice == Some(request) && before == filters)
+        {
+            self.reset_selection = None;
+        }
     }
 
     /// The choice is given up (its form was left): no update selects the first row for it.

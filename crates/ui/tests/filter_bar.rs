@@ -926,3 +926,52 @@ fn choosing_the_date_switch_keeps_the_menu_open(cx: &mut TestAppContext) {
     deliver(cx, &core);
     assert!(!exists(cx, "action-panel"));
 }
+
+/// The module state of [`a_choice_that_changes_nothing_resets_nothing_later`]: the module
+/// changed its bar on its own.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+/// The list, its Where label changed once the module woke.
+fn woken_list() -> ListView {
+    let mut view = list(ListLayout::Rows, bar());
+    if WOKEN.load(Ordering::SeqCst) {
+        view.filters[0].label = "Elsewhere".into();
+    }
+    view
+}
+
+fn woken_on_event(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    if !matches!(event, ViewEvent::ActionChosen { .. }) {
+        return Ok(vec![]);
+    }
+    let mut update = woken_list();
+    update.id = view.clone();
+    Ok(vec![Effect::UpdateView(View::List(update))])
+}
+
+fn woken_on_wake(_: u64) -> anyhow::Result<Vec<Effect>> {
+    WOKEN.store(true, Ordering::SeqCst);
+    Ok(vec![Effect::UpdateView(View::List(woken_list()))])
+}
+
+/// A choice whose reply leaves the bar as it was chose nothing: a later change of the bar
+/// from outside any choice keeps the selected row.
+#[gpui_kit::test]
+fn a_choice_that_changes_nothing_resets_nothing_later(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered)
+        .with_view_events(woken_on_event)
+        .with_on_wake(woken_on_wake);
+    let (events, ctx) = (module.view_events.clone(), module.ctx.clone());
+    let core = pushed(cx, module);
+    press(cx, "down");
+    press(cx, "down");
+    // Kind is already at its first option: choosing it changes nothing.
+    press_mod(cx, "2");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(chosen(&events), [action_chosen("kind:any", "filter-kind")]);
+    wake(&ctx, 1);
+    deliver(cx, &core);
+    assert_eq!(button(cx, 0).label(), Some("Where: Elsewhere"));
+    assert_eq!(enter(cx, &core, &events), "r2", "the selection stays");
+}

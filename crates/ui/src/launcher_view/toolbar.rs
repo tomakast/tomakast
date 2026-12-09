@@ -198,16 +198,16 @@ impl LauncherView {
         button: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.run_row_action(instance, option_id, button, cx) {
+        let Some(request) = self.row_action(instance, option_id, button, cx) else {
             return false;
-        }
+        };
         if let Some(StackEntry {
             view: View::List(list),
             state: ViewState::List(state),
             ..
         }) = self.stack.get_mut(instance)
         {
-            state.reset_selection(list.filters.clone());
+            state.reset_selection(list.filters.clone(), request);
         }
         true
     }

@@ -558,7 +558,7 @@ fn apply_effects(
             }
             Effect::UpdateView(new) if window.is_some() => {
                 on(window, cx, |host, window, cx| {
-                    host.update_view(owner, instance, new, window, cx)
+                    host.update_view(owner, instance, Some(request), new, window, cx)
                 });
             }
             Effect::PopView if window.is_some() => {
@@ -638,7 +638,7 @@ fn apply_unsolicited(
             Effect::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Effect::UpdateView(new) if window.is_some() => {
                 on(window, cx, |host, window, cx| {
-                    host.update_view(owner, None, new, window, cx)
+                    host.update_view(owner, None, None, new, window, cx)
                 });
             }
             Effect::PushView(new) if window.is_some() => {
