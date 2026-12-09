@@ -24,7 +24,7 @@ use tomakast_core::{
 
 use crate::filter::{
     Admit, Clock, DateField, Filters, Sort, SortKey, Where, Words, admits, natural_cmp_keys,
-    natural_key, strict_match, strict_match_each,
+    natural_key_into, strict_match, strict_match_each,
 };
 use crate::icloud::CloudRoot;
 use crate::index::{Entry, EntryId, FileIndex, NO_TIME};
@@ -539,26 +539,64 @@ fn run(
     } else {
         lifts(index, signals)
     };
+    // The natural order of two names, in the sort's direction.
+    let natural = |a: &Hit, b: &Hit| {
+        let ord = natural_cmp_keys(&a.name, &b.name);
+        if sort.reversed { ord.reverse() } else { ord }
+    };
     // Name needs the names, so its order reads them from the index.
     let order = |a: &Hit, b: &Hit| {
         if sort.key != SortKey::Name {
             return by_key(a, b);
         }
         let entry = |h: &Hit| &index.entries()[h.id as usize];
-        let ord = natural_cmp_keys(&a.name, &b.name);
-        let ord = if sort.reversed { ord.reverse() } else { ord };
-        ord.then(b.rel.cmp(&a.rel))
+        natural(a, b)
+            .then(b.rel.cmp(&a.rel))
             .then_with(|| index.name(entry(a)).cmp(index.name(entry(b))))
             .then(a.id.cmp(&b.id))
+    };
+    // Whether `name` comes after `last` under a Name sort, told from their letters up to
+    // where they first differ, without making `name`'s key. `false` when that cannot tell:
+    // a digit comes first (digit runs compare as numbers) or one is the start of the other.
+    let after_by_letters = |name: &str, last: &Hit| {
+        let mut mine = name.chars().flat_map(char::to_lowercase);
+        for &l in &last.name {
+            let Some(c) = mine.next() else {
+                return false;
+            };
+            if c.is_ascii_digit() || l.is_ascii_digit() {
+                return false;
+            }
+            if c != l {
+                let ord = c.cmp(&l);
+                return (if sort.reversed { ord.reverse() } else { ord }) == Ordering::Greater;
+            }
+        }
+        false
+    };
+    // Under a sort the relevance only breaks ties: it is worked out for the rows that may be
+    // kept, not for every match. The parent part counts nothing there (it only filters).
+    let deferred = strict.is_some();
+    let relevance = |m: &mut Matcher, id: EntryId, e: &Entry| -> u32 {
+        let score = name_q.as_ref().map_or(0, |q| {
+            let text = match_text(index.name(e));
+            q.score(m, &text, &e.keys, || index.text_keys(id))
+                .unwrap_or(0)
+        });
+        ranked(score, lift(e, id, &lifts, signals.now))
     };
     let hits: Vec<Hit> = index
         .entries()
         .par_chunks(CHUNK)
         .enumerate()
-        .flat_map_iter(|(c, chunk)| {
+        .map(|(c, chunk)| {
             MATCHER.with_borrow_mut(|m| {
                 let mut parents: HashMap<EntryId, Option<u32>> = HashMap::new();
                 let mut out = Vec::new();
+                // Under Name the chunk keeps its best `limit` as it goes, when that is fewer
+                // than it holds: most names are passed over after one comparison.
+                let bounded = limit < chunk.len();
+                let mut spare: Vec<char> = Vec::new();
                 for (i, e) in chunk.iter().enumerate() {
                     if !e.alive {
                         continue;
@@ -580,11 +618,10 @@ fn run(
                         continue;
                     }
                     let mut score = 0;
-                    if let (Some(q), Some(text)) = (&name_q, &text) {
+                    if let (Some(q), Some(text), false) = (&name_q, &text, deferred) {
                         let kept = || index.text_keys(id);
                         match q.score(m, text, &e.keys, kept) {
                             Some(s) => score = s,
-                            None if strict.is_some() => {}
                             None => continue,
                         }
                     }
@@ -615,7 +652,7 @@ fn run(
                     {
                         continue;
                     }
-                    let rel = if blank {
+                    let rel = if blank || deferred {
                         0
                     } else {
                         ranked(score, lift(e, id, &lifts, signals.now))
@@ -647,18 +684,80 @@ fn run(
                     } else {
                         rel
                     };
-                    let name = if sort.key == SortKey::Name {
-                        natural_key(&match_text(index.name(e)))
-                    } else {
-                        Vec::new()
+                    let mut hit = Hit {
+                        key,
+                        rel,
+                        id,
+                        name: Vec::new(),
                     };
-                    out.push(Hit { key, rel, id, name });
+                    if sort.key == SortKey::Name {
+                        let shown = match &text {
+                            Some(text) => Cow::Borrowed(text.as_ref()),
+                            None => match_text(index.name(e)),
+                        };
+                        // A full chunk passes over a name its letters put after its last
+                        // row's, before making its key.
+                        if bounded
+                            && out.len() == limit
+                            && out
+                                .last()
+                                .is_some_and(|last| after_by_letters(&shown, last))
+                        {
+                            continue;
+                        }
+                        // Made in a spare buffer: only a row that is kept keeps its key.
+                        hit.name = std::mem::take(&mut spare);
+                        natural_key_into(&shown, &mut hit.name);
+                        if bounded {
+                            // `out` stays sorted and at most `limit` long, its rows' relevance
+                            // known. A name equal to the last one's needs its own to compare.
+                            let last = out.last().filter(|_| out.len() == limit);
+                            let past = last.map(|last| natural(&hit, last));
+                            if past == Some(Ordering::Greater) {
+                                spare = hit.name;
+                                continue;
+                            }
+                            if deferred {
+                                hit.rel = relevance(m, id, e);
+                            }
+                            if past == Some(Ordering::Equal)
+                                && last.is_some_and(|last| order(&hit, last) != Ordering::Less)
+                            {
+                                spare = hit.name;
+                                continue;
+                            }
+                            let at = out.partition_point(|h| order(h, &hit) == Ordering::Less);
+                            out.insert(at, hit);
+                            if out.len() > limit {
+                                spare = out.pop().map(|h| h.name).unwrap_or_default();
+                            }
+                            continue;
+                        }
+                    }
+                    out.push(hit);
+                }
+                if deferred && !(bounded && sort.key == SortKey::Name) {
+                    // Only the rows the key may keep need their relevance: those up to the
+                    // `limit`-th key, and every row whose key equals it.
+                    let entries = index.entries();
+                    let mut keep =
+                        |h: &mut Hit| h.rel = relevance(m, h.id, &entries[h.id as usize]);
+                    if sort.key == SortKey::Name {
+                        out.iter_mut().for_each(&mut keep);
+                    } else {
+                        if out.len() > limit {
+                            out.select_nth_unstable_by(limit - 1, |a, b| b.key.cmp(&a.key));
+                            let edge = out[limit - 1].key;
+                            out.retain(|h| h.key >= edge);
+                        }
+                        out.iter_mut().for_each(&mut keep);
+                    }
                 }
                 pick(out, limit, order)
             })
         })
-        .collect();
-    let hits = pick(hits, limit, order);
+        // Each chunk's rows are sorted: two are merged as far as the limit.
+        .reduce(Vec::new, |a, b| merge(a, b, limit, order));
     if sort.key == SortKey::Relevance {
         return hits
             .into_iter()
@@ -676,6 +775,27 @@ fn run(
             score: n - i as u32,
         })
         .collect()
+}
+
+/// The first `limit` of two sorted lists of hits, sorted, in `order`.
+fn merge(
+    a: Vec<Hit>,
+    b: Vec<Hit>,
+    limit: usize,
+    order: impl Fn(&Hit, &Hit) -> Ordering,
+) -> Vec<Hit> {
+    let mut out = Vec::with_capacity(limit.min(a.len() + b.len()));
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    while out.len() < limit {
+        let next = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if order(x, y) == Ordering::Greater => b.next(),
+            (Some(_), _) => a.next(),
+            (None, _) => b.next(),
+        };
+        let Some(hit) = next else { break };
+        out.push(hit);
+    }
+    out
 }
 
 /// Key first (bigger leads), then relevance, then the lower id.
@@ -1790,6 +1910,76 @@ mod tests {
         );
         // Equal under natural order: the raw name decides, the same way every time.
         assert_eq!(names(&idx, "", &sorted(SortKey::Name, false)), n);
+    }
+
+    /// A chunk that keeps only its best rows as it goes keeps the same ones, in the same
+    /// order, as a sort of every row.
+    #[test]
+    fn name_sort_of_a_few_equals_the_head_of_all() {
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/r".into(), true, 1, 0, None)];
+        for (i, n) in generated_names(400).into_iter().enumerate() {
+            specs.push((format!("/r/d{}/{n}", i % 3), false, 1, 1, None));
+        }
+        for d in 0..3 {
+            specs.insert(1, (format!("/r/d{d}"), true, 1, 0, None));
+        }
+        let specs: Vec<Spec> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| (p.as_str(), *d, *m, *s, *c))
+            .collect();
+        let idx = mem_index(&specs);
+        let sig = Sig::new(Path::new("/r"));
+        for reversed in [false, true] {
+            let f = sorted(SortKey::Name, reversed);
+            for q in ["", "e", "report", "otchet"] {
+                let ids = |limit: usize| -> Vec<EntryId> {
+                    search_with(&idx, q, &f, limit, &sig.get(), &Scope::default(), &clock())
+                        .iter()
+                        .map(|f| f.id)
+                        .collect()
+                };
+                let all = ids(usize::MAX);
+                assert!(all.len() > 7, "{q:?}");
+                assert_eq!(ids(7), all[..7], "{q:?} reversed {reversed}");
+            }
+        }
+    }
+
+    /// Rows with the same key go by relevance, though it is worked out only for the rows
+    /// the key may keep.
+    #[test]
+    fn ties_under_a_sort_go_by_relevance() {
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/r".into(), true, 1, 0, None)];
+        for i in 0..30 {
+            specs.push((format!("/r/x_old_report_{i}.txt"), false, 50, 7, None));
+        }
+        specs.push(("/r/report.txt".into(), false, 50, 7, None));
+        specs.push(("/r/older_report.txt".into(), false, 10, 7, None));
+        let specs: Vec<Spec> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| (p.as_str(), *d, *m, *s, *c))
+            .collect();
+        let idx = mem_index(&specs);
+        let sig = Sig::new(Path::new("/r"));
+        for key in [SortKey::Date, SortKey::Size] {
+            let f = sorted(key, false);
+            let first = |limit: usize| {
+                let found = search_with(
+                    &idx,
+                    "report",
+                    &f,
+                    limit,
+                    &sig.get(),
+                    &Scope::default(),
+                    &clock(),
+                );
+                idx.path(found[0].id)
+            };
+            assert_eq!(first(1), PathBuf::from("/r/report.txt"), "{key:?}");
+            assert_eq!(first(100), PathBuf::from("/r/report.txt"), "{key:?}");
+        }
     }
 
     #[test]

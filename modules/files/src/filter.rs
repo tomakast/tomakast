@@ -511,8 +511,21 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 /// A name as `natural_cmp_keys` compares it: lowercased. Computed once per name by callers
 /// that compare it many times.
+#[cfg(test)]
 pub(crate) fn natural_key(s: &str) -> Vec<char> {
-    s.chars().flat_map(char::to_lowercase).collect()
+    let mut key = Vec::new();
+    natural_key_into(s, &mut key);
+    key
+}
+
+/// [`natural_key`] into `key`, whose old contents go.
+pub(crate) fn natural_key_into(s: &str, key: &mut Vec<char>) {
+    key.clear();
+    if s.is_ascii() {
+        key.extend(s.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+    } else {
+        key.extend(s.chars().flat_map(char::to_lowercase));
+    }
 }
 
 /// `natural_cmp` on [`natural_key`]s: digit runs compare as numbers.
