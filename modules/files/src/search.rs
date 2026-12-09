@@ -2059,7 +2059,7 @@ mod tests {
     /// A chunk that keeps only its best rows as it goes keeps the same ones, in the same
     /// order, as a sort of every row.
     #[test]
-    fn name_sort_of_a_few_equals_the_head_of_all() {
+    fn a_sort_of_a_few_equals_the_head_of_all() {
         let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
             vec![("/r".into(), true, 1, 0, None)];
         for (i, n) in generated_names(400).into_iter().enumerate() {
@@ -2074,8 +2074,11 @@ mod tests {
             .collect();
         let idx = mem_index(&specs);
         let sig = Sig::new(Path::new("/r"));
-        for reversed in [false, true] {
-            let f = sorted(SortKey::Name, reversed);
+        // Every row has the same date and size: under those keys relevance decides at the
+        // edge, though it is worked out only for the rows the key may keep.
+        let sorts = [SortKey::Name, SortKey::Date, SortKey::Size];
+        for (key, reversed) in sorts.into_iter().flat_map(|k| [(k, false), (k, true)]) {
+            let f = sorted(key, reversed);
             for q in ["", "e", "report", "otchet"] {
                 let ids = |limit: usize| -> Vec<EntryId> {
                     search_with(&idx, q, &f, limit, &sig.get(), &Scope::default(), &clock())
@@ -2085,7 +2088,7 @@ mod tests {
                 };
                 let all = ids(usize::MAX);
                 assert!(all.len() > 7, "{q:?}");
-                assert_eq!(ids(7), all[..7], "{q:?} reversed {reversed}");
+                assert_eq!(ids(7), all[..7], "{q:?} {key:?} reversed {reversed}");
             }
         }
     }
