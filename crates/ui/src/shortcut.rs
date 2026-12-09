@@ -246,6 +246,30 @@ pub(crate) fn chips(hotkey: &Hotkey) -> Vec<String> {
     chips
 }
 
+/// `hotkey` as assistive technology names a shortcut (`aria-keyshortcuts`): `Meta+2`,
+/// `Control+Shift+C`. A leader is named `Leader`.
+pub(crate) fn aria_keys(hotkey: &Hotkey) -> String {
+    let names: [(Mods, &str); 5] = [
+        (Mods::LEADER, "Leader"),
+        (Mods::CTRL, "Control"),
+        (Mods::ALT, "Alt"),
+        (Mods::SHIFT, "Shift"),
+        (Mods::SUPER, "Meta"),
+    ];
+    let mut parts: Vec<String> = names
+        .iter()
+        .filter(|(flag, _)| hotkey.mods.contains(*flag))
+        .map(|(_, name)| name.to_string())
+        .collect();
+    if !hotkey.is_modifiers_only() {
+        parts.push(match hotkey.key.as_str() {
+            "enter" => "Enter".into(),
+            key => key_label(key),
+        });
+    }
+    parts.join("+")
+}
+
 /// `c` -> `C`, `f2` -> `F2`, `pageup` -> `Page Up`; `enter` -> `↵`, as the Enter hints draw it.
 fn key_label(key: &str) -> String {
     if key == "enter" {
@@ -383,6 +407,13 @@ mod tests {
         assert_eq!(find(&actions, &press("alt-f2")).map(|a| &*a.id), Some("b"));
         assert_eq!(find(&actions, &press("ctrl-c")), None);
         assert_eq!(find(&actions, &press("ctrl-alt-shift-c")), None);
+    }
+
+    #[test]
+    fn aria_keys_use_the_aria_names() {
+        assert_eq!(aria_keys(&hotkey("shift+ctrl+c")), "Control+Shift+C");
+        assert_eq!(aria_keys(&hotkey("super+2")), "Meta+2");
+        assert_eq!(aria_keys(&hotkey("ctrl+enter")), "Control+Enter");
     }
 
     #[test]

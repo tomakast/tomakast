@@ -1120,3 +1120,32 @@ fn tab_leaves_a_list_without_filters_alone(cx: &mut TestAppContext) {
     press(cx, "tab");
     assert_eq!(ring(cx), None);
 }
+
+/// Answers a choice with the list's first two filters only.
+fn shrink_the_bar(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    let ViewEvent::ActionChosen { .. } = event else {
+        return Ok(vec![]);
+    };
+    let mut update = list(ListLayout::Rows, bar());
+    update.filters.truncate(2);
+    update.id = view.clone();
+    Ok(vec![Effect::UpdateView(View::List(update))])
+}
+
+#[gpui_kit::test]
+fn a_bar_that_shrinks_keeps_the_focus_on_its_last_button(cx: &mut TestAppContext) {
+    let core = pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(shrink_the_bar),
+    );
+    for _ in 0..5 {
+        press(cx, "tab");
+    }
+    assert_eq!(ring(cx), Some(4));
+    press(cx, "enter");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(ring(cx), Some(1));
+    press(cx, "enter");
+    assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
+}

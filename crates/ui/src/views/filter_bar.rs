@@ -11,7 +11,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div, prelude::FluentBuilder as _, px,
 };
-use tomakast_core::{Action, ToolbarButton};
+use tomakast_core::{Action, Hotkey, ToolbarButton};
 
 use crate::launcher_view::LauncherView;
 use crate::shortcut;
@@ -80,8 +80,8 @@ pub(crate) fn button(
         .role(Role::Button)
         .aria_label(name)
         .aria_selected(button.active)
-        .when_some(key_chips(button), |el, chips| {
-            el.aria_keyshortcuts(chips.join("+"))
+        .when_some(hotkey(button), |el, hotkey| {
+            el.aria_keyshortcuts(shortcut::aria_keys(&hotkey))
         })
         .test_support()
         .relative()
@@ -108,14 +108,18 @@ pub(crate) fn button(
         .into_any_element()
 }
 
-/// The key chips of `button`'s usable shortcut, `⌘` `1`; `None` without one.
-pub(crate) fn key_chips(button: &ToolbarButton) -> Option<Vec<String>> {
-    let action = Action {
+/// The usable shortcut of `button`, if it has one.
+fn hotkey(button: &ToolbarButton) -> Option<Hotkey> {
+    shortcut::usable(&Action {
         id: button.id.clone(),
         title: button.label.clone(),
         shortcut: button.shortcut.clone(),
-    };
-    Some(shortcut::chips(&shortcut::usable(&action)?))
+    })
+}
+
+/// The key chips of `button`'s usable shortcut, `⌘` `1`; `None` without one.
+pub(crate) fn key_chips(button: &ToolbarButton) -> Option<Vec<String>> {
+    Some(shortcut::chips(&hotkey(button)?))
 }
 
 /// A row of `buttons`, the first of them button `first` of its bar; where each is painted is

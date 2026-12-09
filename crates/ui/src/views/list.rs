@@ -156,14 +156,18 @@ impl ListState {
         self.bar_bounds.borrow().get(ix).copied().flatten()
     }
 
-    /// The filter button the keyboard is on; it may be past the end of a bar that shrank,
-    /// which [`filter_bar::step`] takes as none.
+    /// The filter button the keyboard is on.
     pub(crate) fn bar_focus(&self) -> Option<usize> {
         self.bar_focus
     }
 
     pub(crate) fn set_bar_focus(&mut self, focus: Option<usize>) {
         self.bar_focus = focus;
+    }
+
+    /// The bar now has `len` buttons: a focus past its end moves to the last one.
+    pub(crate) fn clamp_bar_focus(&mut self, len: usize) {
+        self.bar_focus = self.bar_focus.filter(|_| len > 0).map(|i| i.min(len - 1));
     }
 
     /// A filter was chosen, by `request`, while the list had `filters`: the first update with

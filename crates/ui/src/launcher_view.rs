@@ -321,6 +321,12 @@ impl LauncherView {
                 tracing::debug!(error = %e, "unsent text of a kept view not delivered");
             }
         }
+        // The next show starts with the keys in the search field.
+        for entry in self.stack.entries_mut() {
+            if let ViewState::List(state) = &mut entry.state {
+                state.set_bar_focus(None);
+            }
+        }
         // Answers held for a query of this window: the next show searches again.
         self.held.clear();
         self.held_timer = None;
@@ -789,6 +795,7 @@ impl LauncherView {
                     };
                     state.reindex(view);
                     state.refilter(view, &query, keep);
+                    state.clamp_bar_focus(view.filters.len());
                 }
                 (View::Grid(view), ViewState::Grid(state)) => {
                     state.reselect(view, selected.as_deref());
@@ -1864,11 +1871,12 @@ impl LauncherView {
             }
             return;
         }
-        // Space on the filter bar opens its menu, rather than the preview.
+        // Space on the filter bar opens its menu, rather than the preview; held, it types
+        // nothing, in the menu's filter either.
         if event.keystroke.key == "space"
             && !event.keystroke.modifiers.modified()
-            && !event.is_held
-            && self.bar_key(BarKey::Space, window, cx)
+            && self.bar_focused()
+            && (event.is_held || self.bar_key(BarKey::Space, window, cx))
         {
             cx.stop_propagation();
             return;
@@ -2427,7 +2435,7 @@ impl Render for LauncherView {
             // In the Home edit mode, a mouse down outside the tiles leaves it.
             .capture_any_mouse_down(cx.listener(Self::home_edit_outside_down))
             // A press is the mouse's: the keyboard leaves the filter bar.
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.leave_bar()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.leave_bar(cx)))
             // The window has no kit Root to name the theme's font: every
             // text in it is in that family unless it names another.
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())

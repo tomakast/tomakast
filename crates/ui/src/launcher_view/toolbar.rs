@@ -203,6 +203,8 @@ impl LauncherView {
         state.set_bar_focus(focus);
         let instance = *instance;
         if let BarMove::Open(ix) = moved {
+            // The menu goes over the results: the preview closes, as for the Ctrl+K panel.
+            self.close_preview(cx);
             self.toolbar_clicked(instance, ix, window, cx);
         }
         cx.notify();
@@ -222,14 +224,24 @@ impl LauncherView {
         }
     }
 
+    /// Whether the keyboard is on the top list's filter bar.
+    pub(crate) fn bar_focused(&self) -> bool {
+        matches!(
+            self.stack.top(),
+            Some(StackEntry { state: ViewState::List(state), .. }) if state.bar_focus().is_some()
+        )
+    }
+
     /// Any mouse press: the keyboard leaves the top list's filter bar.
-    pub(crate) fn leave_bar(&mut self) {
+    pub(crate) fn leave_bar(&mut self, cx: &mut Context<Self>) {
         if let Some(StackEntry {
             state: ViewState::List(state),
             ..
         }) = self.stack.top_mut()
+            && state.bar_focus().is_some()
         {
             state.set_bar_focus(None);
+            cx.notify();
         }
     }
 
