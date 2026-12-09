@@ -1,0 +1,580 @@
+//! Headless tests of a list view's filter bar: its buttons between the header and the rows,
+//! their menus, and the folder dialog of a `picks_folder` option.
+//!
+//! As in `list_grid.rs`, module calls run on real worker threads and the test thread hands
+//! each reply to the controller, as the daemon does.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Bounds, Pixels, QuitMode, Role,
+    TestAppContext, VisualTestContext,
+};
+use tomakast_core::index::Action;
+use tomakast_core::store::Store;
+use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::{
+    Core, Effect, Item, ItemId, ItemKind, ListLayout, ListRow, ListView, LocalNow, MenuOption,
+    RankWeights, SearchMode, ToolbarButton, View, ViewEvent, ViewId,
+};
+use tomakast_ui::LauncherController;
+
+/// The platform key `mod` stands for.
+const MOD: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
+fn items() -> Vec<Item> {
+    vec![Item {
+        id: ItemId::new("fake", "files"),
+        title: "Files".into(),
+        subtitle: None,
+        keywords: Vec::new(),
+        icon: None,
+        kind: ItemKind::Command,
+        source: None,
+        actions: vec![Action {
+            id: "run".into(),
+            title: "Run".into(),
+            shortcut: None,
+        }],
+    }]
+}
+
+/// Rows `r0`.. titled "Row 0".., each a square picture.
+fn rows(count: usize) -> Vec<ListRow> {
+    (0..count)
+        .map(|ix| ListRow {
+            id: format!("r{ix}"),
+            section: None,
+            title: format!("Row {ix}"),
+            subtitle: None,
+            icon: None,
+            accessories: Vec::new(),
+            detail_markdown: None,
+            detail_fields: Vec::new(),
+            aspect: Some(1.0),
+            actions: vec![Action {
+                id: "open".into(),
+                title: "Open".into(),
+                shortcut: None,
+            }],
+        })
+        .collect()
+}
+
+fn option(id: &str, title: &str) -> MenuOption {
+    MenuOption {
+        id: id.into(),
+        title: title.into(),
+        subtitle: None,
+        icon: None,
+        keywords: Vec::new(),
+        picks_folder: false,
+    }
+}
+
+/// A bar as the files screen sends it: Where, Kind (set to PDF), Date, Size and Sort on
+/// `mod+1` … `mod+5`.
+fn bar() -> Vec<ToolbarButton> {
+    let button = |id: &str, label: &str, key: u8, options: Vec<MenuOption>, active| ToolbarButton {
+        id: id.into(),
+        label: label.into(),
+        icon: None,
+        shortcut: Some(format!("mod+{key}")),
+        selected: options.first().map(|o| o.id.clone()),
+        options,
+        active,
+    };
+    vec![
+        button(
+            "filter-where",
+            "Everywhere",
+            1,
+            vec![
+                option("where:everywhere", "Everywhere"),
+                option("where:home", "Home folder"),
+                MenuOption {
+                    picks_folder: true,
+                    ..option("where:choose", "Choose Folder…")
+                },
+            ],
+            false,
+        ),
+        button(
+            "filter-kind",
+            "PDF",
+            2,
+            vec![
+                option("kind:any", "Any"),
+                option("kind:folder", "Folder"),
+                option("kind:pdf", "PDF"),
+            ],
+            true,
+        ),
+        button(
+            "filter-date",
+            "Any time",
+            3,
+            vec![
+                option("date:any", "Any time"),
+                option("date:today", "Today"),
+            ],
+            false,
+        ),
+        button(
+            "filter-size",
+            "Any size",
+            4,
+            vec![option("size:any", "Any size")],
+            false,
+        ),
+        button(
+            "sort",
+            "Relevance",
+            5,
+            vec![
+                option("sort:relevance", "Relevance"),
+                option("sort:name", "Name"),
+            ],
+            false,
+        ),
+    ]
+}
+
+fn list(layout: ListLayout, filters: Vec<ToolbarButton>) -> ListView {
+    ListView {
+        id: ViewId("fake/files".into()),
+        title: "Search Files".into(),
+        placeholder: "Search…".into(),
+        search: SearchMode::Module,
+        query: String::new(),
+        revision: 0,
+        rows: rows(6),
+        show_detail: false,
+        layout,
+        footer_action: None,
+        busy: false,
+        filters,
+    }
+}
+
+fn push_filtered() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(list(
+        ListLayout::Rows,
+        bar(),
+    )))])
+}
+
+fn push_plain() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(list(
+        ListLayout::Rows,
+        Vec::new(),
+    )))])
+}
+
+fn push_filtered_pictures() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(list(
+        ListLayout::Justified,
+        bar(),
+    )))])
+}
+
+fn nothing(_: &ViewId, _: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![])
+}
+
+/// Answers every chosen action with the same rows at the current revision: a refresh after
+/// a row action, and the list after a filter choice.
+fn refresh_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    match event {
+        ViewEvent::QueryChanged { revision, .. } => {
+            REVISION.store(revision, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut update = list(ListLayout::Rows, bar());
+            update.id = view.clone();
+            update.revision = REVISION.load(Ordering::SeqCst);
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+fn setup(cx: &mut TestAppContext, module: FakeModule) -> Rc<RefCell<Core>> {
+    let mut core = Core::new(
+        Store::open_in_memory().unwrap(),
+        RankWeights::default(),
+        LocalNow::now(),
+    )
+    .unwrap();
+    core.register(Box::new(module));
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    cx.update(|cx| {
+        cx.set_quit_mode(QuitMode::Explicit);
+        tomakast_ui::init(cx);
+        cx.set_global(LauncherController::new(core.clone()));
+    });
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.show(cx)));
+    cx.run_until_parked();
+    core
+}
+
+fn deliver(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
+    let ev = wait_event(&core.borrow().events());
+    let update = core.borrow_mut().apply(ev, LocalNow::now());
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.core_update(update, cx)));
+    cx.run_until_parked();
+}
+
+fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1, "expected exactly the launcher window");
+    windows[0]
+}
+
+fn press(cx: &mut TestAppContext, key: &str) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| window.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Presses `mod` with `key`.
+fn press_mod(cx: &mut TestAppContext, key: &str) {
+    press(cx, &format!("{MOD}-{key}"));
+}
+
+/// Types `text` into the focused field (the menu's filter), one character at a time.
+fn type_text(cx: &mut TestAppContext, text: &str) {
+    let w = window(cx);
+    for ch in text.chars() {
+        cx.update_window(w, |_, window, cx| window.input(&ch.to_string(), cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn click(cx: &mut TestAppContext, id: (&'static str, usize)) {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn exists(cx: &mut TestAppContext, id: &'static str) -> bool {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+fn bounds(cx: &mut TestAppContext, id: &'static str) -> Bounds<Pixels> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+    .unwrap()
+}
+
+fn bounds_at(cx: &mut TestAppContext, id: (&'static str, usize)) -> Bounds<Pixels> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+    .unwrap()
+}
+
+fn button(cx: &mut TestAppContext, ix: usize) -> gpui_kit::test::ElementSnapshot {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(("toolbar-button", ix))
+    })
+    .unwrap()
+}
+
+fn labels_by_role(cx: &mut TestAppContext, role: Role) -> Vec<String> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(role)
+            .iter()
+            .filter_map(|e| e.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The titles of the open menu's rows, as shown.
+fn menu_rows(cx: &mut TestAppContext) -> Vec<String> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        (0..)
+            .map_while(|i| window.try_find(("action", i as usize)))
+            .map(|e| e.label().unwrap_or_default().to_string())
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Shows the launcher over `module` and opens its list with Enter on Files.
+fn pushed(cx: &mut TestAppContext, module: FakeModule) -> Rc<RefCell<Core>> {
+    let core = setup(cx, module);
+    press(cx, "enter");
+    deliver(cx, &core);
+    core
+}
+
+type Events = std::sync::Arc<Mutex<Vec<(ViewId, ViewEvent)>>>;
+
+/// The `ActionChosen` events the module saw, in order.
+fn chosen(events: &Events) -> Vec<ViewEvent> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, e)| e.clone())
+        .filter(|e| matches!(e, ViewEvent::ActionChosen { .. }))
+        .collect()
+}
+
+fn action_chosen(row_id: &str, action_id: &str) -> ViewEvent {
+    ViewEvent::ActionChosen {
+        row_id: row_id.into(),
+        action_id: action_id.into(),
+    }
+}
+
+/// Presses Enter on the list and returns the row id of the `ActionChosen` it sent.
+fn enter(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>, events: &Events) -> String {
+    press(cx, "enter");
+    deliver(cx, core);
+    let Some(ViewEvent::ActionChosen { row_id, .. }) = chosen(events).pop() else {
+        panic!("no ActionChosen");
+    };
+    row_id
+}
+
+#[gpui_kit::test]
+fn bar_drawn_only_when_filters_present(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    assert!(exists(cx, "filter-bar"));
+    let header = bounds(cx, "view-header");
+    let bar = bounds(cx, "filter-bar");
+    let first = bounds_at(cx, ("row", 0));
+    assert!(bar.top() >= header.bottom(), "{bar:?} under {header:?}");
+    assert!(bar.bottom() <= first.top(), "{bar:?} over {first:?}");
+}
+
+#[gpui_kit::test]
+fn a_list_without_filters_has_no_bar(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_plain).with_view_events(nothing),
+    );
+    assert!(!exists(cx, "filter-bar"));
+}
+
+#[gpui_kit::test]
+fn mod_digit_opens_the_nth_menu(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    let kind = button(cx, 1).bounds();
+    press_mod(cx, "2");
+    assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
+    let menu = bounds(cx, "action-panel");
+    assert!(
+        menu.top() >= kind.bottom() && menu.top() - kind.bottom() < Pixels::from(16.),
+        "menu {menu:?} under {kind:?}"
+    );
+    // Another digit opens its own menu in place of this one.
+    press_mod(cx, "5");
+    assert_eq!(menu_rows(cx), ["Relevance", "Name"]);
+    // Esc closes the menu only.
+    press(cx, "escape");
+    assert!(!exists(cx, "action-panel"));
+    assert!(exists(cx, "filter-bar"), "the list is still there");
+}
+
+#[gpui_kit::test]
+fn choosing_an_option_sends_action_chosen_with_option_and_button_ids(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press_mod(cx, "2");
+    type_text(cx, "fold");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events),
+        [action_chosen("kind:folder", "filter-kind")]
+    );
+    assert!(!exists(cx, "action-panel"), "choosing closes the menu");
+    // By the mouse.
+    click(cx, ("toolbar-button", 0));
+    click(cx, ("action", 1));
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events).last(),
+        Some(&action_chosen("where:home", "filter-where"))
+    );
+}
+
+#[gpui_kit::test]
+fn active_button_is_tinted(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    assert_eq!(button(cx, 1).selected(), Some(true), "Kind is set");
+    for ix in [0, 2, 3, 4] {
+        assert_ne!(button(cx, ix).selected(), Some(true), "button {ix}");
+    }
+}
+
+#[gpui_kit::test]
+fn picks_folder_option_prompts_for_paths(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press_mod(cx, "1");
+    type_text(cx, "choose");
+    press(cx, "enter");
+    assert!(cx.did_prompt_for_paths());
+    assert!(chosen(&events).is_empty(), "nothing sent before a folder");
+    let folder = PathBuf::from("/srv/photos");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![folder.clone()])
+    });
+    cx.run_until_parked();
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events),
+        [action_chosen("/srv/photos", "filter-where")]
+    );
+
+    // Cancel sends nothing.
+    click(cx, ("toolbar-button", 0));
+    click(cx, ("action", 2));
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(chosen(&events).len(), 1);
+    assert!(exists(cx, "filter-bar"), "the list is still there");
+}
+
+/// The launcher hides when it loses the keyboard, but not to its own folder dialog.
+#[gpui_kit::test]
+fn the_launcher_stays_up_while_the_folder_dialog_is_open(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    let w = window(cx);
+    // The test platform does not activate new windows; do what the compositor does.
+    cx.update_window(w, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    press_mod(cx, "1");
+    type_text(cx, "choose");
+    press(cx, "enter");
+    assert!(cx.did_prompt_for_paths());
+    // The dialog takes the keyboard. Hiding would reach the test platform's `hide`, which
+    // panics.
+    VisualTestContext::from_window(w, cx).deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows()).len(), 1);
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(exists(cx, "filter-bar"), "the list is still there");
+}
+
+#[gpui_kit::test]
+fn bar_buttons_are_labelled_for_accessibility(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    assert!(labels_by_role(cx, Role::Toolbar).contains(&"Filters".to_string()));
+    let buttons = labels_by_role(cx, Role::Button);
+    for label in [
+        "Where: Everywhere",
+        "Kind: PDF",
+        "Date: Any time",
+        "Size: Any size",
+        "Sort: Relevance",
+    ] {
+        assert!(buttons.iter().any(|b| b == label), "{label} in {buttons:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn bar_stays_above_tiles_in_rows_layout(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered_pictures).with_view_events(nothing),
+    );
+    let header = bounds(cx, "view-header");
+    let bar = bounds(cx, "filter-bar");
+    let tiles = bounds(cx, "list-tiles");
+    assert!(bar.top() >= header.bottom(), "{bar:?} under {header:?}");
+    assert!(bar.bottom() <= tiles.top(), "{bar:?} over {tiles:?}");
+}
+
+/// Ruling R7: a filter choice shows the new list from its first row; an ordinary refresh
+/// keeps the selected row.
+#[gpui_kit::test]
+fn choosing_a_filter_resets_the_selection_to_the_first_row(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered).with_view_events(refresh_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press(cx, "down");
+    press(cx, "down");
+    // The module answers the row action with a refresh: the selection stays.
+    assert_eq!(enter(cx, &core, &events), "r2");
+    assert_eq!(enter(cx, &core, &events), "r2");
+
+    press_mod(cx, "2");
+    type_text(cx, "fold");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(enter(cx, &core, &events), "r0", "after a menu choice");
+
+    press(cx, "down");
+    press_mod(cx, "1");
+    type_text(cx, "choose");
+    press(cx, "enter");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/srv/photos")]));
+    cx.run_until_parked();
+    deliver(cx, &core);
+    assert_eq!(enter(cx, &core, &events), "r0", "after a folder");
+}

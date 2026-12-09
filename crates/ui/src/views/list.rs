@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, point,
-    px, uniform_list,
+    AnyElement, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, Role, ScrollHandle, ScrollStrategy,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 use tomakast_core::{
     ListLayout, ListRow, ListView, Matcher, Pattern, Scripts, SearchMode, TextKeys, View,
@@ -21,6 +21,7 @@ use crate::icons::IconSpec;
 use crate::launcher_view::LauncherView;
 use crate::markdown::{self, LinkOpener};
 use crate::theme::{self, Palette};
+use crate::views::filter_bar::{self, ButtonBounds};
 use crate::views::growth::{Frame, Growth};
 use crate::views::tiles::{Arrangement, Move};
 use crate::views::tiles_view::{self, TilesState};
@@ -67,6 +68,11 @@ pub(crate) struct ListState {
     row_keys: Vec<TextKeys>,
     /// The scripts of all row titles together.
     row_scripts: Scripts,
+    /// Where the filter bar's buttons were painted last, for their menus to hang under them.
+    bar_bounds: ButtonBounds,
+    /// A filter was chosen: the next update shows the new rows from the first one rather
+    /// than keeping the selected row.
+    reset_selection: bool,
     _input_events: Subscription,
 }
 
@@ -100,6 +106,8 @@ impl ListState {
             matcher: Matcher::new(),
             row_keys: Vec::new(),
             row_scripts: Scripts::default(),
+            bar_bounds: ButtonBounds::default(),
+            reset_selection: false,
             _input_events: input_events,
         };
         state.reindex(view);
@@ -133,6 +141,21 @@ impl ListState {
 
     pub(crate) fn query(&self, cx: &Context<LauncherView>) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    /// Where filter button `ix` was painted last, in window coordinates.
+    pub(crate) fn bar_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
+        self.bar_bounds.borrow().get(ix).copied().flatten()
+    }
+
+    /// A filter was chosen: the next update selects the first row.
+    pub(crate) fn reset_selection(&mut self) {
+        self.reset_selection = true;
+    }
+
+    /// Whether the selection goes back to the first row at this update; it does once.
+    pub(crate) fn take_reset_selection(&mut self) -> bool {
+        std::mem::take(&mut self.reset_selection)
     }
 
     /// Rebuilds the match keys of the rows. Call it whenever the rows change,
@@ -441,10 +464,34 @@ fn render_grid(
     views::with_image_cache("list-grid-images", grid)
 }
 
-/// The body of a list view: its rows and detail pane, or its tiles.
-/// `links` opens the links of the detail pane's markdown; `still` (the desktop asks for
-/// reduced motion): the selection of tiles does not animate.
+/// The body of a list view: its filter bar, if it has filters, over its rows and detail
+/// pane, or over its tiles. `links` opens the links of the detail pane's markdown; `still`
+/// (the desktop asks for reduced motion): the selection of tiles does not animate.
 pub(crate) fn render(
+    instance: u64,
+    view: &ListView,
+    state: &ListState,
+    links: Rc<dyn LinkOpener>,
+    still: bool,
+    window: &mut Window,
+    cx: &mut Context<LauncherView>,
+) -> AnyElement {
+    let rows = render_rows(instance, view, state, links, still, window, cx);
+    let Some(bar) = filter_bar::render(instance, &view.filters, &state.bar_bounds, cx) else {
+        return rows;
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(bar)
+        .child(rows)
+        .into_any_element()
+}
+
+/// The rows and detail pane of a list view, or its tiles.
+fn render_rows(
     instance: u64,
     view: &ListView,
     state: &ListState,

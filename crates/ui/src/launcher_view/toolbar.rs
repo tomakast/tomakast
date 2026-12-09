@@ -1,8 +1,9 @@
-//! A compose pad's toolbar: a plain button runs as a pad action, a button with options
-//! opens its menu under it (the action panel, anchored), by a click or by its shortcut.
+//! The buttons of the top view: a compose pad's toolbar or a list's filter bar. A plain
+//! button runs as a pad action; a button with options opens its menu under it (the action
+//! panel, anchored), by a click or by its shortcut.
 
-use gpui_kit::{Context, KeyDownEvent, Pixels, Point, Window, point, px};
-use tomakast_core::{Action, View};
+use gpui_kit::{Bounds, Context, KeyDownEvent, Pixels, Point, Window, point, px};
+use tomakast_core::{Action, ToolbarButton, View};
 
 use super::LauncherView;
 use crate::shortcut;
@@ -16,9 +17,28 @@ const MENU_GAP: f32 = 4.;
 /// A menu is never shorter than this: with less room it moves up instead.
 const MENU_MIN_HEIGHT: f32 = 160.;
 
+/// The buttons of pushed view `entry`: a compose pad's toolbar (a sheet shows none), or a
+/// list's filter bar; `None` for the other views.
+fn buttons(entry: &StackEntry) -> Option<&[ToolbarButton]> {
+    match &entry.view {
+        View::Scratchpad(pad) if pad.output.is_some() => Some(&pad.toolbar),
+        View::List(list) => Some(&list.filters),
+        _ => None,
+    }
+}
+
+/// Where button `ix` of pushed view `entry` was painted last.
+fn painted(entry: &StackEntry, ix: usize) -> Option<Bounds<Pixels>> {
+    match &entry.state {
+        ViewState::Scratchpad(state) => state.toolbar_bounds(ix),
+        ViewState::List(state) => state.bar_bounds(ix),
+        _ => None,
+    }
+}
+
 impl LauncherView {
-    /// Button `ix` of the toolbar of pushed view `instance` was clicked (or its shortcut
-    /// pressed).
+    /// Button `ix` of the toolbar or filter bar of pushed view `instance` was clicked (or
+    /// its shortcut pressed).
     pub(crate) fn toolbar_clicked(
         &mut self,
         instance: u64,
@@ -26,14 +46,10 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(StackEntry {
-            view: View::Scratchpad(pad),
-            ..
-        }) = self.stack.get(instance)
-        else {
+        let Some(entry) = self.stack.get(instance) else {
             return;
         };
-        let Some(button) = pad.toolbar.get(ix).filter(|_| pad.output.is_some()) else {
+        let Some(button) = buttons(entry).and_then(|b| b.get(ix)) else {
             return;
         };
         // The click that ends the press which closed this button's menu.
@@ -53,8 +69,11 @@ impl LauncherView {
             return;
         }
         if button.options.is_empty() {
-            let (row_id, action_id) = (pad.id.0.clone(), button.id.clone());
-            self.run_row_action(instance, row_id, action_id, cx);
+            // A pad's plain button runs as a pad action; a list's filters all have menus.
+            if let View::Scratchpad(pad) = &entry.view {
+                let (row_id, action_id) = (pad.id.0.clone(), button.id.clone());
+                self.run_row_action(instance, row_id, action_id, cx);
+            }
             return;
         }
         let entries = button
@@ -78,14 +97,7 @@ impl LauncherView {
     /// button has not been painted.
     pub(crate) fn menu_place(&self, window: &Window) -> Option<MenuPlace> {
         let (instance, ix) = self.menu_button()?;
-        let StackEntry {
-            state: ViewState::Scratchpad(state),
-            ..
-        } = self.stack.get(instance)?
-        else {
-            return None;
-        };
-        let button = state.toolbar_bounds(ix)?;
+        let button = painted(self.stack.get(instance)?, ix)?;
         let anchor = point(button.left(), button.bottom() + px(MENU_GAP));
         let floor = window.viewport_size().height
             - px(theme::shadow_margin() + theme::FOOTER_HEIGHT + theme::POPOVER_MARGIN);
@@ -101,14 +113,9 @@ impl LauncherView {
         let PanelTarget::Toolbar { instance, button } = &self.panel.as_ref()?.target else {
             return None;
         };
-        let StackEntry {
-            view: View::Scratchpad(pad),
-            ..
-        } = self.stack.get(*instance)?
-        else {
-            return None;
-        };
-        let ix = pad.toolbar.iter().position(|b| &b.id == button)?;
+        let ix = buttons(self.stack.get(*instance)?)?
+            .iter()
+            .position(|b| &b.id == button)?;
         Some((*instance, ix))
     }
 
@@ -123,15 +130,11 @@ impl LauncherView {
         let Some((instance, ix)) = self.menu_button() else {
             return;
         };
-        let on_button = match self.stack.get(instance) {
-            Some(StackEntry {
-                state: ViewState::Scratchpad(state),
-                ..
-            }) => state
-                .toolbar_bounds(ix)
-                .is_some_and(|b| b.contains(&position)),
-            _ => false,
-        };
+        let on_button = self
+            .stack
+            .get(instance)
+            .and_then(|entry| painted(entry, ix))
+            .is_some_and(|b| b.contains(&position));
         self.menu_closed_by = match (&self.panel, on_button) {
             (Some(panel), true) => match &panel.target {
                 PanelTarget::Toolbar { instance, button } => Some((*instance, button.clone())),
@@ -143,7 +146,8 @@ impl LauncherView {
     }
 
     /// The toolbar button a pad action `action_id` on `target` stands for: the button of
-    /// the same id in that compose pad's toolbar.
+    /// the same id in that compose pad's toolbar. Not a list's: a row's action is the row's,
+    /// whatever its id.
     pub(crate) fn toolbar_button_named(
         &self,
         target: &PanelTarget,
@@ -164,19 +168,12 @@ impl LauncherView {
         Some((*instance, ix))
     }
 
-    /// The toolbar button of the compose pad on top whose shortcut `event` is.
+    /// The button of the top view (a compose pad's toolbar, a list's filter bar) whose
+    /// shortcut `event` is.
     pub(crate) fn toolbar_shortcut(&self, event: &KeyDownEvent) -> Option<(u64, usize)> {
-        let StackEntry {
-            instance,
-            view: View::Scratchpad(pad),
-            ..
-        } = self.stack.top()?
-        else {
-            return None;
-        };
-        pad.output.as_ref()?;
-        let as_actions: Vec<Action> = pad
-            .toolbar
+        let entry = self.stack.top()?;
+        let buttons = buttons(entry)?;
+        let as_actions: Vec<Action> = buttons
             .iter()
             .map(|b| Action {
                 id: b.id.clone(),
@@ -185,7 +182,121 @@ impl LauncherView {
             })
             .collect();
         let found = shortcut::find(&as_actions, &event.keystroke)?;
-        let ix = pad.toolbar.iter().position(|b| b.id == found.id)?;
-        Some((*instance, ix))
+        let ix = buttons.iter().position(|b| b.id == found.id)?;
+        Some((entry.instance, ix))
+    }
+}
+
+impl LauncherView {
+    /// Sends the choice of option `option_id` (or a picked folder's path) in the menu of
+    /// button `button` of pushed view `instance`. A list shows its next rows from the first
+    /// one. `false`, and nothing sent, while an action of the view is pending.
+    pub(crate) fn choose(
+        &mut self,
+        instance: u64,
+        option_id: String,
+        button: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.run_row_action(instance, option_id, button, cx) {
+            return false;
+        }
+        if let Some(StackEntry {
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.get_mut(instance)
+        {
+            state.reset_selection();
+        }
+        true
+    }
+
+    /// Opens the system folder dialog for button `button` of pushed view `instance`: the
+    /// folder picked is chosen as the button's option; cancel chooses nothing. The launcher
+    /// stays up while the dialog has the keyboard.
+    pub(crate) fn pick_folder(
+        &mut self,
+        instance: u64,
+        button: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.picking_folder = true;
+        #[cfg(target_os = "macos")]
+        let level = below_dialogs(window);
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match picked.await {
+                Ok(Ok(Some(mut folders))) => folders.pop(),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "the folder dialog failed");
+                    None
+                }
+                _ => None,
+            };
+            // Also when the window has gone: a flag left set would keep the launcher up
+            // for good.
+            let _ = this.update(cx, |this, _| this.picking_folder = false);
+            let _ = this.update_in(cx, |this, window, cx| {
+                #[cfg(target_os = "macos")]
+                restore_level(window, level);
+                this.folder_picked(instance, button, folder, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The folder dialog closed, with `folder` picked or none: the launcher takes the
+    /// keyboard back, and the folder's path is chosen.
+    fn folder_picked(
+        &mut self,
+        instance: u64,
+        button: String,
+        folder: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.activate_window();
+        if let Some(entry) = self.stack.top() {
+            entry.state.focus(window, cx);
+        }
+        let Some(folder) = folder else {
+            return;
+        };
+        let Some(path) = folder.to_str() else {
+            self.show_error_toast(format!("Can't search in {}", folder.display()), cx);
+            return;
+        };
+        self.choose(instance, path.to_string(), button, cx);
+    }
+}
+
+/// macOS: the launcher is a pop-up window, above the folder dialog, which would open behind
+/// it. It goes down to the normal level while the dialog is up; its level before.
+#[cfg(target_os = "macos")]
+fn below_dialogs(window: &Window) -> Option<isize> {
+    let (ns_window, _) = crate::quicklook::native(window)?;
+    // SAFETY: a live NSWindow, on the main thread.
+    unsafe {
+        let level: isize = objc2::msg_send![&*ns_window, level];
+        let _: () = objc2::msg_send![&*ns_window, setLevel: 0isize];
+        Some(level)
+    }
+}
+
+/// macOS: the launcher goes back to `level`, its level before the dialog.
+#[cfg(target_os = "macos")]
+fn restore_level(window: &Window, level: Option<isize>) {
+    let (Some(level), Some((ns_window, _))) = (level, crate::quicklook::native(window)) else {
+        return;
+    };
+    // SAFETY: a live NSWindow, on the main thread.
+    unsafe {
+        let _: () = objc2::msg_send![&*ns_window, setLevel: level];
     }
 }

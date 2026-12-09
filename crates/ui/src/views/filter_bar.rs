@@ -1,0 +1,183 @@
+//! Rows of buttons that open menus: a compose pad's toolbar, in its header
+//! ([`super::scratchpad::header_toolbar`]), and a list's filter bar, between the header and
+//! the rows ([`render`]). A click runs a button ([`LauncherView::toolbar_clicked`]); where
+//! each button was painted is kept, for its menu to hang under it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::{
+    AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div, prelude::FluentBuilder as _, px,
+};
+use tomakast_core::ToolbarButton;
+
+use crate::launcher_view::LauncherView;
+use crate::theme::{self, Palette};
+
+/// Where each button of a bar was painted last, by index; kept across frames, so that a menu
+/// open now hangs under its button as last painted.
+pub(crate) type ButtonBounds = Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>;
+
+/// A button's own horizontal padding: its icon starts this far in.
+pub(crate) const BUTTON_PADDING: f32 = 8.;
+/// The height of a button, and of its icon.
+pub(crate) const BUTTON_HEIGHT: f32 = 30.;
+const ICON_SIZE: f32 = 18.;
+/// The room between the buttons of a group.
+const BUTTON_GAP: f32 = 4.;
+
+/// Button `ix` of the bar of pushed view `instance`: its icon, its label and, with a menu, a
+/// chevron. Tinted, and marked selected for assistive technology, while `active`. `name` is
+/// what assistive technology reads. A button that `shrinks` cuts its label short when the
+/// row is too narrow.
+pub(crate) fn button(
+    instance: u64,
+    ix: usize,
+    button: &ToolbarButton,
+    name: SharedString,
+    shrinks: bool,
+    palette: &Palette,
+    cx: &mut Context<LauncherView>,
+) -> AnyElement {
+    let icon = button.icon.as_ref().map(|icon| {
+        crate::views::icon_element(
+            crate::icons::IconSpec {
+                icon: Some(icon),
+                monogram: &button.label,
+            },
+            ICON_SIZE,
+            palette,
+        )
+    });
+    let chevron = (!button.options.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .text_color(palette.muted)
+            .child("\u{25be}")
+    });
+    div()
+        .id(("toolbar-button", ix))
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_selected(button.active)
+        .test_support()
+        .flex_none()
+        .when(shrinks, |el| el.flex_shrink(1.))
+        .min_w_0()
+        .h(px(BUTTON_HEIGHT))
+        .px(px(BUTTON_PADDING))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(theme::ACTION_RADIUS))
+        .text_size(theme::text(theme::BODY_TEXT_SIZE))
+        .cursor_pointer()
+        .when(button.active, |el| el.bg(palette.selected))
+        .hover(|el| el.bg(palette.selected))
+        .on_click(cx.listener(move |host, _, window, cx| {
+            host.toolbar_clicked(instance, ix, window, cx);
+        }))
+        .children(icon)
+        .child(div().min_w_0().truncate().child(button.label.clone()))
+        .children(chevron)
+        .into_any_element()
+}
+
+/// A row of `buttons`, the first of them button `first` of its bar; where each is painted is
+/// kept in `bounds`.
+pub(crate) fn group(bounds: &ButtonBounds, first: usize, buttons: Vec<AnyElement>) -> Div {
+    let bounds = bounds.clone();
+    div()
+        .on_children_prepainted(move |children, _, _| {
+            let mut kept = bounds.borrow_mut();
+            for (i, b) in children.into_iter().enumerate() {
+                if let Some(slot) = kept.get_mut(first + i) {
+                    *slot = Some(b);
+                }
+            }
+        })
+        .flex()
+        .items_center()
+        .gap(px(BUTTON_GAP))
+        .children(buttons)
+}
+
+/// The filter bar of list `instance`: a button per filter, in a row over the list's width; a
+/// long label is cut short rather than pushing the last buttons out. `None` with no filters.
+pub(crate) fn render(
+    instance: u64,
+    filters: &[ToolbarButton],
+    bounds: &ButtonBounds,
+    cx: &mut Context<LauncherView>,
+) -> Option<AnyElement> {
+    if filters.is_empty() {
+        return None;
+    }
+    let palette = theme::palette(cx);
+    bounds.borrow_mut().resize(filters.len(), None);
+    let buttons = filters
+        .iter()
+        .enumerate()
+        .map(|(ix, filter)| {
+            let name = accessible_name(filter).into();
+            // Every button may shrink, so a long one truncates its label.
+            button(instance, ix, filter, name, true, &palette, cx)
+        })
+        .collect();
+    Some(
+        div()
+            .id("filter-bar")
+            .role(Role::Toolbar)
+            .aria_label("Filters")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .px(px(theme::VIEW_PADDING - BUTTON_PADDING))
+            .py(px(BAR_PADDING_Y))
+            .child(group(bounds, 0, buttons).w_full().min_w_0())
+            .into_any_element(),
+    )
+}
+
+/// The room above and below a filter bar's buttons.
+const BAR_PADDING_Y: f32 = 6.;
+
+/// What assistive technology reads for filter button `button`: the menu's name and its
+/// choice, "Where: Everywhere". The name is the button's id without its `filter-` prefix,
+/// capitalised, as the files screen names them (`filter-where`, …, `sort`); the core has no
+/// field for it.
+fn accessible_name(button: &ToolbarButton) -> String {
+    let id = button.id.strip_prefix("filter-").unwrap_or(&button.id);
+    let mut chars = id.chars();
+    let name: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return button.label.clone(),
+    };
+    format!("{name}: {}", button.label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(id: &str, label: &str) -> String {
+        accessible_name(&ToolbarButton {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            options: Vec::new(),
+            selected: None,
+            active: false,
+        })
+    }
+
+    #[test]
+    fn a_filter_is_read_as_its_menu_and_its_choice() {
+        assert_eq!(named("filter-where", "Everywhere"), "Where: Everywhere");
+        assert_eq!(named("sort", "Newest ↓"), "Sort: Newest ↓");
+        assert_eq!(named("", "Any"), "Any");
+    }
+}

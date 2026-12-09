@@ -2,6 +2,7 @@
 
 pub(crate) mod action_panel;
 pub(crate) mod detail;
+pub(crate) mod filter_bar;
 pub(crate) mod form;
 pub(crate) mod grid;
 pub(crate) mod growth;
@@ -31,7 +32,8 @@ use crate::theme::{self, Palette};
 
 /// UI state of a pushed view: what the view model does not hold.
 pub(crate) enum ViewState {
-    List(list::ListState),
+    /// Boxed: a list's state is far larger than the others'.
+    List(Box<list::ListState>),
     Grid(grid::GridState),
     Detail(detail::DetailState),
     Form(form::FormState),
@@ -47,7 +49,9 @@ impl ViewState {
         cx: &mut Context<LauncherView>,
     ) -> Self {
         match view {
-            View::List(list) => ViewState::List(list::ListState::new(instance, list, window, cx)),
+            View::List(list) => {
+                ViewState::List(Box::new(list::ListState::new(instance, list, window, cx)))
+            }
             View::Grid(_) => ViewState::Grid(grid::GridState::new(window, cx)),
             View::Detail(_) => ViewState::Detail(detail::DetailState::new(window, cx)),
             View::Form(form) => ViewState::Form(form::FormState::new(instance, form, window, cx)),

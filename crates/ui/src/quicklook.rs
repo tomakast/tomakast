@@ -146,7 +146,7 @@ fn launcher_view() -> Option<Retained<AnyObject>> {
 }
 
 /// The NSWindow and NSView of a GPUI window.
-fn native(window: &Window) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+pub(crate) fn native(window: &Window) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
     else {

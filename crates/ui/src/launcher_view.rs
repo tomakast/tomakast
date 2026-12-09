@@ -142,6 +142,9 @@ pub struct LauncherView {
     /// The toolbar button whose open menu a press on it just closed: the click that ends
     /// that press must not open the menu again.
     menu_closed_by: Option<(u64, String)>,
+    /// The system folder dialog of a filter's Choose Folder… is up: it has the keyboard,
+    /// and the launcher stays up under it.
+    picking_folder: bool,
     /// Item hotkeys: the table shown on rows and where the recorder sends changes.
     hotkeys: SharedHotkeys,
     /// The open hotkey recorder, in place of the panel; it has the focus and every key.
@@ -226,6 +229,7 @@ impl LauncherView {
             preview: None,
             preview_orphan: None,
             menu_closed_by: None,
+            picking_folder: false,
             busy_since: Default::default(),
             busy_end: Default::default(),
             hotkeys,
@@ -277,7 +281,7 @@ impl LauncherView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
-                if this.was_active && !active && !preview_has_keyboard() {
+                if this.was_active && !active && !preview_has_keyboard() && !this.picking_folder {
                     cx.defer(hide_launcher);
                 }
                 this.was_active = active;
@@ -715,7 +719,8 @@ impl LauncherView {
     /// revision rule in [`ViewStack::update`]). A reply of view `instance`
     /// updates that instance only; a root-action reply (`None`) updates the
     /// topmost view with the same id that this module instance pushed. The
-    /// selected row stays selected by id.
+    /// selected row stays selected by id, except at a list's first update after a filter
+    /// choice: that one selects the first row.
     pub(crate) fn update_view(
         &mut self,
         owner: (&str, u64),
@@ -762,8 +767,13 @@ impl LauncherView {
             match (&entry.view, &mut entry.state) {
                 (View::List(view), ViewState::List(state)) => {
                     let query = state.query(cx);
+                    // After a filter choice the new rows show from the first one.
+                    let keep = match state.take_reset_selection() {
+                        true => None,
+                        false => selected.as_deref(),
+                    };
                     state.reindex(view);
-                    state.refilter(view, &query, selected.as_deref());
+                    state.refilter(view, &query, keep);
                 }
                 (View::Grid(view), ViewState::Grid(state)) => {
                     state.reselect(view, selected.as_deref());
@@ -1725,10 +1735,15 @@ impl LauncherView {
                 cx.defer(move |cx| crate::open_settings_from_launcher(Some(page), cx));
             }
             PanelEntry::Choice { option, .. } => {
-                if let PanelTarget::Toolbar { instance, button } = target
-                    && !self.run_row_action(instance, option.id, button, cx)
-                {
-                    return;
+                if let PanelTarget::Toolbar { instance, button } = target {
+                    if option.picks_folder {
+                        self.close_panel(window, cx);
+                        self.pick_folder(instance, button, window, cx);
+                        return;
+                    }
+                    if !self.choose(instance, option.id, button, cx) {
+                        return;
+                    }
                 }
                 self.close_panel(window, cx);
             }
@@ -2225,12 +2240,13 @@ impl Render for LauncherView {
                 .unwrap_or_else(|| Self::view_header_content(entry));
                 let header = chrome::header(Some(title), content, busy, cx);
                 // Pictures have no captions: the footer names the selected one instead of
-                // the screen, and nothing when there is none.
+                // the screen. With none, it names the screen, whose title may say why it is
+                // empty.
                 let context = match (&entry.view, &entry.state) {
                     (View::List(view), ViewState::List(state)) if state.shows_pictures() => state
                         .selected_row(view)
                         .map(|row| row.title.clone())
-                        .unwrap_or_default(),
+                        .unwrap_or_else(|| self.footer_context(&entry.provider, title)),
                     _ => self.footer_context(&entry.provider, title),
                 };
                 (header, context, body)
