@@ -44,6 +44,17 @@ pub fn display_name(name: &OsStr) -> String {
         .collect()
 }
 
+/// A text in composed form (NFC), so a name written as `e` + U+0301 reads as `\u{e9}`. Text that
+/// is ASCII or already composed is borrowed.
+pub fn composed(text: &str) -> Cow<'_, str> {
+    use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+    if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
 /// The folder a path lies in, as text: `~/x/y` under `home`, the absolute path elsewhere.
 pub fn display_parent(path: &Path, home: &Path) -> String {
     let Some(parent) = path.parent() else {

@@ -10,6 +10,7 @@ use nucleo_matcher::chars::{normalize, to_lower_case};
 
 use crate::index::EntryView;
 use crate::kinds::{FileKind, kind_of_name};
+use crate::names::composed;
 
 const DAY: i64 = 86_400;
 const MB: u64 = 1_000_000;
@@ -267,7 +268,7 @@ pub(crate) fn strict_words(query: &str) -> Vec<String> {
     query
         .split(' ')
         .filter(|w| !w.is_empty())
-        .map(|w| w.chars().map(fold_char).collect())
+        .map(|w| composed(w).chars().map(fold_char).collect())
         .collect()
 }
 
@@ -279,7 +280,7 @@ fn is_separator(c: char) -> bool {
 /// (`_ - .` space, and `/ ›` in a parent path), at a lower-to-upper change and at a
 /// letter-digit change.
 pub(crate) fn part_starts(name: &str) -> Vec<usize> {
-    let chars: Vec<char> = name.chars().collect();
+    let chars: Vec<char> = composed(name).chars().collect();
     let mut starts = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
         if is_separator(c) {
@@ -305,8 +306,9 @@ pub(crate) fn part_starts(name: &str) -> Vec<usize> {
 /// in order (parts may be skipped). Words are folded (`strict_words`); the name is folded
 /// here. The caller tries each reading of the name.
 pub(crate) fn strict_match(words: &[String], name: &str) -> bool {
+    let name = composed(name);
     let folded: Vec<char> = name.chars().map(fold_char).collect();
-    let starts = part_starts(name);
+    let starts = part_starts(&name);
     words.iter().all(|w| {
         let w: Vec<char> = w.chars().collect();
         w.is_empty()

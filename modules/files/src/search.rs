@@ -28,7 +28,7 @@ use crate::filter::{
 };
 use crate::icloud::CloudRoot;
 use crate::index::{Entry, EntryId, FileIndex, NO_TIME};
-use crate::names::{Places, display_name, slashed};
+use crate::names::{Places, composed, display_name, slashed};
 use crate::shown_as_file;
 
 /// What lifts a result besides its match.
@@ -130,11 +130,12 @@ impl NameKeys {
     }
 }
 
-/// The text a name is matched as: its display name, borrowed when the name is clean.
+/// The text a name is matched as: its display name in composed form, borrowed when the name
+/// is clean and already composed.
 fn match_text(name: &OsStr) -> Cow<'_, str> {
     match name.to_str() {
-        Some(s) if !s.chars().any(is_hidden_char) => Cow::Borrowed(s),
-        _ => Cow::Owned(display_name(name)),
+        Some(s) if !s.chars().any(is_hidden_char) => composed(s),
+        _ => Cow::Owned(composed(&display_name(name)).into_owned()),
     }
 }
 
@@ -459,7 +460,8 @@ fn run(
     if limit == 0 {
         return Vec::new();
     }
-    let (parent_part, name_part) = split(query);
+    let query = composed(query);
+    let (parent_part, name_part) = split(&query);
     let blank = parent_part.is_none() && name_part.trim().is_empty();
     if blank && ctx.is_none() {
         return recent(index, limit, signals);
@@ -1456,6 +1458,50 @@ mod tests {
             ..f
         };
         assert_eq!(names(&idx, "", &oldest), ["a.pdf", "d.pdf", "b.pdf"]);
+    }
+
+    #[test]
+    fn nfd_name_found_by_composed_query() {
+        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/Cafe\u{301}.txt", 100)]);
+        let f = Filters::default();
+        assert_eq!(names(&idx, "caf\u{e9}", &f), ["Cafe\u{301}.txt"]);
+        assert_eq!(names(&idx, "cafe", &f), ["Cafe\u{301}.txt"]);
+    }
+
+    #[test]
+    fn composed_name_found_by_nfd_query() {
+        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/Caf\u{e9}.txt", 100)]);
+        let f = Filters::default();
+        assert_eq!(names(&idx, "cafe\u{301}", &f), ["Caf\u{e9}.txt"]);
+        assert_eq!(
+            names(&idx, "cafe\u{301}", &sorted(SortKey::Date, false)),
+            ["Caf\u{e9}.txt"]
+        );
+    }
+
+    #[test]
+    fn nfd_cyrillic_short_i() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file(
+                "/r/\u{41e}\u{442}\u{447}\u{451}\u{442}_\u{438}\u{306}\u{43e}\u{434}.pdf",
+                100,
+            ),
+        ]);
+        let q = "\u{439}\u{43e}\u{434}";
+        assert_eq!(names(&idx, q, &Filters::default()).len(), 1);
+        assert_eq!(names(&idx, q, &sorted(SortKey::Date, false)).len(), 1);
+    }
+
+    #[test]
+    fn nfd_name_strict_part_starts() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            file("/r/Cafe\u{301}Menu.pdf", 100),
+        ]);
+        let f = sorted(SortKey::Date, false);
+        assert_eq!(names(&idx, "cm", &f), ["Cafe\u{301}Menu.pdf"]);
+        assert_eq!(names(&idx, "menu", &f), ["Cafe\u{301}Menu.pdf"]);
     }
 
     #[test]
