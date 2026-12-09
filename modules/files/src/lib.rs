@@ -2907,11 +2907,6 @@ mod tests {
             view.filters.iter().find(|b| b.id == id).unwrap()
         }
 
-        fn option_title<'a>(view: &'a ListView, id: &str, option: &str) -> &'a str {
-            let b = button(view, id);
-            &b.options.iter().find(|o| o.id == option).unwrap().title
-        }
-
         fn labels(view: &ListView) -> Vec<&str> {
             view.filters.iter().map(|b| b.label.as_str()).collect()
         }
@@ -3022,10 +3017,10 @@ mod tests {
                     .unwrap()
             };
 
-            let newest = module.pick(screen::SORT, "sort:date");
+            let newest = module.pick(screen::SORT, "sort:newest");
             assert_eq!(button(&newest, screen::SORT).label, "Newest ↓");
             assert!(at(&newest, &new) < at(&newest, &old));
-            let oldest = module.pick(screen::SORT, "sort:date");
+            let oldest = module.pick(screen::SORT, "sort:newest");
             assert_eq!(button(&oldest, screen::SORT).label, "Oldest ↑");
             assert!(at(&oldest, &old) < at(&oldest, &new));
             assert_eq!(oldest.revision, 1);
@@ -3041,30 +3036,22 @@ mod tests {
             let fire = env.touch("fire.txt");
             let mut module = env.start(&fire);
             module.push_screen();
+            let marked = |view: &ListView| button(view, screen::DATE).selected.clone();
 
-            let created = module.pick(screen::DATE, "date:switch");
+            let created = module.pick(screen::DATE, "date:created");
             assert_eq!(button(&created, screen::DATE).label, "Created: Any time");
             assert!(button(&created, screen::DATE).active);
-            assert_eq!(
-                option_title(&created, screen::DATE, "date:switch"),
-                "Use Modified date"
-            );
-            let modified = module.pick(screen::DATE, "date:switch");
+            assert_eq!(marked(&created).as_deref(), Some("date:created"));
+            let modified = module.pick(screen::DATE, "date:modified");
             assert_eq!(button(&modified, screen::DATE).label, "Any time");
             assert!(!button(&modified, screen::DATE).active);
-            assert_eq!(
-                option_title(&modified, screen::DATE, "date:switch"),
-                "Use Created date"
-            );
+            assert_eq!(marked(&modified).as_deref(), Some("date:modified"));
             // A range keeps the switch, and the switch keeps the range.
-            module.pick(screen::DATE, "date:switch");
+            module.pick(screen::DATE, "date:created");
             let week = module.pick(screen::DATE, "date:7");
             assert_eq!(button(&week, screen::DATE).label, "Created: Last 7 days");
-            assert_eq!(
-                button(&week, screen::DATE).selected.as_deref(),
-                Some("date:7")
-            );
-            let back = module.pick(screen::DATE, "date:switch");
+            assert_eq!(marked(&week).as_deref(), Some("date:created"));
+            let back = module.pick(screen::DATE, "date:modified");
             assert_eq!(button(&back, screen::DATE).label, "Last 7 days");
         }
 
@@ -3107,9 +3094,10 @@ mod tests {
             assert_eq!(env.wakes.load(Ordering::SeqCst), wakes + 1);
             let until = module.refreshed();
             assert_eq!(button(&until, screen::DATE).label, "Until 14 Nov");
+            // The menu marks the Modified/Created switch; the range shows in the label.
             assert_eq!(
                 button(&until, screen::DATE).selected.as_deref(),
-                Some("date:custom")
+                Some("date:modified")
             );
             assert_eq!(row_ids(&until), [local(&old)]);
 
@@ -3492,9 +3480,9 @@ mod tests {
             let now = (module.clock)();
             let modified = modified_label(later, now, &chrono::Local);
 
-            let by_size = module.pick(screen::SORT, "sort:size");
+            let by_size = module.pick(screen::SORT, "sort:largest");
             assert_eq!(accessory(&by_size), [Accessory::Text("3.4 MB".into())]);
-            let by_date = module.pick(screen::SORT, "sort:date");
+            let by_date = module.pick(screen::SORT, "sort:newest");
             assert_eq!(accessory(&by_date), [Accessory::Text(modified.clone())]);
             let by_name = module.pick(screen::SORT, "sort:name");
             assert_eq!(accessory(&by_name), [Accessory::Text(modified.clone())]);
@@ -3504,8 +3492,8 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .read(|i| i.entry(i.id_of(&photo).unwrap()).created);
-            module.pick(screen::DATE, "date:switch");
-            let by_created = module.pick(screen::SORT, "sort:date");
+            module.pick(screen::DATE, "date:created");
+            let by_created = module.pick(screen::SORT, "sort:newest");
             let expected = created.map_or(Vec::new(), |t| {
                 vec![Accessory::Text(modified_label(t, now, &chrono::Local))]
             });

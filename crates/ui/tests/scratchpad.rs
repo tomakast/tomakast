@@ -920,6 +920,7 @@ fn pad_action_sends_the_waiting_edit_first(cx: &mut TestAppContext) {
 fn option(id: &str, title: &str, native: &str, russian: &str) -> MenuOption {
     MenuOption {
         picks_folder: false,
+        keeps_open: false,
         id: id.into(),
         title: title.into(),
         subtitle: Some(native.into()),

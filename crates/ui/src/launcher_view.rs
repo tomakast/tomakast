@@ -784,6 +784,21 @@ impl LauncherView {
                 _ => {}
             }
         }
+        // A menu of the view left open (a switch was chosen) marks the option now current.
+        if let Some(panel) = &mut self.panel
+            && let PanelTarget::Toolbar {
+                instance: open,
+                button,
+            } = &panel.target
+            && *open == instance
+            && let Some(StackEntry {
+                view: View::List(list),
+                ..
+            }) = self.stack.get(instance)
+            && let Some(b) = list.filters.iter().find(|b| &b.id == button)
+        {
+            panel.mark_current(b.selected.as_deref());
+        }
         cx.notify();
     }
 
@@ -1756,6 +1771,10 @@ impl LauncherView {
                         return;
                     }
                     if !self.choose(instance, option.id, button, cx) {
+                        return;
+                    }
+                    // A switch: the menu stays, and the reply moves its mark.
+                    if option.keeps_open {
                         return;
                     }
                 }

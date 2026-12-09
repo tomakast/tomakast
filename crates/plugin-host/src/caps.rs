@@ -1021,6 +1021,7 @@ mod tests {
     fn option(id: &str) -> tomakast_core::MenuOption {
         tomakast_core::MenuOption {
             picks_folder: false,
+            keeps_open: false,
             id: id.into(),
             title: "Option".into(),
             subtitle: None,

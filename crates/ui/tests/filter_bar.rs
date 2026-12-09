@@ -86,6 +86,7 @@ fn option(id: &str, title: &str) -> MenuOption {
         icon: None,
         keywords: Vec::new(),
         picks_folder: false,
+        keeps_open: false,
     }
 }
 
@@ -824,4 +825,104 @@ fn a_refresh_under_a_range_form_does_not_use_up_the_reset(cx: &mut TestAppContex
     wake(&ctx, 2);
     deliver(cx, &core);
     assert_eq!(enter(cx, &core, &events), "r5", "the range's first row");
+}
+
+/// The module state of [`choosing_the_date_switch_keeps_the_menu_open`]: Created chosen.
+static CREATED: AtomicBool = AtomicBool::new(false);
+
+/// The bar with a Modified/Created switch at the top of the Date menu, marked as set.
+fn switch_list() -> ListView {
+    let mut view = list(ListLayout::Rows, bar());
+    let switch = |id: &str, title: &str| MenuOption {
+        keeps_open: true,
+        ..option(id, title)
+    };
+    let date = &mut view.filters[2];
+    date.options.splice(
+        0..0,
+        [
+            switch("date:modified", "Modified"),
+            switch("date:created", "Created"),
+        ],
+    );
+    let created = CREATED.load(Ordering::SeqCst);
+    date.selected = Some(
+        if created {
+            "date:created"
+        } else {
+            "date:modified"
+        }
+        .into(),
+    );
+    date.label = if created {
+        "Created: Any time"
+    } else {
+        "Any time"
+    }
+    .into();
+    view
+}
+
+fn push_switch() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::PushView(View::List(switch_list()))])
+}
+
+fn switch_on_event(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    let ViewEvent::ActionChosen { row_id, .. } = event else {
+        return Ok(vec![]);
+    };
+    match row_id.as_str() {
+        "date:created" => CREATED.store(true, Ordering::SeqCst),
+        "date:modified" => CREATED.store(false, Ordering::SeqCst),
+        _ => {}
+    }
+    let mut update = switch_list();
+    update.id = view.clone();
+    Ok(vec![Effect::UpdateView(View::List(update))])
+}
+
+/// Which rows of the open menu show the check mark.
+fn marked(cx: &mut TestAppContext) -> Vec<usize> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        (0..10)
+            .filter(|&ix| window.try_find(("action-current", ix)).is_some())
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The Modified/Created switch flips with one key and leaves the Date menu open, its mark on
+/// the date now chosen.
+#[gpui_kit::test]
+fn choosing_the_date_switch_keeps_the_menu_open(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_switch).with_view_events(switch_on_event);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press_mod(cx, "3");
+    assert_eq!(&menu_rows(cx)[..2], ["Modified", "Created"]);
+    assert_eq!(marked(cx), [0]);
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events),
+        [action_chosen("date:created", "filter-date")]
+    );
+    assert!(exists(cx, "action-panel"), "the menu stays open");
+    assert_eq!(marked(cx), [1], "Created is now the current one");
+    assert_eq!(button(cx, 2).label(), Some("Date: Created: Any time"));
+    // The same key flips it back.
+    press(cx, "up");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert!(exists(cx, "action-panel"));
+    assert_eq!(marked(cx), [0]);
+    // An ordinary option still closes the menu.
+    press(cx, "down");
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert!(!exists(cx, "action-panel"));
 }

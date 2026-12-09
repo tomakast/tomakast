@@ -314,6 +314,16 @@ impl ActionPanel {
         self.scroll_pending.set(true);
     }
 
+    /// A toolbar menu left open while its button changed (a choice that keeps it open): the
+    /// check mark moves to the option now `selected`.
+    pub(crate) fn mark_current(&mut self, selected: Option<&str>) {
+        for entry in &mut self.entries {
+            if let PanelEntry::Choice { option, current } = entry {
+                *current = selected == Some(option.id.as_str());
+            }
+        }
+    }
+
     /// Selects row `ix` of those the filter shows; `false`, and nothing
     /// changes, when there is no such row.
     pub(crate) fn select(&mut self, ix: usize) -> bool {

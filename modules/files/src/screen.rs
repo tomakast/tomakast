@@ -92,11 +92,47 @@ const SIZES: [(&str, &str, SizeFilter); 5] = [
     ("gt1g", "Over 1 GB", SizeFilter::Over1G),
 ];
 
-const SORTS: [(&str, &str, SortKey); 4] = [
-    ("relevance", "Relevance", SortKey::Relevance),
-    ("date", "Date", SortKey::Date),
-    ("name", "Name", SortKey::Name),
-    ("size", "Size", SortKey::Size),
+/// The Sort menu: Newest and Oldest are the date key either way round; Name and Largest
+/// turn round when chosen again.
+const SORTS: [(&str, &str, Sort); 5] = [
+    ("relevance", "Relevance", sort(SortKey::Relevance, false)),
+    ("newest", "Newest", sort(SortKey::Date, false)),
+    ("oldest", "Oldest", sort(SortKey::Date, true)),
+    ("name", "Name", sort(SortKey::Name, false)),
+    ("largest", "Largest", sort(SortKey::Size, false)),
+];
+
+/// What the Sort menu's options are also found by.
+fn sort_keywords(id: &str) -> &'static [&'static str] {
+    match id {
+        "newest" => &["date", "recent", "latest"],
+        "oldest" => &["date", "earliest"],
+        "name" => &["alphabetical", "a-z"],
+        "largest" => &["size", "biggest", "smallest"],
+        _ => &[],
+    }
+}
+
+const fn sort(key: SortKey, reversed: bool) -> Sort {
+    Sort { key, reversed }
+}
+
+/// The Sort menu's option that shows `s` as current: Oldest for the date key turned round,
+/// Name and Largest either way.
+fn sort_id(s: Sort) -> &'static str {
+    match (s.key, s.reversed) {
+        (SortKey::Relevance, _) => "relevance",
+        (SortKey::Date, false) => "newest",
+        (SortKey::Date, true) => "oldest",
+        (SortKey::Name, _) => "name",
+        (SortKey::Size, _) => "largest",
+    }
+}
+
+/// The Date menu's switch, at its top: which date the filter and a date sort read.
+const DATE_FIELDS: [(&str, &str, DateField); 2] = [
+    ("modified", "Modified", DateField::Modified),
+    ("created", "Created", DateField::Created),
 ];
 
 fn option(id: String, title: &str) -> MenuOption {
@@ -107,6 +143,7 @@ fn option(id: String, title: &str) -> MenuOption {
         icon: None,
         keywords: Vec::new(),
         picks_folder: false,
+        keeps_open: false,
     }
 }
 
@@ -171,19 +208,18 @@ pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
             .map(|(id, _, _)| format!("kind:{id}")),
     };
 
-    let mut dates = options("date", &DATES);
+    // The switch first: choosing it flips it with the menu left open. It is the option the
+    // menu marks; the range shows in the button's label.
+    let mut dates: Vec<MenuOption> = options("date", &DATE_FIELDS)
+        .into_iter()
+        .map(|o| MenuOption {
+            keeps_open: true,
+            ..o
+        })
+        .collect();
+    dates.extend(options("date", &DATES));
     dates.push(option("date:custom".into(), "Custom range…"));
-    dates.push(option(
-        "date:switch".into(),
-        match f.date.field {
-            DateField::Modified => "Use Created date",
-            DateField::Created => "Use Modified date",
-        },
-    ));
-    let date = match n.date.range {
-        DateRange::Custom { .. } => Some("date:custom".to_string()),
-        range => chosen("date", &DATES, &range),
-    };
+    let date = chosen("date", &DATE_FIELDS, &f.date.field);
 
     let mut sizes = options("size", &SIZES);
     sizes.push(option("size:custom".into(), "Custom range…"));
@@ -192,7 +228,7 @@ pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
         size => chosen("size", &SIZES, &size),
     };
 
-    let sort = chosen("sort", &SORTS, &f.sort.key);
+    let sort = Some(format!("sort:{}", sort_id(f.sort)));
 
     let button = |id: &str, which: Button, key: u8, options, selected, active| ToolbarButton {
         id: id.to_string(),
@@ -235,7 +271,13 @@ pub(crate) fn bar(f: &Filters, choices: &WhereChoices) -> Vec<ToolbarButton> {
 }
 
 fn sort_options() -> Vec<MenuOption> {
-    options("sort", &SORTS)
+    SORTS
+        .iter()
+        .map(|(id, title, _)| MenuOption {
+            keywords: sort_keywords(id).iter().map(|k| k.to_string()).collect(),
+            ..option(format!("sort:{id}"), title)
+        })
+        .collect()
 }
 
 /// What choosing `option` in the menu of `button` does to `f`; `None` for an option that is
@@ -278,13 +320,10 @@ pub(crate) fn choose(
         }
         DATE => match option.strip_prefix("date:")? {
             "custom" => return Some(Choice::DateForm),
-            "switch" => {
-                f.date.field = match f.date.field {
-                    DateField::Modified => DateField::Created,
-                    DateField::Created => DateField::Modified,
-                }
-            }
-            id => f.date.range = DATES.iter().find(|(k, _, _)| *k == id)?.2,
+            id => match DATE_FIELDS.iter().find(|(k, _, _)| *k == id) {
+                Some((_, _, field)) => f.date.field = *field,
+                None => f.date.range = DATES.iter().find(|(k, _, _)| *k == id)?.2,
+            },
         },
         SIZE => match option.strip_prefix("size:")? {
             "custom" => return Some(Choice::SizeForm),
@@ -292,11 +331,16 @@ pub(crate) fn choose(
         },
         SORT => {
             let id = option.strip_prefix("sort:")?;
-            let key = SORTS.iter().find(|(k, _, _)| *k == id)?.2;
-            // The current key again turns it round; Relevance has no direction.
-            f.sort = Sort {
-                key,
-                reversed: key == f.sort.key && key != SortKey::Relevance && !f.sort.reversed,
+            let chosen = SORTS.iter().find(|(k, _, _)| *k == id)?.2;
+            // The current option again turns it round (Newest to Oldest and back, Name to
+            // Z–A, Largest to smallest first); Relevance has no direction.
+            f.sort = if id == sort_id(f.sort) && chosen.key != SortKey::Relevance {
+                Sort {
+                    reversed: !f.sort.reversed,
+                    ..f.sort
+                }
+            } else {
+                chosen
             };
         }
         _ => return None,
@@ -727,7 +771,7 @@ mod tests {
             [
                 Some("where:everywhere"),
                 Some("kind:any"),
-                Some("date:any"),
+                Some("date:modified"),
                 Some("size:any"),
                 Some("sort:relevance")
             ]
@@ -778,15 +822,24 @@ mod tests {
         assert_eq!(
             options(2),
             [
+                ("date:modified", "Modified"),
+                ("date:created", "Created"),
                 ("date:any", "Any time"),
                 ("date:today", "Today"),
                 ("date:7", "Last 7 days"),
                 ("date:30", "Last 30 days"),
                 ("date:year", "This year"),
                 ("date:custom", "Custom range…"),
-                ("date:switch", "Use Created date")
             ]
         );
+        // Only the switch leaves the menu open.
+        let open: Vec<&str> = buttons
+            .iter()
+            .flat_map(|b| &b.options)
+            .filter(|o| o.keeps_open)
+            .map(|o| o.id.as_str())
+            .collect();
+        assert_eq!(open, ["date:modified", "date:created"]);
         assert_eq!(
             options(3),
             [
@@ -802,11 +855,90 @@ mod tests {
             options(4),
             [
                 ("sort:relevance", "Relevance"),
-                ("sort:date", "Date"),
+                ("sort:newest", "Newest"),
+                ("sort:oldest", "Oldest"),
                 ("sort:name", "Name"),
-                ("sort:size", "Size")
+                ("sort:largest", "Largest")
             ]
         );
+    }
+
+    /// The Sort menu as the spec gives it: Newest and Oldest are the date key either way
+    /// round, the current option again turns it round, and the menu marks the option the
+    /// sort is at.
+    #[test]
+    fn sort_menu_chooses_and_reverses() {
+        let pick = |f: &Filters, id: &str| -> Filters {
+            match choose(f, SORT, id, &WhereChoices::default()) {
+                Some(Choice::Set(f)) => f,
+                other => panic!("{id}: {other:?}"),
+            }
+        };
+        let shown = |f: &Filters| {
+            let b = &bar(f, &WhereChoices::default())[4];
+            (b.label.clone(), b.selected.clone().unwrap())
+        };
+        let steps = [
+            ("sort:newest", "Newest ↓", "sort:newest"),
+            ("sort:newest", "Oldest ↑", "sort:oldest"),
+            ("sort:oldest", "Newest ↓", "sort:newest"),
+            ("sort:oldest", "Oldest ↑", "sort:oldest"),
+            ("sort:name", "Name A–Z", "sort:name"),
+            ("sort:name", "Name Z–A", "sort:name"),
+            ("sort:largest", "Largest ↓", "sort:largest"),
+            ("sort:largest", "Smallest ↑", "sort:largest"),
+            ("sort:largest", "Largest ↓", "sort:largest"),
+            ("sort:newest", "Newest ↓", "sort:newest"),
+            ("sort:relevance", "Relevance", "sort:relevance"),
+            ("sort:relevance", "Relevance", "sort:relevance"),
+        ];
+        let mut f = Filters::default();
+        for (id, label, selected) in steps {
+            f = pick(&f, id);
+            assert_eq!(shown(&f), (label.to_string(), selected.to_string()), "{id}");
+        }
+        assert_eq!(f.sort, Sort::default());
+        // The menu's filter finds them by their titles, and by what they sort by.
+        let menu = sort_options();
+        let found = |text: &str| -> Vec<&str> {
+            menu.iter()
+                .filter(|o| {
+                    std::iter::once(&o.title)
+                        .chain(&o.keywords)
+                        .any(|t| t.to_lowercase().contains(text))
+                })
+                .map(|o| o.id.as_str())
+                .collect()
+        };
+        assert_eq!(found("new"), ["sort:newest"]);
+        assert_eq!(found("old"), ["sort:oldest"]);
+        assert_eq!(found("lar"), ["sort:largest"]);
+        assert_eq!(found("size"), ["sort:largest"]);
+    }
+
+    /// The switch at the top of the Date menu chooses the date, keeps the range, and is the
+    /// option the menu marks.
+    #[test]
+    fn date_switch_is_a_pair_marked_as_current() {
+        let pick = |f: &Filters, id: &str| -> Filters {
+            match choose(f, DATE, id, &WhereChoices::default()) {
+                Some(Choice::Set(f)) => f,
+                other => panic!("{id}: {other:?}"),
+            }
+        };
+        let date = |f: &Filters| bar(f, &WhereChoices::default())[2].clone();
+        let week = pick(&Filters::default(), "date:7");
+        assert_eq!(date(&week).selected.as_deref(), Some("date:modified"));
+        let created = pick(&week, "date:created");
+        assert_eq!(created.date.field, DateField::Created);
+        assert_eq!(created.date.range, DateRange::Last7);
+        assert_eq!(date(&created).label, "Created: Last 7 days");
+        assert_eq!(date(&created).selected.as_deref(), Some("date:created"));
+        // Chosen again it stays.
+        assert_eq!(pick(&created, "date:created"), created);
+        let back = pick(&created, "date:modified");
+        assert_eq!(back, week);
+        assert!(choose(&week, DATE, "date:switch", &WhereChoices::default()).is_none());
     }
 
     #[test]

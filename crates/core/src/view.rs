@@ -254,6 +254,9 @@ pub struct MenuOption {
     /// Choosing it opens the system folder dialog; the chosen folder's path is sent as the
     /// row id instead of the option's id. Cancel sends nothing.
     pub picks_folder: bool,
+    /// Choosing it leaves the menu open, showing the button's options as the reply sets
+    /// them: a switch the user may flip and then choose on. Internal, like `picks_folder`.
+    pub keeps_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
