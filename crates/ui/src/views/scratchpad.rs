@@ -617,7 +617,7 @@ pub(crate) fn header_toolbar(
     let mut button = |ix: usize| {
         let button = &view.toolbar[ix];
         let name = button.label.clone().into();
-        filter_bar::button(instance, ix, button, name, false, &palette, cx)
+        filter_bar::button(instance, ix, button, name, false, false, &palette, cx)
     };
     // A group of buttons `range`, its painted bounds kept by button.
     let mut group = |range: std::ops::Range<usize>| {

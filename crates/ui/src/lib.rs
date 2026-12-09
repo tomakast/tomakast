@@ -69,7 +69,7 @@ pub use theme::set_theme_preference;
 pub use views::preview::set_preview_overlay;
 pub use window::LauncherController;
 
-use launcher_view::{KEY_CONTEXT, ROOT_KEY_CONTEXT};
+use launcher_view::{BAR_KEY_CONTEXT, KEY_CONTEXT, ROOT_KEY_CONTEXT};
 
 /// Sizes of the theme the integration tests measure the windows against.
 #[doc(hidden)]
@@ -151,8 +151,9 @@ const PREVIEW_KEYS: &[&str] = if cfg!(any(target_os = "macos", target_os = "linu
 
 /// The keys that move between form fields; the form view handles them
 /// itself, and action shortcuts may not take them either. On the root list
-/// they move through the widget strip, bound in [`ROOT_KEY_CONTEXT`] only, so
-/// a form keeps its own.
+/// they move through the widget strip, bound in [`ROOT_KEY_CONTEXT`], and on a
+/// list with filters onto its filter bar, in [`BAR_KEY_CONTEXT`]; only there,
+/// so a form keeps its own.
 const FORM_FOCUS_KEYS: [&str; 2] = ["tab", "shift-tab"];
 
 /// Initializes GPUI Kit and binds the launcher keys. Call it once, instead of
@@ -209,9 +210,12 @@ pub fn init(cx: &mut App) {
     set_preview_overlay(cx);
     let [tab, shift_tab] = FORM_FOCUS_KEYS;
     let root = Some(ROOT_KEY_CONTEXT);
+    let bar = Some(BAR_KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new(tab, StripNext, root),
         KeyBinding::new(shift_tab, StripPrev, root),
+        KeyBinding::new(tab, StripNext, bar),
+        KeyBinding::new(shift_tab, StripPrev, bar),
     ]);
 }
 

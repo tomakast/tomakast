@@ -1003,3 +1003,120 @@ fn a_choice_that_changes_nothing_resets_nothing_later(cx: &mut TestAppContext) {
     assert_eq!(button(cx, 0).label(), Some("Where: Elsewhere"));
     assert_eq!(enter(cx, &core, &events), "r2", "the selection stays");
 }
+
+/// The filter button that shows the keyboard's focus ring, if any.
+fn ring(cx: &mut TestAppContext) -> Option<usize> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        (0..5).find(|&ix| window.try_find(("toolbar-button-focus", ix)).is_some())
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn tab_walks_the_bar_and_its_keys_open_the_menus(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    assert_eq!(ring(cx), None, "the keys start in the field");
+    press(cx, "tab");
+    assert_eq!(ring(cx), Some(0));
+    press(cx, "right");
+    assert_eq!(ring(cx), Some(1));
+    // Enter opens the focused button's menu; Esc closes it and the focus stays.
+    press(cx, "enter");
+    assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
+    press(cx, "escape");
+    assert!(!exists(cx, "action-panel"));
+    assert_eq!(ring(cx), Some(1));
+    // Space opens it too, even with the field empty (no preview), and so does Down.
+    press(cx, "space");
+    assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
+    press(cx, "escape");
+    press(cx, "down");
+    assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
+    // A choice keeps the focus on its button.
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(
+        chosen(&events),
+        [action_chosen("kind:folder", "filter-kind")]
+    );
+    assert_eq!(ring(cx), Some(1));
+    // The ends of the bar hold, and a shortcut moves the focus to its button.
+    for _ in 0..6 {
+        press(cx, "tab");
+    }
+    assert_eq!(ring(cx), Some(4));
+    press_mod(cx, "3");
+    press(cx, "escape");
+    assert_eq!(ring(cx), Some(2));
+    press(cx, "left");
+    press(cx, "left");
+    press(cx, "left");
+    assert_eq!(ring(cx), Some(0));
+    // Off the first button, Shift+Tab is back in the field, where Enter opens the row.
+    press(cx, "shift-tab");
+    assert_eq!(ring(cx), None);
+    enter(cx, &core, &events);
+    assert!(!exists(cx, "action-panel"));
+}
+
+#[gpui_kit::test]
+fn escape_up_typing_and_the_mouse_leave_the_bar(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    press(cx, "tab");
+    press(cx, "escape");
+    assert_eq!(ring(cx), None);
+    assert!(exists(cx, "filter-bar"), "Esc leaves the bar, not the list");
+    press(cx, "tab");
+    press(cx, "up");
+    assert_eq!(ring(cx), None);
+    press(cx, "tab");
+    type_text(cx, "a");
+    assert_eq!(ring(cx), None);
+    assert!(!exists(cx, "action-panel"), "typing goes to the field");
+    press(cx, "tab");
+    click(cx, ("toolbar-button", 3));
+    assert_eq!(ring(cx), None);
+}
+
+#[gpui_kit::test]
+fn a_menu_shows_the_shortcut_of_its_button(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_filtered).with_view_events(nothing),
+    );
+    press_mod(cx, "2");
+    let w = window(cx);
+    let label = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find(("action-keys", usize::MAX))
+                .label()
+                .map(str::to_string)
+        })
+        .unwrap();
+    let expected = if cfg!(target_os = "macos") {
+        "⌘+2"
+    } else {
+        "Ctrl+2"
+    };
+    assert_eq!(label.as_deref(), Some(expected));
+}
+
+#[gpui_kit::test]
+fn tab_leaves_a_list_without_filters_alone(cx: &mut TestAppContext) {
+    pushed(
+        cx,
+        FakeModule::new(items(), push_plain).with_view_events(nothing),
+    );
+    press(cx, "tab");
+    assert_eq!(ring(cx), None);
+}

@@ -32,6 +32,7 @@ use crate::strip::{self, CanvasPaintBudget, StripState};
 use crate::theme;
 use crate::toast::ToastBar;
 use crate::views::action_panel::{ActionPanel, PanelEntry, PanelTarget};
+use crate::views::filter_bar::BarKey;
 use crate::views::form::FormState;
 use crate::views::hotkey_recorder::{HotkeyRecorder, RecorderStep};
 use crate::views::scratchpad::TEXT_DEBOUNCE;
@@ -69,6 +70,9 @@ pub(crate) const KEY_CONTEXT: &str = "Launcher";
 /// Key context of the launcher view on the root list with no panel open:
 /// Tab and Shift+Tab move through the widget strip there.
 pub(crate) const ROOT_KEY_CONTEXT: &str = "LauncherRoot";
+/// Key context of the launcher view on a list with a filter bar and no panel open: Tab and
+/// Shift+Tab move onto and along the bar.
+pub(crate) const BAR_KEY_CONTEXT: &str = "LauncherBar";
 const PLACEHOLDER: &str = "Search apps and commands…";
 /// Dev-only: pre-fills the root query on show (see the crate docs).
 const DEV_QUERY_ENV: &str = "TOMAKAST_DEV_QUERY";
@@ -965,6 +969,8 @@ impl LauncherView {
         let (View::List(view), ViewState::List(state)) = (&entry.view, &mut entry.state) else {
             return;
         };
+        // Typing is the field's: the keyboard leaves the filter bar.
+        state.set_bar_focus(None);
         let text = state.query(cx);
         state.refilter(view, &text, None);
         if view.search == SearchMode::Module {
@@ -1100,6 +1106,9 @@ impl LauncherView {
             cx.notify();
             return;
         }
+        if self.bar_key(BarKey::Up, window, cx) {
+            return;
+        }
         if !self.recalled_tile() && self.strip_key(Key::Up, "up", window, cx) != Outcome::Unhandled
         {
             return;
@@ -1130,6 +1139,9 @@ impl LauncherView {
         if let Some(panel) = &mut self.panel {
             panel.select_next();
             cx.notify();
+            return;
+        }
+        if self.bar_key(BarKey::Down, window, cx) {
             return;
         }
         if !self.recalled_tile()
@@ -1191,7 +1203,8 @@ impl LauncherView {
     /// [`Self::field_left`]). Elsewhere they are not the launcher's: they go
     /// on to the text field that has the focus.
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Left, window, cx)
+            || self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
             || self.grid_list_step(false, cx)
         {
             return;
@@ -1210,7 +1223,8 @@ impl LauncherView {
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        if self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Right, window, cx)
+            || self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
             || self.grid_list_step(true, cx)
         {
             return;
@@ -1348,6 +1362,9 @@ impl LauncherView {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.confirm_panel(window, cx);
+            return;
+        }
+        if self.bar_key(BarKey::Enter, window, cx) {
             return;
         }
         // On a placeholder, Enter asks for the file itself.
@@ -1847,6 +1864,15 @@ impl LauncherView {
             }
             return;
         }
+        // Space on the filter bar opens its menu, rather than the preview.
+        if event.keystroke.key == "space"
+            && !event.keystroke.modifiers.modified()
+            && !event.is_held
+            && self.bar_key(BarKey::Space, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if !self.home_editing()
             && (self.preview_key(event, window, cx) || self.preview_space(event, window, cx))
         {
@@ -1860,6 +1886,7 @@ impl LauncherView {
             && let Some((instance, ix)) = self.toolbar_shortcut(event)
         {
             cx.stop_propagation();
+            self.bar_follows_shortcut(ix);
             self.toolbar_clicked(instance, ix, window, cx);
             return;
         }
@@ -1914,6 +1941,8 @@ impl LauncherView {
         } else if self.preview.is_some() {
             // Only the preview: the selection stays where it is.
             self.close_preview(cx);
+        } else if self.bar_key(BarKey::Escape, window, cx) {
+            // Off the filter bar, back to the field.
         } else if self.strip_key(Key::Escape, "escape", window, cx) != Outcome::Unhandled {
             // Out of a canvas, or out of the strip.
         } else if self.stack.depth() > 1 {
@@ -2329,6 +2358,11 @@ impl Render for LauncherView {
             if self.stack.top().is_none() && self.panel.is_none() {
                 key_context.add(ROOT_KEY_CONTEXT);
             }
+            if self.panel.is_none()
+                && matches!(self.stack.top().map(|e| &e.view), Some(View::List(list)) if !list.filters.is_empty())
+            {
+                key_context.add(BAR_KEY_CONTEXT);
+            }
         }
         // After the primary action: the preview, then a list's footer action.
         let preview_keys = preview::key_chips();
@@ -2392,6 +2426,8 @@ impl Render for LauncherView {
             .on_key_down(cx.listener(Self::shortcut_key))
             // In the Home edit mode, a mouse down outside the tiles leaves it.
             .capture_any_mouse_down(cx.listener(Self::home_edit_outside_down))
+            // A press is the mouse's: the keyboard leaves the filter bar.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.leave_bar()))
             // The window has no kit Root to name the theme's font: every
             // text in it is in that family unless it names another.
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())

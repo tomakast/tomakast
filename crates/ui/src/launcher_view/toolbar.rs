@@ -11,6 +11,7 @@ use crate::stack::StackEntry;
 use crate::theme;
 use crate::views::ViewState;
 use crate::views::action_panel::{ActionPanel, MenuPlace, PanelEntry, PanelTarget, is_current};
+use crate::views::filter_bar::{self, BarKey, BarMove};
 
 /// The gap between a button and the menu under it.
 const MENU_GAP: f32 = 4.;
@@ -89,13 +90,11 @@ impl LauncherView {
             button: button.id.clone(),
         };
         let selected = button.selected.clone();
-        self.panel = Some(ActionPanel::menu(
-            target,
-            entries,
-            selected.as_deref(),
-            window,
-            cx,
-        ));
+        let keys = filter_bar::key_chips(button);
+        self.panel = Some(
+            ActionPanel::menu(target, entries, selected.as_deref(), window, cx)
+                .with_menu_keys(keys),
+        );
         cx.notify();
     }
 
@@ -173,6 +172,65 @@ impl LauncherView {
         pad.output.as_ref()?;
         let ix = pad.toolbar.iter().position(|b| b.id == action_id)?;
         Some((*instance, ix))
+    }
+
+    /// `key` as the top list's filter bar takes it (see [`filter_bar::step`]): the keyboard
+    /// moves onto, along or off the bar, or opens the focused button's menu. `false`, and
+    /// nothing done, for a key the bar leaves alone, with a panel open, and on any other
+    /// view.
+    pub(crate) fn bar_key(
+        &mut self,
+        key: BarKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel.is_some() {
+            return false;
+        }
+        let Some(StackEntry {
+            instance,
+            view: View::List(list),
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.top_mut()
+        else {
+            return false;
+        };
+        let (focus, moved) = filter_bar::step(state.bar_focus(), key, list.filters.len());
+        if moved == BarMove::Unhandled {
+            return false;
+        }
+        state.set_bar_focus(focus);
+        let instance = *instance;
+        if let BarMove::Open(ix) = moved {
+            self.toolbar_clicked(instance, ix, window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Button `ix`'s shortcut was pressed: if the keyboard is on the top list's filter bar,
+    /// it moves to that button.
+    pub(crate) fn bar_follows_shortcut(&mut self, ix: usize) {
+        if let Some(StackEntry {
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.top_mut()
+            && state.bar_focus().is_some()
+        {
+            state.set_bar_focus(Some(ix));
+        }
+    }
+
+    /// Any mouse press: the keyboard leaves the top list's filter bar.
+    pub(crate) fn leave_bar(&mut self) {
+        if let Some(StackEntry {
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.top_mut()
+        {
+            state.set_bar_focus(None);
+        }
     }
 
     /// The button of the top view (a compose pad's toolbar, a list's filter bar) whose

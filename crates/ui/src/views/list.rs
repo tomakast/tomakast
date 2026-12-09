@@ -71,6 +71,9 @@ pub(crate) struct ListState {
     row_scripts: Scripts,
     /// Where the filter bar's buttons were painted last, for their menus to hang under them.
     bar_bounds: ButtonBounds,
+    /// The filter button the keyboard is on (see [`filter_bar::step`]); `None` while the
+    /// keys are the search field's. The field keeps the real focus either way.
+    bar_focus: Option<usize>,
     /// A filter was chosen while the list had these filters: the first update with other
     /// filters shows the new rows from the first one rather than keeping the selected row.
     /// Updates with these filters (built before the choice, or a refresh while a range form
@@ -111,6 +114,7 @@ impl ListState {
             row_keys: Vec::new(),
             row_scripts: Scripts::default(),
             bar_bounds: ButtonBounds::default(),
+            bar_focus: None,
             reset_selection: None,
             _input_events: input_events,
         };
@@ -150,6 +154,16 @@ impl ListState {
     /// Where filter button `ix` was painted last, in window coordinates.
     pub(crate) fn bar_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
         self.bar_bounds.borrow().get(ix).copied().flatten()
+    }
+
+    /// The filter button the keyboard is on; it may be past the end of a bar that shrank,
+    /// which [`filter_bar::step`] takes as none.
+    pub(crate) fn bar_focus(&self) -> Option<usize> {
+        self.bar_focus
+    }
+
+    pub(crate) fn set_bar_focus(&mut self, focus: Option<usize>) {
+        self.bar_focus = focus;
     }
 
     /// A filter was chosen, by `request`, while the list had `filters`: the first update with
@@ -512,7 +526,13 @@ pub(crate) fn render(
     cx: &mut Context<LauncherView>,
 ) -> AnyElement {
     let rows = render_rows(instance, view, state, links, still, window, cx);
-    let Some(bar) = filter_bar::render(instance, &view.filters, &state.bar_bounds, cx) else {
+    let Some(bar) = filter_bar::render(
+        instance,
+        &view.filters,
+        &state.bar_bounds,
+        state.bar_focus,
+        cx,
+    ) else {
         return rows;
     };
     div()

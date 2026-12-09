@@ -211,6 +211,9 @@ pub(crate) struct ActionPanel {
     /// Chips shown on the first entry instead of its own shortcut: a pad's first action,
     /// run by Ctrl+Enter (Cmd+Enter on macOS).
     first_keys: Option<Vec<String>>,
+    /// A toolbar menu's button's shortcut, shown at the right of the filter row: the key
+    /// that opens this menu.
+    menu_keys: Option<Vec<String>>,
     /// The target has a preview: its preview action opens it, with the preview key.
     has_preview: bool,
     _input_events: Subscription,
@@ -283,6 +286,7 @@ impl ActionPanel {
             scroll: ScrollHandle::new(),
             scroll_pending: Cell::new(false),
             first_keys: None,
+            menu_keys: None,
             has_preview: false,
             _input_events: input_events,
         }
@@ -358,6 +362,12 @@ impl ActionPanel {
     /// Shows `chips` on the first entry: the key that runs it outside the panel.
     pub(crate) fn with_first_keys(mut self, chips: Vec<String>) -> Self {
         self.first_keys = Some(chips);
+        self
+    }
+
+    /// Shows `chips`, the shortcut of the menu's button, in the filter row.
+    pub(crate) fn with_menu_keys(mut self, chips: Option<Vec<String>>) -> Self {
+        self.menu_keys = chips;
         self
     }
 
@@ -498,6 +508,7 @@ impl ActionPanel {
             .px(px(theme::POPOVER_INPUT_PADDING_X))
             .flex()
             .items_center()
+            .gap_2()
             .child(
                 Input::new(&self.input)
                     .id("action-input")
@@ -511,6 +522,11 @@ impl ActionPanel {
                     // Without the kit's inner padding the placeholder
                     // lines up with the action titles.
                     .px_0(),
+            )
+            .children(
+                self.menu_keys
+                    .clone()
+                    .map(|chips| chips_element(usize::MAX, chips, palette)),
             );
         let divider = || div().h(px(theme::DIVIDER_THICKNESS)).bg(palette.divider);
         let frame = || {
