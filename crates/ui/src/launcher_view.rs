@@ -719,8 +719,8 @@ impl LauncherView {
     /// revision rule in [`ViewStack::update`]). A reply of view `instance`
     /// updates that instance only; a root-action reply (`None`) updates the
     /// topmost view with the same id that this module instance pushed. The
-    /// selected row stays selected by id, except at a list's first update after a filter
-    /// choice: that one selects the first row.
+    /// selected row stays selected by id, except at a list's first update with other filters
+    /// after a filter choice: that one selects the first row.
     pub(crate) fn update_view(
         &mut self,
         owner: (&str, u64),
@@ -768,7 +768,7 @@ impl LauncherView {
                 (View::List(view), ViewState::List(state)) => {
                     let query = state.query(cx);
                     // After a filter choice the new rows show from the first one.
-                    let keep = match state.take_reset_selection() {
+                    let keep = match state.take_reset_selection(&view.filters) {
                         true => None,
                         false => selected.as_deref(),
                     };
@@ -797,7 +797,7 @@ impl LauncherView {
             ..
         }) = self.stack.top_mut()
         {
-            state.take_reset_selection();
+            state.keep_selection();
         }
     }
 

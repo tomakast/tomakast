@@ -13,7 +13,8 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 use tomakast_core::{
-    ListLayout, ListRow, ListView, Matcher, Pattern, Scripts, SearchMode, TextKeys, View,
+    ListLayout, ListRow, ListView, Matcher, Pattern, Scripts, SearchMode, TextKeys, ToolbarButton,
+    View,
 };
 
 use crate::chrome;
@@ -70,9 +71,11 @@ pub(crate) struct ListState {
     row_scripts: Scripts,
     /// Where the filter bar's buttons were painted last, for their menus to hang under them.
     bar_bounds: ButtonBounds,
-    /// A filter was chosen: the next update shows the new rows from the first one rather
-    /// than keeping the selected row.
-    reset_selection: bool,
+    /// A filter was chosen while the list had these filters: the first update with other
+    /// filters shows the new rows from the first one rather than keeping the selected row.
+    /// Updates with these filters (built before the choice, or a refresh while a range form
+    /// is up) keep it.
+    reset_selection: Option<Vec<ToolbarButton>>,
     _input_events: Subscription,
 }
 
@@ -107,7 +110,7 @@ impl ListState {
             row_keys: Vec::new(),
             row_scripts: Scripts::default(),
             bar_bounds: ButtonBounds::default(),
-            reset_selection: false,
+            reset_selection: None,
             _input_events: input_events,
         };
         state.reindex(view);
@@ -148,14 +151,28 @@ impl ListState {
         self.bar_bounds.borrow().get(ix).copied().flatten()
     }
 
-    /// A filter was chosen: the next update selects the first row.
-    pub(crate) fn reset_selection(&mut self) {
-        self.reset_selection = true;
+    /// A filter was chosen while the list had `filters`: the first update with other
+    /// filters selects the first row.
+    pub(crate) fn reset_selection(&mut self, filters: Vec<ToolbarButton>) {
+        self.reset_selection = Some(filters);
     }
 
-    /// Whether the selection goes back to the first row at this update; it does once.
-    pub(crate) fn take_reset_selection(&mut self) -> bool {
-        std::mem::take(&mut self.reset_selection)
+    /// Whether the selection goes back to the first row at an update to `filters`: it does
+    /// once, at the first update whose filters are not those of the choice.
+    pub(crate) fn take_reset_selection(&mut self, filters: &[ToolbarButton]) -> bool {
+        let changed = self
+            .reset_selection
+            .as_deref()
+            .is_some_and(|before| before != filters);
+        if changed {
+            self.reset_selection = None;
+        }
+        changed
+    }
+
+    /// The choice is given up (its form was left): no update selects the first row for it.
+    pub(crate) fn keep_selection(&mut self) {
+        self.reset_selection = None;
     }
 
     /// Rebuilds the match keys of the rows. Call it whenever the rows change,

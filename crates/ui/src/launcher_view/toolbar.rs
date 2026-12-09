@@ -202,18 +202,21 @@ impl LauncherView {
             return false;
         }
         if let Some(StackEntry {
+            view: View::List(list),
             state: ViewState::List(state),
             ..
         }) = self.stack.get_mut(instance)
         {
-            state.reset_selection();
+            state.reset_selection(list.filters.clone());
         }
         true
     }
 
     /// Opens the system folder dialog for button `button` of pushed view `instance`: the
     /// folder picked is chosen as the button's option; cancel chooses nothing. The launcher
-    /// stays up while the dialog has the keyboard.
+    /// stays up while the dialog has the keyboard. Nothing opens while a dialog is up (the
+    /// launcher still takes keys and clicks), nor while an action of the view is pending,
+    /// as a row's Enter does nothing then: the folder could not be sent.
     pub(crate) fn pick_folder(
         &mut self,
         instance: u64,
@@ -221,6 +224,15 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.picking_folder {
+            return;
+        }
+        let Some(entry) = self.stack.get(instance) else {
+            return;
+        };
+        if self.gated(&entry.provider, Some(instance), cx) {
+            return;
+        }
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -242,6 +254,8 @@ impl LauncherView {
             // Also when the window has gone: a flag left set would keep the launcher up
             // for good.
             let _ = this.update(cx, |this, _| this.picking_folder = false);
+            // The window went while the dialog was up (the launcher was hidden, by its
+            // hotkey say): the folder is dropped with it.
             let _ = this.update_in(cx, |this, window, cx| {
                 #[cfg(target_os = "macos")]
                 restore_level(window, level);

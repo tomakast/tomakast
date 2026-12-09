@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -24,6 +24,13 @@ use tomakast_core::{
     ViewId,
 };
 use tomakast_ui::LauncherController;
+
+/// The keys that submit a form.
+const SUBMIT: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
 
 /// The platform key `mod` stands for.
 const MOD: &str = if cfg!(target_os = "macos") {
@@ -505,6 +512,15 @@ fn picks_folder_option_prompts_for_paths(cx: &mut TestAppContext) {
         [action_chosen("/srv/photos", "filter-where")]
     );
 
+    // While a dialog is up, Choose Folder… opens no second one.
+    click(cx, ("toolbar-button", 0));
+    click(cx, ("action", 2));
+    click(cx, ("toolbar-button", 0));
+    click(cx, ("action", 2));
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths(), "one dialog at a time");
+
     // Cancel sends nothing.
     click(cx, ("toolbar-button", 0));
     click(cx, ("action", 2));
@@ -573,11 +589,30 @@ fn bar_stays_above_tiles_in_rows_layout(cx: &mut TestAppContext) {
     assert!(bar.bottom() <= tiles.top(), "{bar:?} over {tiles:?}");
 }
 
+/// Answers every chosen action with the same rows, the Where button labelled with the last
+/// filter chosen: a filter choice changes the bar, a row action does not.
+fn label_last_choice(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let ViewEvent::ActionChosen { row_id, action_id } = event else {
+        return Ok(vec![]);
+    };
+    let mut last = LAST.lock().unwrap();
+    if action_id.starts_with("filter-") {
+        *last = row_id;
+    }
+    let mut update = list(ListLayout::Rows, bar());
+    if !last.is_empty() {
+        update.filters[0].label = last.clone();
+    }
+    update.id = view.clone();
+    Ok(vec![Effect::UpdateView(View::List(update))])
+}
+
 /// Ruling R7: a filter choice shows the new list from its first row; an ordinary refresh
 /// keeps the selected row.
 #[gpui_kit::test]
 fn choosing_a_filter_resets_the_selection_to_the_first_row(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_filtered).with_view_events(refresh_on_action);
+    let module = FakeModule::new(items(), push_filtered).with_view_events(label_last_choice);
     let events = module.view_events.clone();
     let core = pushed(cx, module);
     press(cx, "down");
@@ -648,4 +683,145 @@ fn backing_out_of_a_range_form_keeps_the_selection(cx: &mut TestAppContext) {
     // The row action's reply is an ordinary refresh.
     assert_eq!(enter(cx, &core, &events), "r2");
     assert_eq!(enter(cx, &core, &events), "r2");
+}
+
+/// The list a module with a Kind filter sends: before the filter is set, the rows in order
+/// and Kind at Any; after, Kind at Folder and the rows the other way round, as a new result
+/// would be.
+fn kind_list(filtered: bool) -> ListView {
+    let mut view = list(ListLayout::Rows, bar());
+    if filtered {
+        view.filters[1].label = "Folder".into();
+        view.filters[1].selected = Some("kind:folder".into());
+        view.rows.reverse();
+    }
+    view
+}
+
+/// The module state of [`a_stale_update_does_not_use_up_the_reset`].
+static KIND_SET: AtomicBool = AtomicBool::new(false);
+
+fn kind_on_event(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    let ViewEvent::ActionChosen { action_id, .. } = event else {
+        return Ok(vec![]);
+    };
+    if action_id == "filter-kind" {
+        KIND_SET.store(true, Ordering::SeqCst);
+    }
+    let mut update = kind_list(KIND_SET.load(Ordering::SeqCst));
+    update.id = view.clone();
+    Ok(vec![Effect::UpdateView(View::List(update))])
+}
+
+/// A refresh of its own (a walk's progress, a thumbnail), with the filters as they are.
+fn kind_on_wake(_: u64) -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::UpdateView(View::List(kind_list(
+        KIND_SET.load(Ordering::SeqCst),
+    )))])
+}
+
+fn wake(ctx: &std::sync::Arc<Mutex<Option<tomakast_core::ModuleContext>>>, token: u64) {
+    ctx.lock()
+        .unwrap()
+        .as_ref()
+        .expect("the module started")
+        .wake(token);
+}
+
+/// A refresh built before a filter choice, landing after it, keeps the selection; the
+/// list of the new filter then shows from its first row.
+#[gpui_kit::test]
+fn a_stale_update_does_not_use_up_the_reset(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered)
+        .with_view_events(kind_on_event)
+        .with_on_wake(kind_on_wake);
+    let (events, ctx) = (module.view_events.clone(), module.ctx.clone());
+    let core = pushed(cx, module);
+    press(cx, "down");
+    press(cx, "down");
+    // The module's refresh is under way when the user chooses: it lands first.
+    wake(&ctx, 1);
+    press_mod(cx, "2");
+    type_text(cx, "fold");
+    press(cx, "enter");
+    deliver(cx, &core);
+    deliver(cx, &core);
+    assert_eq!(enter(cx, &core, &events), "r5", "the new list's first row");
+}
+
+/// The module state of [`a_refresh_under_a_range_form_does_not_use_up_the_reset`].
+static RANGE_SET: AtomicBool = AtomicBool::new(false);
+
+fn range_list(set: bool) -> ListView {
+    let mut view = list(ListLayout::Rows, bar());
+    if set {
+        view.filters[2].label = "From 1 Mar".into();
+        view.filters[2].selected = Some("date:custom".into());
+        view.rows.reverse();
+    }
+    view
+}
+
+/// Custom range… pushes a form; its submit pops it and sets the range, whose list comes
+/// with the next wake, as the files screen does.
+fn range_on_event(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
+    match event {
+        ViewEvent::ActionChosen { row_id, .. } if row_id == "date:custom" => {
+            Ok(vec![Effect::PushView(View::Form(FormView {
+                id: ViewId("fake/date-range".into()),
+                title: "Date range".into(),
+                fields: vec![FormField {
+                    id: "from".into(),
+                    label: "From".into(),
+                    kind: FieldKind::Date { value: None },
+                    error: None,
+                }],
+                submit_title: "Apply".into(),
+            }))])
+        }
+        ViewEvent::FormSubmitted { .. } => {
+            RANGE_SET.store(true, Ordering::SeqCst);
+            Ok(vec![Effect::PopView])
+        }
+        ViewEvent::ActionChosen { .. } => {
+            let mut update = range_list(RANGE_SET.load(Ordering::SeqCst));
+            update.id = view.clone();
+            Ok(vec![Effect::UpdateView(View::List(update))])
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+fn range_on_wake(_: u64) -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::UpdateView(View::List(range_list(
+        RANGE_SET.load(Ordering::SeqCst),
+    )))])
+}
+
+/// While a range form is up, the list under it may be refreshed (a walk's progress): that
+/// keeps the selection, and the list of the range then shows from its first row.
+#[gpui_kit::test]
+fn a_refresh_under_a_range_form_does_not_use_up_the_reset(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered)
+        .with_view_events(range_on_event)
+        .with_on_wake(range_on_wake);
+    let (events, ctx) = (module.view_events.clone(), module.ctx.clone());
+    let core = pushed(cx, module);
+    press(cx, "down");
+    press(cx, "down");
+    press_mod(cx, "3");
+    type_text(cx, "custom");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert!(!exists(cx, "filter-bar"), "the form is on top");
+    wake(&ctx, 1);
+    deliver(cx, &core);
+    press(cx, SUBMIT);
+    deliver(cx, &core);
+    // The module's answer to the form's `Closed`.
+    deliver(cx, &core);
+    assert!(exists(cx, "filter-bar"), "the form went");
+    wake(&ctx, 2);
+    deliver(cx, &core);
+    assert_eq!(enter(cx, &core, &events), "r5", "the range's first row");
 }
