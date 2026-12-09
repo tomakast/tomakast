@@ -631,7 +631,7 @@ fn parent_score(
     places: &Places,
 ) -> Option<u32> {
     let shown = places.shown_parent(&index.path(id));
-    let text = slashed(&shown);
+    let text = composed(&slashed(&shown)).into_owned();
     m.score_text(pattern, &text, &TextKeys::new(&text))
 }
 
@@ -1477,6 +1477,27 @@ mod tests {
             names(&idx, "cafe\u{301}", &sorted(SortKey::Date, false)),
             ["Caf\u{e9}.txt"]
         );
+    }
+
+    #[test]
+    fn nfd_parent_folder_found_by_composed_query() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/Cafe\u{301}", true, 1, 0, None),
+            file("/r/Cafe\u{301}/report.pdf", 100),
+        ]);
+        assert_eq!(
+            names(&idx, "caf\u{e9}/rep", &Filters::default()),
+            ["report.pdf"]
+        );
+    }
+
+    #[test]
+    fn prefilter_keeps_an_nfd_name_for_a_composed_query() {
+        let (keys, _) = NameKeys::new(OsStr::new("Cafe\u{301}.txt"));
+        let mut m = Matcher::new();
+        let q = Query::new("caf\u{e9}", Scripts::default(), &mut m);
+        assert!(q.reaches(&keys));
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub fn display_name(name: &OsStr) -> String {
 
 /// A text in composed form (NFC), so a name written as `e` + U+0301 reads as `\u{e9}`. Text that
 /// is ASCII or already composed is borrowed.
-pub fn composed(text: &str) -> Cow<'_, str> {
+pub(crate) fn composed(text: &str) -> Cow<'_, str> {
     use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
     if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
         Cow::Borrowed(text)
@@ -324,6 +324,13 @@ mod tests {
         // A sibling whose name only starts like a root's is not under it.
         let sibling = Path::new("/U/Library/Mobile Documents/com~apple~CloudDocsX/a.txt");
         assert_eq!(p.shown_parent(sibling), display_parent(sibling, &p.home));
+    }
+
+    #[test]
+    fn composed_borrows_ascii_and_nfc() {
+        assert!(matches!(composed("abc"), Cow::Borrowed(_)));
+        assert!(matches!(composed("caf\u{e9}"), Cow::Borrowed(_)));
+        assert_eq!(composed("cafe\u{301}"), "caf\u{e9}");
     }
 
     #[test]
