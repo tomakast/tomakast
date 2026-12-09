@@ -787,6 +787,20 @@ impl LauncherView {
         cx.notify();
     }
 
+    /// The user leaves the top view (Esc, the back button): it pops. A list below it shows
+    /// as it was: a filter choice whose form was left (Custom range…) chose nothing, so the
+    /// list keeps its selection at its next update.
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop_view(window, cx);
+        if let Some(StackEntry {
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.top_mut()
+        {
+            state.take_reset_selection();
+        }
+    }
+
     /// Pops the top view, after sending it `Closed`, and gives the focus to
     /// the one below.
     pub(crate) fn pop_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1858,7 +1872,7 @@ impl LauncherView {
         } else if self.strip_key(Key::Escape, "escape", window, cx) != Outcome::Unhandled {
             // Out of a canvas, or out of the strip.
         } else if self.stack.depth() > 1 {
-            self.pop_view(window, cx);
+            self.go_back(window, cx);
         } else {
             cx.defer(hide_launcher);
         }

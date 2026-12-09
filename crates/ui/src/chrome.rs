@@ -277,7 +277,7 @@ pub(crate) fn header(
             .aria_label("Back")
             .test_support()
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.pop_view(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
             .child(key_chip("←", &palette))
     });
     // A pushed view's title bar is chrome; the root's header is the search field.

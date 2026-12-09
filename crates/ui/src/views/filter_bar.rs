@@ -25,13 +25,17 @@ pub(crate) const BUTTON_PADDING: f32 = 8.;
 /// The height of a button, and of its icon.
 pub(crate) const BUTTON_HEIGHT: f32 = 30.;
 const ICON_SIZE: f32 = 18.;
+/// The widest a filter button grows: a long folder name is cut short rather than taking the
+/// other buttons' room. Five such buttons are wider than the bar, so they may shrink too.
+const MAX_BUTTON_WIDTH: f32 = 240.;
 /// The room between the buttons of a group.
 const BUTTON_GAP: f32 = 4.;
 
 /// Button `ix` of the bar of pushed view `instance`: its icon, its label and, with a menu, a
 /// chevron. Tinted, and marked selected for assistive technology, while `active`. `name` is
-/// what assistive technology reads. A button that `shrinks` cuts its label short when the
-/// row is too narrow.
+/// what assistive technology reads. A button that `shrinks` is no wider than
+/// [`MAX_BUTTON_WIDTH`], and narrower still when the row is too narrow; its label is cut
+/// short.
 pub(crate) fn button(
     instance: u64,
     ix: usize,
@@ -64,7 +68,7 @@ pub(crate) fn button(
         .aria_selected(button.active)
         .test_support()
         .flex_none()
-        .when(shrinks, |el| el.flex_shrink(1.))
+        .when(shrinks, |el| el.flex_shrink(1.).max_w(px(MAX_BUTTON_WIDTH)))
         .min_w_0()
         .h(px(BUTTON_HEIGHT))
         .px(px(BUTTON_PADDING))

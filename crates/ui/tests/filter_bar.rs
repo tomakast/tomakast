@@ -19,8 +19,9 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, Effect, Item, ItemId, ItemKind, ListLayout, ListRow, ListView, LocalNow, MenuOption,
-    RankWeights, SearchMode, ToolbarButton, View, ViewEvent, ViewId,
+    Core, Effect, FieldKind, FormField, FormView, Item, ItemId, ItemKind, ListLayout, ListRow,
+    ListView, LocalNow, MenuOption, RankWeights, SearchMode, ToolbarButton, View, ViewEvent,
+    ViewId,
 };
 use tomakast_ui::LauncherController;
 
@@ -126,6 +127,7 @@ fn bar() -> Vec<ToolbarButton> {
             vec![
                 option("date:any", "Any time"),
                 option("date:today", "Today"),
+                option("date:custom", "Custom range…"),
             ],
             false,
         ),
@@ -187,6 +189,13 @@ fn push_filtered_pictures() -> anyhow::Result<Vec<Effect>> {
     )))])
 }
 
+/// The bar with a folder name far longer than the row as the Where button's label.
+fn push_long_where() -> anyhow::Result<Vec<Effect>> {
+    let mut view = list(ListLayout::Rows, bar());
+    view.filters[0].label = "A folder with a name far longer than the bar ".repeat(4);
+    Ok(vec![Effect::PushView(View::List(view))])
+}
+
 fn nothing(_: &ViewId, _: ViewEvent) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![])
 }
@@ -199,6 +208,20 @@ fn refresh_on_action(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effe
         ViewEvent::QueryChanged { revision, .. } => {
             REVISION.store(revision, Ordering::SeqCst);
             Ok(vec![])
+        }
+        // Custom range… pushes its form, as the files screen does.
+        ViewEvent::ActionChosen { row_id, .. } if row_id == "date:custom" => {
+            Ok(vec![Effect::PushView(View::Form(FormView {
+                id: ViewId("fake/date-range".into()),
+                title: "Date range".into(),
+                fields: vec![FormField {
+                    id: "from".into(),
+                    label: "From".into(),
+                    kind: FieldKind::Date { value: None },
+                    error: None,
+                }],
+                submit_title: "Apply".into(),
+            }))])
         }
         ViewEvent::ActionChosen { .. } => {
             let mut update = list(ListLayout::Rows, bar());
@@ -577,4 +600,52 @@ fn choosing_a_filter_resets_the_selection_to_the_first_row(cx: &mut TestAppConte
     cx.run_until_parked();
     deliver(cx, &core);
     assert_eq!(enter(cx, &core, &events), "r0", "after a folder");
+}
+
+/// The widths of the Kind, Date, Size and Sort buttons of a list pushed by `push`, whether
+/// Sort is in the bar, and the width of Where.
+fn other_widths(push: fn() -> anyhow::Result<Vec<Effect>>) -> (Vec<Pixels>, bool, Pixels) {
+    let cx = &mut TestAppContext::single();
+    pushed(cx, FakeModule::new(items(), push).with_view_events(nothing));
+    let bar = bounds(cx, "filter-bar");
+    let sort = button(cx, 4).bounds();
+    let widths = (1..5)
+        .map(|ix| button(cx, ix).bounds().size.width)
+        .collect();
+    let place = button(cx, 0).bounds().size.width;
+    (widths, sort.right() <= bar.right(), place)
+}
+
+/// A long folder name is cut short: the other buttons keep their size, and Sort stays in the
+/// bar.
+#[test]
+fn a_long_label_is_cut_short_and_the_others_keep_their_size() {
+    let (short, _, _) = other_widths(push_filtered);
+    let (long, sort_inside, place) = other_widths(push_long_where);
+    assert!(sort_inside, "Sort stays in the bar");
+    assert!(place <= Pixels::from(240.), "Where is cut short: {place:?}");
+    assert_eq!(long, short);
+}
+
+/// Backing out of a custom range's form changes no filter: the selection stays at the next
+/// refresh.
+#[gpui_kit::test]
+fn backing_out_of_a_range_form_keeps_the_selection(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_filtered).with_view_events(refresh_on_action);
+    let events = module.view_events.clone();
+    let core = pushed(cx, module);
+    press(cx, "down");
+    press(cx, "down");
+    press_mod(cx, "3");
+    type_text(cx, "custom");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert!(!exists(cx, "filter-bar"), "the form is on top");
+    press(cx, "escape");
+    // The module's answer to the form's `Closed`.
+    deliver(cx, &core);
+    assert!(exists(cx, "filter-bar"), "back on the list");
+    // The row action's reply is an ordinary refresh.
+    assert_eq!(enter(cx, &core, &events), "r2");
+    assert_eq!(enter(cx, &core, &events), "r2");
 }
