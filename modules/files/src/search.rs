@@ -2093,6 +2093,72 @@ mod tests {
         }
     }
 
+    /// Over several chunks, each chunk's bounded best rows, merged, are the head of a sort
+    /// of every row, and every row comes in the key's order: under distinct and tied dates
+    /// and sizes, and names that share a prefix and differ by digits (`file999` comes after
+    /// `file1000` in a chunk, where its letters alone would put it later).
+    #[test]
+    fn a_sort_of_a_few_across_chunks_equals_the_head_of_all() {
+        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
+            vec![("/r".into(), true, 1, 0, None)];
+        for d in 0..5 {
+            specs.push((format!("/r/d{d}"), true, 1, 0, None));
+        }
+        let names = generated_names(2_000);
+        for i in 0..5_000usize {
+            let name = match i % 3 {
+                0 => format!("file{}.txt", 5_000 - i),
+                1 => format!("doc{:05}e.md", i / 7),
+                _ => format!("{}{}", names[i % names.len()], i),
+            };
+            // Half the rows tie in groups, half are distinct.
+            let (m, s) = if i % 2 == 0 {
+                (10 + (i % 9) as i64, (i % 5) as u64)
+            } else {
+                (1_000 + i as i64, 7 + i as u64)
+            };
+            specs.push((format!("/r/d{}/{name}", i % 5), false, m, s, None));
+        }
+        let specs: Vec<Spec> = specs
+            .iter()
+            .map(|(p, d, m, s, c)| (p.as_str(), *d, *m, *s, *c))
+            .collect();
+        assert!(specs.len() > 2 * CHUNK);
+        let idx = mem_index(&specs);
+        let sig = Sig::new(Path::new("/r"));
+        let sorts = [SortKey::Name, SortKey::Date, SortKey::Size];
+        for (key, reversed) in sorts.into_iter().flat_map(|k| [(k, false), (k, true)]) {
+            let f = sorted(key, reversed);
+            // The key's order, told from the entries alone.
+            let order = |a: EntryId, b: EntryId| {
+                let (ea, eb) = (&idx.entries()[a as usize], &idx.entries()[b as usize]);
+                let ord = match key {
+                    SortKey::Name => crate::filter::natural_cmp(
+                        &match_text(idx.name(ea)),
+                        &match_text(idx.name(eb)),
+                    ),
+                    SortKey::Date => eb.mtime.cmp(&ea.mtime),
+                    _ => eb.size.cmp(&ea.size),
+                };
+                if reversed { ord.reverse() } else { ord }
+            };
+            for q in ["", "e", "file"] {
+                let ids = |limit: usize| -> Vec<EntryId> {
+                    search_with(&idx, q, &f, limit, &sig.get(), &Scope::default(), &clock())
+                        .iter()
+                        .map(|f| f.id)
+                        .collect()
+                };
+                let all = ids(usize::MAX);
+                let at_least = if q == "file" { 1_600 } else { 2 * CHUNK };
+                assert!(all.len() > at_least, "{q:?} {key:?}: {}", all.len());
+                let why = format!("{q:?} {key:?} reversed {reversed}");
+                assert!(all.windows(2).all(|w| order(w[0], w[1]).is_le()), "{why}");
+                assert_eq!(ids(7), all[..7], "{why}");
+            }
+        }
+    }
+
     /// Rows with the same key go by relevance, though it is worked out only for the rows
     /// the key may keep.
     #[test]
