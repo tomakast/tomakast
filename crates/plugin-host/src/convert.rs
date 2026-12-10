@@ -1345,20 +1345,37 @@ mod tests {
         assert_eq!(cw::WidgetContext::from(wit_ctx), ctx);
     }
 
-    /// Key modifiers of a widget event reach the plugin bit for bit: they decide what it does.
+    /// Widget events reach the plugin as sent: the node of an action, the pointer's place, the
+    /// key modifiers bit for bit. They decide what the plugin does.
     #[test]
-    fn key_modifiers_reach_the_plugin_as_sent() {
-        for modifiers in [
-            Modifiers::CTRL | Modifiers::SUPER,
-            Modifiers::ALT | Modifiers::SHIFT,
-        ] {
-            let event = cw::WidgetEvent::Key(cw::KeyEvent {
+    fn widget_events_reach_the_plugin_as_sent() {
+        for event in [
+            cw::WidgetEvent::Action {
+                node: Some("btn".into()),
+                action: "inc".into(),
+            },
+            cw::WidgetEvent::Action {
+                node: None,
+                action: "copy".into(),
+            },
+            cw::WidgetEvent::Pointer(cw::PointerEvent {
+                node: "c".into(),
+                kind: cw::PointerKind::Leave,
+                at: cw::Point { x: 3.0, y: 4.0 },
+            }),
+            cw::WidgetEvent::Key(cw::KeyEvent {
                 node: "c".into(),
                 key: "a".into(),
-                modifiers,
-            });
+                modifiers: Modifiers::CTRL | Modifiers::SUPER,
+            }),
+            cw::WidgetEvent::Key(cw::KeyEvent {
+                node: "c".into(),
+                key: "b".into(),
+                modifiers: Modifiers::ALT | Modifiers::SHIFT,
+            }),
+        ] {
             let back = cw::WidgetEvent::from(wit::WidgetEvent::from(event.clone()));
-            assert_eq!(back, event, "{modifiers:?}");
+            assert_eq!(back, event);
         }
         let wit::WidgetEvent::Key(key) =
             wit::WidgetEvent::from(cw::WidgetEvent::Key(cw::KeyEvent {
