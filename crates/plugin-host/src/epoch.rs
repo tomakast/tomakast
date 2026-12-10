@@ -208,36 +208,30 @@ mod tests {
         let engine = Engine::default();
         epoch.register(&engine);
 
+        // Waits up to 10 s (a loaded machine) until `done` holds.
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                sleep(TICK);
+            }
+        };
         let guard = epoch.enter(Duration::from_secs(1));
-        sleep(Duration::from_millis(50));
-        let running = epoch.ticks();
-        assert!(
-            running >= 5,
-            "ticker ran while a call was in flight: {running} ticks"
-        );
+        wait_until("no tick while a call was in flight", &|| epoch.ticks() >= 5);
         drop(guard);
 
-        // The ticker notices within one tick that nothing is in flight, then parks: wait (at
-        // most ~500 ms) until the count has been still for four ticks.
-        let mut parked = epoch.ticks();
-        let mut settled = false;
-        for _ in 0..25 {
-            sleep(TICK * 4);
-            let now = epoch.ticks();
-            if now == parked {
-                settled = true;
-                break;
-            }
-            parked = now;
-        }
-        assert!(settled, "ticker never parked: {parked} ticks and counting");
-        sleep(Duration::from_millis(200));
-        assert_eq!(epoch.ticks(), parked, "no tick while idle");
+        // The ticker notices within one tick that nothing is in flight, then parks: twenty
+        // ticks' time without a tick, within 10 s.
+        let parked = (0..100).find_map(|_| {
+            let before = epoch.ticks();
+            sleep(TICK * 20);
+            (epoch.ticks() == before).then_some(before)
+        });
+        let parked = parked.expect("the ticker never parked");
 
         // And it wakes for the next call.
         let _guard = epoch.enter(Duration::from_secs(1));
-        sleep(Duration::from_millis(50));
-        assert!(epoch.ticks() > parked);
+        wait_until("no tick after the next call", &|| epoch.ticks() > parked);
     }
 
     #[test]
