@@ -30,8 +30,9 @@ const ID: &str = "kitchen-sink";
 /// How long the tests wait for something the manager does on its own thread.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How long a changed folder must be quiet before the tests' managers read it (500 ms in the
-/// launcher). A step a test takes while the manager watches is one write or one rename, so
-/// that no read can fall in the middle of it.
+/// launcher). A step a test takes while the manager watches is one rename
+/// ([`write_at_once`], [`Env::install_at_once`]), so that no read can fall in the middle of
+/// it.
 const TEST_QUIET: Duration = Duration::from_millis(50);
 /// How long the tests watch for something that must not come: the manager acts within
 /// [`TEST_QUIET`] of a change, and at once on an event.
@@ -190,8 +191,17 @@ impl Env {
             &format!("version = \"{version}\""),
             1,
         );
-        std::fs::write(path, text).unwrap();
+        write_at_once(self.home.path(), &path, text);
     }
+}
+
+/// Writes `bytes` to `path` in one step, for a manager that watches: into a file in `staging`
+/// (outside the watched folders), renamed over `path`. `std::fs::write` truncates first, and a
+/// read between the two would see an empty file.
+fn write_at_once(staging: &Path, path: &Path, bytes: impl AsRef<[u8]>) {
+    let temp = tempfile::NamedTempFile::new_in(staging).unwrap();
+    std::fs::write(temp.path(), bytes).unwrap();
+    temp.persist(path).unwrap();
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -746,13 +756,11 @@ fn allowing_in_the_review_view_loads_the_plugin() {
 
 /// Review Focus: a folder still being copied is read only once it has been quiet: each write
 /// starts the quiet time again. The quiet time here (1 s) is far longer than the pauses of
-/// the copy, so that no pause on a loaded machine reads the folder half-copied; the pauses
-/// together (500 ms) are longer than the file events take to arrive (FSEvents batches them),
-/// so that a quiet time counted from the first write would end before the one asserted.
+/// the copy, so that no pause on a loaded machine reads the folder half-copied.
 #[test]
 fn half_copied_folder_waits_for_quiet() {
     const QUIET: Duration = Duration::from_secs(1);
-    const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(300)];
+    const PAUSE: Duration = Duration::from_millis(100);
     let env = env();
     let toml = std::fs::read(source().folder.join("plugin.toml")).unwrap();
     let wasm = std::fs::read(source().folder.join("plugin.wasm")).unwrap();
@@ -774,10 +782,10 @@ fn half_copied_folder_waits_for_quiet() {
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
     let first = Instant::now();
-    std::thread::sleep(PAUSES[0]);
+    std::thread::sleep(PAUSE);
     let half = wasm.len() / 2;
     std::fs::write(dir.join("plugin.wasm"), &wasm[..half]).unwrap();
-    std::thread::sleep(PAUSES[1]);
+    std::thread::sleep(PAUSE);
     {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -826,13 +834,21 @@ fn broken_wasm_logged_once_and_retried_on_change() {
 
     // The same bytes written again: a file event, so the same content is tried again, but
     // its failure, the one logged last, is not logged again.
-    std::fs::write(dir.join("plugin.wasm"), b"not a component").unwrap();
+    write_at_once(
+        env.home.path(),
+        &dir.join("plugin.wasm"),
+        b"not a component",
+    );
     wait_until("the retry of the same content", || {
         count(&stats.compiles) == 2
     });
 
     // A change is retried, and its failure logged.
-    std::fs::write(dir.join("plugin.wasm"), b"still not a component").unwrap();
+    write_at_once(
+        env.home.path(),
+        &dir.join("plugin.wasm"),
+        b"still not a component",
+    );
     wait_until("the retry of the change", || count(&stats.compiles) == 3);
     wait_until("the second log line", || count(&stats.failures_logged) == 2);
     // The other failure text is a change of the catalog, and only that.
@@ -907,7 +923,7 @@ fn same_content_is_retried_after_a_file_event() {
     std::fs::remove_file(fail).unwrap();
     // The same bytes again: only the event is new.
     let toml = env.folder().join("plugin.toml");
-    std::fs::write(&toml, std::fs::read(&toml).unwrap()).unwrap();
+    write_at_once(env.home.path(), &toml, std::fs::read(&toml).unwrap());
     assert_eq!(summary(&spawned.next_actions()), ["register:kitchen-sink"]);
     assert_eq!(count(&spawned.stats.compiles), 2);
 }
@@ -1124,11 +1140,11 @@ fn preferences_change_delivers_event() {
     let mut live = live();
     live.apply(spawned.scanned());
 
-    std::fs::write(
+    write_at_once(
+        env.home.path(),
         &env.paths.config_file,
         "[plugins.kitchen-sink]\ngreeting = \"hello there\"\nloud = true\n",
-    )
-    .unwrap();
+    );
     let toast = live.toast("preferences-changed");
     assert_eq!(
         toast.message.as_deref(),
@@ -1138,15 +1154,19 @@ fn preferences_change_delivers_event() {
     assert_eq!(count(&stats.config_reads), 1);
 
     // A change to another plugin's table is not delivered to this one.
-    std::fs::write(
+    write_at_once(
+        env.home.path(),
         &env.paths.config_file,
         "[plugins.kitchen-sink]\ngreeting = \"hello there\"\nloud = true\n\
          [plugins.other]\nx = \"y\"\n",
-    )
-    .unwrap();
+    );
     wait_until("the second config read", || count(&stats.config_reads) == 2);
     // A broken config keeps the old values.
-    std::fs::write(&env.paths.config_file, "[plugins.kitchen-sink\n").unwrap();
+    write_at_once(
+        env.home.path(),
+        &env.paths.config_file,
+        "[plugins.kitchen-sink\n",
+    );
     wait_until("the third config read", || count(&stats.config_reads) == 3);
     assert_eq!(count(&stats.preferences_delivered), 1);
     let effects = live.run("kitchen-sink/indexed", "prefs");
@@ -1187,12 +1207,12 @@ fn a_config_change_sends_the_new_home_list() {
         summary(&scanned)
     );
 
-    std::fs::write(
+    write_at_once(
+        home.path(),
         &paths.config_file,
         "[[home.widgets]]\nwidget = \"weather/now\"\nsize = \"quarter\"\ncity = \"Barcelona\"\n\n\
          [[home.widgets]]\nwidget = \"calc/answer\"\n",
-    )
-    .unwrap();
+    );
     let batch = spawned.next_actions();
     let [ManagerAction::Home(entries)] = batch.as_slice() else {
         panic!("{:?}", summary(&batch));
@@ -1213,7 +1233,7 @@ fn a_config_change_sends_the_new_home_list() {
         ]
     );
 
-    std::fs::write(&paths.config_file, "[[home.widgets]\n").unwrap();
+    write_at_once(home.path(), &paths.config_file, "[[home.widgets]\n");
     wait_until("the broken config read", || count(&stats.config_reads) == 2);
     spawned.assert_quiet(NOTHING_MORE);
 }
