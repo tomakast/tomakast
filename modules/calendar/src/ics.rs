@@ -89,6 +89,25 @@ pub fn parse_feed(
     window: Range<DateTime<Utc>>,
     local: chrono_tz::Tz,
 ) -> anyhow::Result<Feed> {
+    parse_feed_within(
+        body,
+        calendar_key,
+        window,
+        local,
+        EXPANSION_LIMIT,
+        FEED_EXPANSION_BUDGET,
+    )
+}
+
+/// `parse_feed` with the instances one event may expand to and the feed-wide budget given.
+fn parse_feed_within(
+    body: &str,
+    calendar_key: &str,
+    window: Range<DateTime<Utc>>,
+    local: chrono_tz::Tz,
+    expansion_limit: usize,
+    feed_budget: usize,
+) -> anyhow::Result<Feed> {
     let mut ical = ICalendar::parse(body).map_err(|_| anyhow::anyhow!("not an iCalendar body"))?;
     let Some(root) = ical.components.first() else {
         anyhow::bail!("not an iCalendar body");
@@ -136,7 +155,7 @@ pub fn parse_feed(
         out_of_range: Cell::new(0),
     };
     let mut occurrences = Vec::new();
-    let mut budget = FEED_EXPANSION_BUDGET;
+    let mut budget = feed_budget;
     // What the feed's one warning counts: events skipped or cut short.
     let (mut invalid, mut capped, mut budget_spent) = (0, 0, false);
     for (uid, indices) in groups {
@@ -156,12 +175,12 @@ pub fn parse_feed(
         let recurring = components
             .iter()
             .any(|comp| comp.has_property(&ICalendarProperty::Rrule));
-        let limit = EXPANSION_LIMIT.min(budget);
+        let limit = expansion_limit.min(budget);
         let single = ICalendar { components };
         let expanded = single.expand_dates(local, limit);
         budget = budget.saturating_sub(expanded.events.len());
         if recurring && expanded.events.len() >= limit {
-            if limit < EXPANSION_LIMIT {
+            if limit < expansion_limit {
                 budget_spent = true;
             } else {
                 capped += 1;
@@ -655,4 +674,56 @@ fn unknown_zones(ical: &ICalendar, resolver: &TzResolver<String>) -> BTreeSet<St
         .filter(|tzid| resolver.resolve(tzid).is_none())
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono_tz::Europe::Berlin;
+
+    /// Series of 50 instances at most, 500 in the whole feed.
+    fn parse(events: &str) -> Feed {
+        let body =
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n{events}END:VCALENDAR\r\n");
+        // 2026-12-07T00:00 Europe/Berlin, 8 days.
+        let start = Utc.with_ymd_and_hms(2026, 12, 6, 23, 0, 0).unwrap();
+        parse_feed_within(
+            &body,
+            "0123abcd",
+            start..start + Days::new(8),
+            Berlin,
+            50,
+            500,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_feed_budget_skips_later_series() {
+        let daily = "BEGIN:VEVENT\r\nUID:daily\r\nDTSTART:20261201T090000Z\r\n\
+                     DTEND:20261201T093000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n";
+        let daily_count = |feed: &Feed| {
+            feed.occurrences
+                .iter()
+                .filter(|o| o.title == "Daily")
+                .count()
+        };
+        let alone = parse(daily);
+        assert_eq!(daily_count(&alone), 8);
+        assert!(alone.partial.is_empty());
+
+        // Ten series that each expand to the limit use up the budget.
+        let mut events = String::new();
+        for i in 0..10 {
+            events.push_str(&format!(
+                "BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20150101T000000Z\r\n\
+                 DTEND:20150101T000001Z\r\nRRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\n"
+            ));
+        }
+        events.push_str(daily);
+        let feed = parse(&events);
+        assert_eq!(daily_count(&feed), 0);
+        assert!(feed.partial.budget_spent);
+        assert_eq!(feed.partial.capped, 10);
+    }
 }
