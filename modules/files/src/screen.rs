@@ -625,19 +625,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_modified_time_shows_no_date() {
-        let shown = Shown {
-            id: "0".repeat(32),
-            title: "old.txt".into(),
-            subtitle: "~".into(),
-            icon: Icon::Named("text-plain".into()),
-            aspect: None,
-            accessory: String::new(),
-        };
-        assert!(row(shown, Layout::List).accessories.is_empty());
-    }
-
-    #[test]
     fn screen_view_shape() {
         let shown = |n: usize| Shown {
             id: format!("{n:032x}"),

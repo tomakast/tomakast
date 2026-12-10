@@ -1579,16 +1579,16 @@ mod tests {
     }
 
     #[test]
-    fn old_snapshot_version_is_refused() {
+    fn snapshot_of_another_version_is_refused() {
         let tmp = crate::tempdir();
         touch(&tmp.path().join("a.txt"));
         let rules = rules_for(tmp.path(), &[], false);
         let mut bytes = FileIndex::walk(&rules).to_snapshot(7);
         assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
-        // Version 1 had no dataless flags and could hold the insides of packages.
+        // Version 1: no dataless flags, and the insides of packages.
         bytes[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
         assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
-        // Version 2 had no size, creation time or kind: a hand-built one is refused too.
+        // Version 2, hand-built: no size, creation time or kind.
         let mut v2 = Vec::new();
         v2.extend_from_slice(SNAPSHOT_MAGIC);
         v2.extend_from_slice(&2u32.to_le_bytes());
@@ -1609,7 +1609,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_cut_inside_the_new_fields_is_refused() {
+    fn snapshot_cut_anywhere_is_refused() {
         let tmp = crate::tempdir();
         touch(&tmp.path().join("a.txt"));
         let rules = rules_for(tmp.path(), &[], false);
@@ -1654,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_v3_round_trips_size_created_kind() {
+    fn snapshot_round_trips_size_created_and_kind() {
         let tmp = crate::tempdir();
         fs::create_dir(tmp.path().join("d")).unwrap();
         fs::write(tmp.path().join("d/a.pdf"), b"12345678").unwrap();

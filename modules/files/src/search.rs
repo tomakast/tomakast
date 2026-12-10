@@ -1243,57 +1243,33 @@ mod tests {
         assert_eq!(top(&idx, "caf report", &sig), raw);
     }
 
+    /// Between two equal matches, an opened file beats one on the recent list, which beats a
+    /// plain one; either file can win, so the signal decides, not the order.
     #[test]
-    fn opened_beats_unopened_equal_match() {
+    fn opened_then_recent_list_beat_an_equal_match() {
         let tmp = crate::tempdir();
         touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
         touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
         let idx = index_of(tmp.path());
-        for opened in ["a/report.txt", "b/report.txt"] {
+        // (opened, on the recent list, the top match)
+        let cases = [
+            (Some("a"), None, "a"),
+            (Some("b"), None, "b"),
+            (None, Some("a"), "a"),
+            (None, Some("b"), "b"),
+            (Some("b"), Some("a"), "b"),
+        ];
+        for (opened, listed, want) in cases {
+            let report = |dir: &str| tmp.path().join(dir).join("report.txt");
             let mut sig = Sig::new(tmp.path());
-            let p = tmp.path().join(opened);
-            sig.opened.insert(
-                p.clone(),
-                Opened {
-                    count: 1,
-                    last: NOW - 50,
-                },
-            );
-            assert_eq!(top(&idx, "report", &sig), p);
+            if let Some(dir) = opened {
+                let last = NOW - 50;
+                sig.opened.insert(report(dir), Opened { count: 1, last });
+            }
+            sig.recent.extend(listed.map(report));
+            let got = top(&idx, "report", &sig);
+            assert_eq!(got, report(want), "opened {opened:?}, listed {listed:?}");
         }
-    }
-
-    #[test]
-    fn recent_list_beats_plain_equal_match() {
-        let tmp = crate::tempdir();
-        touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
-        touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
-        let idx = index_of(tmp.path());
-        for listed in ["a/report.txt", "b/report.txt"] {
-            let mut sig = Sig::new(tmp.path());
-            let p = tmp.path().join(listed);
-            sig.recent.insert(p.clone());
-            assert_eq!(top(&idx, "report", &sig), p);
-        }
-    }
-
-    #[test]
-    fn opened_beats_recent_list() {
-        let tmp = crate::tempdir();
-        touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
-        touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
-        let idx = index_of(tmp.path());
-        let mut sig = Sig::new(tmp.path());
-        let opened = tmp.path().join("b/report.txt");
-        sig.opened.insert(
-            opened.clone(),
-            Opened {
-                count: 1,
-                last: NOW - 50,
-            },
-        );
-        sig.recent.insert(tmp.path().join("a/report.txt"));
-        assert_eq!(top(&idx, "report", &sig), opened);
     }
 
     #[test]
