@@ -2234,6 +2234,17 @@ fn launch(cx: &mut TestAppContext, modules: Vec<Box<dyn Module>>) -> Rc<RefCell<
 
 /// Delivers core events until no dynamic source owes the latest search its
 /// tiles, then what that queued.
+/// Applies core events until the list shows echo's row: [`deliver_answers`] waits for the
+/// tiles only, and echo may answer after them.
+fn deliver_row(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
+    while root_selection(cx).as_deref() != Some("Echo") {
+        let ev = wait_event(&core.borrow().events());
+        let update = core.borrow_mut().apply(ev, LocalNow::now());
+        hand(cx, update);
+        cx.run_until_parked();
+    }
+}
+
 fn deliver_answers(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
     deliver_until(cx, core, |core| !core.widget_answers_pending());
     drain(cx, core);
@@ -2375,6 +2386,7 @@ fn a_selected_condition_tile_climbs_to_the_field(cx: &mut TestAppContext) {
     let core = launch(cx, vec![Box::new(Calc(calc())), Box::new(echo())]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
     assert!(ring(cx, CALC_TILE));
 
     press(cx, "up");
@@ -2410,6 +2422,7 @@ fn enter_in_the_field_runs_the_first_row(cx: &mut TestAppContext) {
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo)]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
     assert!(ring(cx, CALC_TILE));
 
     press(cx, "up");
@@ -2604,13 +2617,7 @@ fn enter_on_a_stale_selected_tile_falls_back_to_the_first_row(cx: &mut TestAppCo
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo)]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
-    // Echo's row for `2+2` too: else, coming late, it would pass below for the row of `2+23`.
-    while root_selection(cx).as_deref() != Some("Echo") {
-        let ev = wait_event(&core.borrow().events());
-        let update = core.borrow_mut().apply(ev, LocalNow::now());
-        hand(cx, update);
-        cx.run_until_parked();
-    }
+    deliver_row(cx, &core);
     assert!(ring(cx, CALC_TILE));
     delay.store(300, Ordering::SeqCst);
 
@@ -2651,6 +2658,7 @@ fn enter_waits_for_the_new_answer_and_never_acts_on_an_older_one(cx: &mut TestAp
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo)]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
     assert!(ring(cx, CALC_TILE));
 
     // 1. Typed and pressed before the answers to `2+23` are in.
@@ -2693,12 +2701,7 @@ fn enter_falls_back_to_the_first_row_when_no_tile_arrives_in_time(cx: &mut TestA
 
     type_text(cx, "2+2");
     // The row arrives; the tile is still being drawn.
-    while root_selection(cx).as_deref() != Some("Echo") {
-        let ev = wait_event(&core.borrow().events());
-        let update = core.borrow_mut().apply(ev, LocalNow::now());
-        hand(cx, update);
-        cx.run_until_parked();
-    }
+    deliver_row(cx, &core);
     assert!(core.borrow().widget_answers_pending());
     press(cx, "enter");
     cx.executor().advance_clock(Duration::from_millis(115));
@@ -2751,6 +2754,7 @@ fn ctrl_k_waits_like_enter(cx: &mut TestAppContext) {
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo())]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
 
     type_text(cx, "3");
     press(cx, TOGGLE_ACTIONS_KEY);
@@ -3033,6 +3037,7 @@ fn tab_while_enter_waits_drops_the_enter(cx: &mut TestAppContext) {
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo)]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
     type_text(cx, "3");
     press(cx, "enter");
 
@@ -3063,6 +3068,7 @@ fn an_older_answer_landing_after_enter_is_never_acted_on(cx: &mut TestAppContext
     type_text(cx, "3");
     press(cx, "enter");
     deliver_answers(cx, &core);
+    deliver_row(cx, &core);
 
     poll("the copy", || {
         !widget_actions(&events.lock().unwrap()).is_empty()
