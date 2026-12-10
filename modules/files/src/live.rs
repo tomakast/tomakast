@@ -1796,8 +1796,8 @@ mod tests {
         }
         let env = Env::new();
         touch(&env.path("seed.txt"));
-        // The default debounce: under load a short one let the retries of the locked folder
-        // crowd out the event for after.txt.
+        // The default debounce: with the short one of the other tests, this test failed once
+        // on macOS under heavy load (cause not found).
         let live = env.start(Options {
             debounce: Options::default().debounce,
             ..test_options()
