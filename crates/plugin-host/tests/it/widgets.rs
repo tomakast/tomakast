@@ -530,8 +530,8 @@ fn an_up_on_another_node_is_not_one() {
 #[test]
 fn unsolicited_widget_effects_are_rate_limited() {
     let mut h = harness();
-    // `init`'s set-widget-images: let their 1 s window pass first.
-    std::thread::sleep(Duration::from_millis(1100));
+    // `init`'s two set-widget-images may still be in the 1 s window: of the 31, the first 28
+    // pass at least and the 31st never does (the exact count is `caps::tests`').
     h.run(SINK, "timer-reply:10:image-flood:31").unwrap();
     let toast = h.toast();
     assert_eq!(toast.kind, ToastKind::Error, "{toast:?}");
@@ -541,8 +541,8 @@ fn unsolicited_widget_effects_are_rate_limited() {
         "{message}"
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while h.core.widget_image(ID, "flood29").is_none() {
-        assert!(Instant::now() < deadline, "the first 30 images arrive");
+    while h.core.widget_image(ID, "flood27").is_none() {
+        assert!(Instant::now() < deadline, "the first 28 images arrive");
         h.update();
     }
     assert!(

@@ -85,20 +85,18 @@ fn repeating_timer_minimum_interval() {
     assert_eq!(start(&mut h, "timer:10:once"), "Ok(1)");
     assert_eq!(fired(&mut h, ARRIVE).as_deref(), Some("1"));
 
+    // It repeats, at most once per 250 ms: three fires take at least 750 ms (a load spike
+    // can only delay fires, never add any).
+    let began = Instant::now();
     assert_eq!(start(&mut h, "timer:250:repeat"), "Ok(2)");
-    let window = Duration::from_millis(2600);
-    let begin = Instant::now();
-    let mut fires = 0;
-    while begin.elapsed() < window {
-        if let Some(id) = fired(&mut h, Duration::from_millis(50)) {
-            assert_eq!(id, "2");
-            fires += 1;
-        }
+    for _ in 0..3 {
+        assert_eq!(fired(&mut h, ARRIVE).as_deref(), Some("2"));
     }
-    // At most one fire per 250 ms (a load spike can only delay or skip fires, never add
-    // any), and it does repeat.
-    let most = (window.as_millis() / 250) as usize;
-    assert!((2..=most).contains(&fires), "{fires} fires in {window:?}");
+    assert!(
+        began.elapsed() >= Duration::from_millis(750),
+        "three fires in {:?}",
+        began.elapsed()
+    );
 }
 
 #[test]
@@ -144,13 +142,12 @@ fn cancel_stops_timer() {
     assert_eq!(start(&mut h, "timer:250:repeat"), "Ok(1)");
     assert_eq!(fired(&mut h, ARRIVE).as_deref(), Some("1"));
     h.run(SINK, "cancel:1").unwrap();
-    assert_eq!(fired(&mut h, Duration::from_millis(700)), None);
-
     // A one-shot cancelled before it is due never fires; cancelling an unknown id is a no-op.
     assert_eq!(start(&mut h, "timer:200:once"), "Ok(2)");
     h.run(SINK, "cancel:2").unwrap();
     h.run(SINK, "cancel:99").unwrap();
-    assert_eq!(fired(&mut h, Duration::from_millis(500)), None);
+    // Neither fires: nearly three intervals of the repeating timer pass.
+    assert_eq!(fired(&mut h, Duration::from_millis(700)), None);
 }
 
 /// Timer 1's event cancels timer 2, whose event was already taken from the inbox with it (one
