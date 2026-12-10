@@ -4,6 +4,28 @@ Date: 2026-12-07. Status: agreed with the user in chat. This file records what w
 across the whole round so it survives between sessions. Each part gets its own full design
 before it is planned; part 1 is `2026-12-07-icloud-thumbnails-preview-design.md`.
 
+## Status (2026-12-10)
+
+Parts 1 and 2 and the Rows/Columns half of part 4 are built, in PR #11 (branch
+`file-search-round2`), with the filter bar's keyboard focus and the Files settings rework
+(`2026-12-09-*-design.md`). Left, each to be done as its own stage on its own branch:
+
+1. **Part 3, pins** (below). Before its design, confirm the storage format with the user.
+2. **Part 4, Photos** (below): PhotoKit, Where = Photos, "Search Photos".
+3. **Part 2 acceptance record:** filters and sorting checked by hand, written up in
+   `docs/experiments/` like the iCloud, thumbnails and preview one.
+
+Small leftovers from PR #11, both raised with the user:
+
+- **A root inside iCloud Drive with iCloud Drive itself removed** (`…/CloudDocs/Work`): the
+  Settings page names it `iCloud Drive › Work`, the Where menu and the rows give the full
+  path, because the module's `Places` knows iCloud names only through the cloud roots.
+  Proposed: the module names such a root `iCloud Drive › …` too. Not decided.
+- **The settings scrollbar slides off the edge as it fades** (gpui-base's exit animation
+  moves it whatever the entrance). Kept as is by the user. A fix would vendor `gpui-base`
+  under `third_party/` with a small patch to `ScrollbarVisibility::set_visible`, as
+  `gpui-pre-linux` is.
+
 ## Why
 
 macOS integration is weak. The main gap: files in iCloud are not found at all, because
