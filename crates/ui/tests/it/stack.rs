@@ -2370,14 +2370,26 @@ fn set_root_query_over_two_views_closes_both(cx: &mut TestAppContext) {
 
     assert!(pushed_ids(cx).is_empty());
     assert_eq!(query_value(cx), "fir");
-    let closed: Vec<_> = events
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| *e == ViewEvent::Closed)
-        .map(|(v, _)| v.0.clone())
-        .collect();
-    assert_eq!(closed, ["fake/sheet", "fake/sub"], "top first");
+    let closed = || -> Vec<String> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| *e == ViewEvent::Closed)
+            .map(|(v, _)| v.0.clone())
+            .collect()
+    };
+    // The module takes view events on its own thread: wait for both.
+    let asked = std::time::Instant::now();
+    while closed().len() < 2 {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(5),
+            "closed: {:?}",
+            closed()
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(closed(), ["fake/sheet", "fake/sub"], "top first");
 }
 
 #[gpui_kit::test]
