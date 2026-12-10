@@ -30,10 +30,10 @@ use std::time::{Duration, Instant};
 use support::harness::*;
 use tomakast_core::testing::FakeModule;
 use tomakast_core::{CoreUpdate, Effect, Item, ItemId, ItemKind, ToastKind, View, ViewEvent};
-use tomakast_plugin_host::Epoch;
 use tomakast_plugin_host::epoch::deadline_ticks;
 use tomakast_plugin_host::plugin::SEARCH_DEADLINE;
 use tomakast_plugin_host::widget_caps::check_svg;
+use tomakast_plugin_host::{Epoch, Recorder};
 use tomakast_ui::markdown::{self, Block};
 
 /// The probe `action` (see the kitchen-sink crate doc) and the metadata it answers.
@@ -63,11 +63,18 @@ fn is_err(value: &str) -> bool {
 /// types; without it the query never reaches the guest.
 #[test]
 fn search_needs_the_search_permission() {
-    let mut h = harness_with(|p| p.manifest.permissions.search = false, BTreeMap::new());
-    let answer = h.search("echo:typed");
+    let recorder = Recorder::default();
+    let mut h = harness_built(
+        |p| p.manifest.permissions.search = false,
+        BTreeMap::new(),
+        |p| p.with_recorder(recorder.clone()),
+    );
+    h.core.search("echo:typed", now());
+    // A call after the search: the plugin's worker has taken the search by its answer.
+    assert!(h.run("kitchen-sink/hello", "run").is_ok());
     assert!(
-        answer.as_ref().is_none_or(Vec::is_empty),
-        "the plugin saw the query: {answer:?}"
+        !recorder.entries().contains("export search"),
+        "the plugin saw the query"
     );
     // With the permission the same query is answered (the harness default).
     let mut h = harness();

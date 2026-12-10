@@ -313,6 +313,9 @@ pub fn no_zone() -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
     Arc::new(|| None)
 }
 
+/// A time zone source, as `WasmPlugin::with_time_zone` takes it.
+pub type ZoneSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// Opens the [`held_zone`] source for good.
 pub struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
 
@@ -327,11 +330,7 @@ impl Gate {
 /// opens (at most 10 s, so a failing test does not hang), and tells each call on the
 /// receiver as it arrives: a test parks a plugin call there (kitchen-sink's `zone:<text>`
 /// search) to act while the plugin is busy.
-pub fn held_zone() -> (
-    Arc<dyn Fn() -> Option<String> + Send + Sync>,
-    mpsc::Receiver<()>,
-    Gate,
-) {
+pub fn held_zone() -> (ZoneSource, mpsc::Receiver<()>, Gate) {
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let (tx, entered) = mpsc::channel();
     let held = Arc::clone(&gate);

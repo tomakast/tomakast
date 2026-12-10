@@ -15,7 +15,7 @@ use support::harness::{
 use tomakast_core::strip::VisibleTile;
 use tomakast_core::widget::{Frame, NodeKind, Params, WidgetEvent, params};
 use tomakast_core::{Effect, LineAnnotation, ListView, ScratchpadView, Toast, View, ViewEvent};
-use tomakast_plugin_host::{Fix, Observer, Package, PreferencesHandle, Responder};
+use tomakast_plugin_host::{Fix, Observer, Package, PreferencesHandle, Recorder, Responder};
 
 const ID: &str = "calc";
 const KIB: usize = 1024;
@@ -1616,6 +1616,18 @@ fn init_fetches_rates_and_search_uses_them() {
     assert!(calc.unsolicited.is_empty(), "{:?}", calc.unsolicited);
 }
 
+/// `responder`, counting the requests it has answered.
+fn counted(responder: Responder) -> (Responder, Arc<AtomicUsize>) {
+    let answered = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&answered);
+    let responder: Responder = Arc::new(move |method: &str, url: &str| {
+        let answer = responder(method, url);
+        count.fetch_add(1, Ordering::SeqCst);
+        answer
+    });
+    (responder, answered)
+}
+
 #[test]
 fn bad_rate_answers_store_nothing() {
     for (name, responder) in [
@@ -1626,11 +1638,15 @@ fn bad_rate_answers_store_nothing() {
         ("empty", answering(200, "{}")),
         ("over 8 KiB", oversized()),
     ] {
+        let (responder, answered) = counted(responder);
         let mut calc = served(&[], responder);
-        calc.settle(Duration::from_millis(300));
+        settle_until(&mut calc, "both answers", |_| {
+            answered.load(Ordering::SeqCst) == 2
+        });
+        // A search waits behind the answers' events: calc has handled them by its answer.
+        assert!(calc.answers("100 usd in rub").is_empty(), "{name}");
         assert_eq!(calc.get("rates:fiat"), None, "{name}");
         assert_eq!(calc.get("rates:crypto"), None, "{name}");
-        assert!(calc.answers("100 usd in rub").is_empty(), "{name}");
         assert_eq!(calc.answers("2+2")[0].result, "4", "{name}");
         assert!(
             calc.unsolicited.is_empty(),
@@ -1642,14 +1658,28 @@ fn bad_rate_answers_store_nothing() {
 
 #[test]
 fn fresh_stored_rates_are_not_fetched_again() {
+    // `init` starts the fetches it makes: once it has run, none was started.
+    let recorder = Recorder::default();
     let (responder, seen) = fake_rates();
-    let mut calc = served(&seeded_rates(60), responder);
-    calc.settle(Duration::from_millis(300));
+    let seed = seeded_rates(60)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let calc = plugin_harness_with(
+        ID,
+        PluginSetup {
+            seed,
+            responder,
+            ..PluginSetup::default()
+        },
+        |plugin| plugin.with_recorder(recorder.clone()),
+    );
     assert!(
-        seen.lock().unwrap().is_empty(),
+        !recorder.entries().contains("import http.fetch"),
         "{:?}",
         seen.lock().unwrap()
     );
+    drop(calc);
     // Fiat two hours old, crypto a minute old: only fiat is fetched.
     let (responder, seen) = fake_rates();
     let fiat = seeded_rates(2 * 3600).swap_remove(0);

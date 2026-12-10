@@ -77,18 +77,17 @@ fn init_tells_what_the_unset_languages_stand_for() {
     );
 }
 
+/// That the plugin reports no more `preference-default`: a search waits behind what the
+/// plugin was doing, whose reports are sent by the search's answer.
+fn none_told(h: &mut Harness) -> bool {
+    h.search_answer("firefox");
+    !std::iter::from_fn(|| h.plugin_events.try_recv().ok())
+        .any(|event| matches!(event, PluginEvents::PreferenceDefault { .. }))
+}
+
 /// The `preference-default`s the plugin reports within 5 s, until `want` of them arrived.
 fn told(h: &mut Harness, want: usize) -> Vec<(String, String)> {
-    told_within(h, want, Duration::from_secs(5))
-}
-
-/// That the plugin reports no `preference-default` for half a second.
-fn none_told(h: &mut Harness) -> bool {
-    told_within(h, 1, Duration::from_millis(500)).is_empty()
-}
-
-fn told_within(h: &mut Harness, want: usize, within: Duration) -> Vec<(String, String)> {
-    let deadline = Instant::now() + within;
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut told = Vec::new();
     while told.len() < want && Instant::now() < deadline {
         match h.plugin_events.try_recv() {
