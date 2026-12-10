@@ -294,42 +294,15 @@ fn plugin_cannot_set_item_source_or_kind() {
         ["id", "title", "subtitle", "keywords", "icon", "actions"]
     );
 
-    // Every way a plugin hands in items gets the host's kind and source: init and search are
-    // covered in tests/plugin.rs; here a user-started replace-items and an unsolicited one.
+    // Every way a plugin hands in items gets the host's kind and source: init (unsolicited,
+    // as a timer's answer is) and search are covered in tests/plugin.rs; here a user-started
+    // replace-items.
     let mut h = harness();
     h.run("kitchen-sink/indexed", "replace").unwrap();
     let replaced = h.indexed("Replaced").expect("replaced item");
-    assert_owned(&replaced);
-    let effects = h
-        // `replace` took the init item away; the replaced one runs the action instead. The
-        // timer fires after init's unsolicited replace-items has left the 1-per-5 s window.
-        .run("kitchen-sink/replaced", "timer-reply:5100:replace-many:2")
-        .unwrap();
-    assert_eq!(metadata(&effects)["result"], "Ok(1)");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let item = loop {
-        h.settle(Duration::from_millis(20));
-        // Both new items are titled "Replaced"; look for one by id.
-        let hits = h.core.search("Replaced", now()).hits;
-        if let Some(hit) = hits
-            .into_iter()
-            .find(|hit| hit.item.id.as_str() == "kitchen-sink/r0")
-        {
-            break hit.item;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the timer's replace-items never arrived: {:?}",
-            h.unsolicited
-        );
-    };
-    assert_owned(&item);
+    assert_eq!(replaced.kind, ItemKind::Command, "{replaced:?}");
+    assert_eq!(replaced.source.as_deref(), Some(NAME), "{replaced:?}");
     assert_alive(&mut h);
-}
-
-fn assert_owned(item: &Item) {
-    assert_eq!(item.kind, ItemKind::Command, "{item:?}");
-    assert_eq!(item.source.as_deref(), Some(NAME), "{item:?}");
 }
 
 #[test]

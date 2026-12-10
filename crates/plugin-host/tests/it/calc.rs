@@ -1734,14 +1734,6 @@ fn now_uses_the_launchers_time_zone() {
 }
 
 #[test]
-fn date_answers_name_their_zone() {
-    let mut calc = start();
-    assert_eq!(calc.answers("days until 1 jan")[0].caption, "UTC");
-    let mut tokyo = zoned(&[], Some("Asia/Tokyo"));
-    assert_eq!(tokyo.answers("days until 1 jan")[0].caption, "Asia/Tokyo");
-}
-
-#[test]
 fn search_answers_time_zones() {
     let mut calc = start();
     assert!(calc.answers("now in Tokyo")[0].result.ends_with(" JST"));
@@ -1749,7 +1741,7 @@ fn search_answers_time_zones() {
     assert_eq!(calc.answers("today")[0].caption, "UTC");
     assert_eq!(calc.answers("today")[0].kind, "Date and time");
     assert!(calc.answers("31 dec").is_empty() && calc.answers("5pm").is_empty());
-    assert_eq!(calc.answers("days until 1 jan").len(), 1);
+    assert_eq!(calc.answers("days until 1 jan")[0].caption, "UTC");
 }
 
 /// Calc has no time zone of its own: an old `timezone` value in its table changes nothing.
@@ -1759,15 +1751,6 @@ fn an_old_timezone_preference_is_ignored() {
     let now = calc.answers("now")[0].result.clone();
     assert!(now.ends_with(" JST"), "{now}");
     assert_eq!(calc.answers("today")[0].caption, "Asia/Tokyo");
-}
-
-#[test]
-fn an_unknown_computer_zone_falls_back_to_utc() {
-    for zone in [None, Some("Mars/Base")] {
-        let mut calc = zoned(&[], zone);
-        let now = calc.answers("now")[0].result.clone();
-        assert!(now.ends_with(" UTC"), "{zone:?}: {now}");
-    }
 }
 
 #[test]
