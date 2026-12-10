@@ -1392,18 +1392,22 @@ mod tests {
     }
 
     /// The options of a run that keeps its index in `snapshot` and whose walks wait for
-    /// `gate` (a message, or the gate dropped) before they are swapped in.
-    fn held_walks(snapshot: PathBuf, gate: mpsc::Receiver<()>) -> Options {
-        let gate = Mutex::new(gate);
-        Options {
+    /// `gate` (a message, or the gate dropped) before they are swapped in. The receiver
+    /// returned hears of each walk as it begins to wait.
+    fn held_walks(snapshot: PathBuf, gate: mpsc::Receiver<()>) -> (Options, mpsc::Receiver<()>) {
+        let (began_tx, began) = mpsc::channel();
+        let (began_tx, gate) = (Mutex::new(began_tx), Mutex::new(gate));
+        let opts = Options {
             snapshot: Some(snapshot),
             walk: Box::new(move |rules| {
                 let index = FileIndex::walk(rules);
+                let _ = began_tx.lock().unwrap().send(());
                 let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
                 index
             }),
             ..test_options()
-        }
+        };
+        (opts, began)
     }
 
     #[test]
@@ -1426,7 +1430,7 @@ mod tests {
 
         // The next one finds what was saved while its walk is held back, then the new file.
         let (release, gate) = mpsc::channel();
-        let live = env.start(held_walks(snapshot.clone(), gate));
+        let live = env.start(held_walks(snapshot.clone(), gate).0);
         wait_for("the saved index read back", || live.is_ready());
         assert_eq!(found(&live, "old", &env.home), [env.path("a/old.txt")]);
         assert!(
@@ -1454,9 +1458,11 @@ mod tests {
 
         env.write_config(&env.roots_config(&["b"]));
         let (release, gate) = mpsc::channel();
-        let live = env.start(held_walks(snapshot, gate));
-        // Not ready until the walk of the new roots is in: nothing of `a` is shown meanwhile.
-        std::thread::sleep(Duration::from_millis(300));
+        let (opts, walk_began) = held_walks(snapshot, gate);
+        let live = env.start(opts);
+        // Not ready until the walk of the new roots is in: nothing of `a` is shown meanwhile
+        // (the saved index is read back, or not, before the walk begins).
+        walk_began.recv_timeout(PATIENCE).expect("the walk began");
         assert!(!live.is_ready());
         assert!(!has(&live, &env.path("a/old.txt")));
         release.send(()).unwrap();
@@ -1585,7 +1591,7 @@ mod tests {
         touch(&env.path("seed.txt"));
         let opts = Options {
             watch_cap: 0,
-            poll_every: Duration::from_millis(300),
+            poll_every: Duration::from_millis(20),
             ..test_options()
         };
         let live = env.start(opts);
@@ -1732,7 +1738,7 @@ mod tests {
         let opts = Options {
             // home and sub: the second watch fails as if the system's limit were reached.
             fake_watch_limit: Some(1),
-            poll_every: Duration::from_millis(100),
+            poll_every: Duration::from_millis(20),
             ..test_options()
         };
         let live = env.start(opts);
