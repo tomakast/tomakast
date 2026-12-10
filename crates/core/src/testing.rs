@@ -1,7 +1,7 @@
 //! Test doubles. Available with the `testing` feature.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::effect::Effect;
@@ -31,7 +31,7 @@ pub type WidgetEventHandler = fn(&str, &Params, WidgetEvent) -> anyhow::Result<V
 pub type SeenWidgetEvent = (String, Params, WidgetEvent);
 
 /// How long [`wait_event`] waits before failing the test.
-const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Keeps the calling thread busy until it has used `cpu` of CPU time (of
 /// wall time where there is no thread clock).
@@ -42,13 +42,25 @@ pub fn burn_cpu(cpu: Duration) {
     }
 }
 
-/// Milliseconds of CPU time that make a render late in this build: past
-/// [`soft_render_deadline`].
-pub fn late_render_millis() -> u64 {
-    soft_render_deadline().as_millis() as u64 + 4
+/// A soft render deadline for tests to hold a core to (see
+/// [`Core::set_soft_render_deadline`](crate::Core::set_soft_render_deadline)): short where
+/// it is CPU time (unix), so that a late render costs little; [`soft_render_deadline`]
+/// where it is wall time, which a loaded machine stretches.
+pub fn test_render_deadline() -> Duration {
+    if cfg!(unix) {
+        Duration::from_millis(4)
+    } else {
+        soft_render_deadline()
+    }
 }
 
-/// Blocks until the next core event arrives; panics after 5 s.
+/// Milliseconds of CPU time that make a render late: past [`test_render_deadline`].
+pub fn late_render_millis() -> u64 {
+    test_render_deadline().as_millis() as u64 + 4
+}
+
+/// Blocks until the next core event arrives; panics after 10 s, which only a failing test
+/// waits out.
 pub fn wait_event(rx: &async_channel::Receiver<CoreEvent>) -> CoreEvent {
     let deadline = Instant::now() + EVENT_TIMEOUT;
     loop {
@@ -63,6 +75,37 @@ pub fn wait_event(rx: &async_channel::Receiver<CoreEvent>) -> CoreEvent {
             }
             Err(async_channel::TryRecvError::Closed) => panic!("core event channel closed"),
         }
+    }
+}
+
+/// A gate a [`FakeModule`] call waits at while it is shut (see
+/// [`FakeModule::with_gate`]), so that a test knows the call is still running.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    /// How long a call waits at a shut gate before it goes on anyway: a test
+    /// that never opens it fails on what it asserts, rather than hanging.
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// A shut gate.
+    pub fn shut() -> Gate {
+        Gate::default()
+    }
+
+    /// Opens the gate for every call, waiting or to come.
+    pub fn open(&self) {
+        let (open, changed) = &*self.0;
+        *open.lock().unwrap() = true;
+        changed.notify_all();
+    }
+
+    fn pass(&self) {
+        let (open, changed) = &*self.0;
+        let open = open.lock().unwrap();
+        let _ = changed
+            .wait_timeout_while(open, Self::LIMIT, |open| !*open)
+            .unwrap();
     }
 }
 
@@ -87,6 +130,8 @@ pub struct FakeModule {
     widget_event_handler: Option<WidgetEventHandler>,
     /// Sleep before answering `run_action`, `search`, `on_view_event` and `render_widget`.
     delay: Duration,
+    /// `Some`: `run_action`, `search` and `on_view_event` wait here, after the delay.
+    gate: Option<Gate>,
     /// Milliseconds of extra sleep before answering `render_widget` only; may change any time.
     render_delay: Arc<AtomicU64>,
     /// Milliseconds of CPU time `render_widget` burns; may change any time.
@@ -135,6 +180,7 @@ impl FakeModule {
             render_handler: None,
             widget_event_handler: None,
             delay: Duration::ZERO,
+            gate: None,
             render_delay: Arc::default(),
             render_work: Arc::default(),
             renders: Arc::default(),
@@ -175,6 +221,22 @@ impl FakeModule {
     pub fn with_on_wake(mut self, handler: WakeHandler) -> FakeModule {
         self.wake_handler = Some(handler);
         self
+    }
+
+    /// Holds `run_action`, `search` and `on_view_event` at `gate` while it is
+    /// shut: after [`threads`](Self::threads) and [`readings`](Self::readings)
+    /// record the call, before [`calls`](Self::calls),
+    /// [`searches`](Self::searches) and [`view_events`](Self::view_events) do.
+    pub fn with_gate(mut self, gate: Gate) -> FakeModule {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Waits at the gate, if there is one.
+    fn pass_gate(&self) {
+        if let Some(gate) = &self.gate {
+            gate.pass();
+        }
     }
 
     pub fn with_delay(mut self, delay: Duration) -> FakeModule {
@@ -245,6 +307,7 @@ impl Module for FakeModule {
     fn run_action(&mut self, item: &Item, action_id: &str) -> anyhow::Result<Vec<Effect>> {
         self.record_thread();
         std::thread::sleep(self.delay);
+        self.pass_gate();
         // Read before the call is recorded, so a test that sees the call knows its outcome.
         let panic = self.panic_on_action.load(Ordering::SeqCst);
         self.calls
@@ -263,6 +326,7 @@ impl Module for FakeModule {
 
     fn search(&mut self, query: &str) -> anyhow::Result<SearchAnswer> {
         std::thread::sleep(self.delay);
+        self.pass_gate();
         let panic = self.panic_on_search.load(Ordering::SeqCst);
         self.searches.lock().unwrap().push(query.to_string());
         if panic {
@@ -328,6 +392,7 @@ impl Module for FakeModule {
 
     fn on_view_event(&mut self, view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
         std::thread::sleep(self.delay);
+        self.pass_gate();
         self.view_events
             .lock()
             .unwrap()

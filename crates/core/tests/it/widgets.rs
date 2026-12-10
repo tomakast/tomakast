@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tomakast_core::store::Store;
 use tomakast_core::strip::{StoppedWidget, VisibleTile, WidgetEnv};
 use tomakast_core::testing::{
-    FakeModule, SeenWidgetEvent, burn_cpu, late_render_millis, wait_event,
+    FakeModule, SeenWidgetEvent, burn_cpu, late_render_millis, test_render_deadline, wait_event,
 };
 use tomakast_core::{
     Action, Align, Color, ColorToken, Core, CoreEvent, CoreUpdate, Edges, Effect, Frame, HomeEdit,
@@ -14,7 +14,7 @@ use tomakast_core::{
     ModuleContext, Node, NodeKind, Params, Point, PointerAt, PointerEvent, PointerKind,
     RankWeights, SearchAnswer, Settings, Slot, TextAlign, TextNode, TextSizes, TextStyle,
     ThemeColors, TileKey, Toast, ToastKind, WidgetAnswer, WidgetContext, WidgetDecl, WidgetEvent,
-    WidgetImage, WidgetKey, WidgetSize, WidgetTheme, params,
+    WidgetImage, WidgetKey, WidgetSize, WidgetTheme, params, soft_render_deadline,
 };
 
 fn now() -> LocalNow {
@@ -203,7 +203,15 @@ fn module() -> FakeModule {
         .with_render(hello)
 }
 
+/// A core holding widget frames to [`test_render_deadline`].
 fn new_core() -> Core {
+    let mut core = production_core();
+    core.set_soft_render_deadline(test_render_deadline());
+    core
+}
+
+/// A core holding widget frames to the build's own soft render deadline.
+fn production_core() -> Core {
     Core::new(
         Store::open_in_memory().unwrap(),
         RankWeights::default(),
@@ -219,7 +227,11 @@ fn core_with(m: impl Module) -> Core {
 
 /// A started core over `m`, with the env set and `home` as the Home list.
 fn core_with_home(m: impl Module, home: Vec<HomeEntry>) -> Core {
-    let mut core = new_core();
+    started(new_core(), m, home)
+}
+
+/// `core` over `m`, started, with the env set and `home` as the Home list.
+fn started(mut core: Core, m: impl Module, home: Vec<HomeEntry>) -> Core {
     core.register(Box::new(m));
     core.set_home(home);
     core.set_widget_env(env());
@@ -328,7 +340,8 @@ fn a_late_frame_is_dropped_and_the_last_one_kept() {
         .with_render(numbered)
         .with_render_work(work.clone());
     let renders = m.renders.clone();
-    let mut core = core_with(m);
+    // The build's own deadline, which the other tests replace with a shorter one.
+    let mut core = started(production_core(), m, vec![on_home("fake/w")]);
     let t0 = Instant::now();
 
     render_and_apply(&mut core, t0);
@@ -337,7 +350,8 @@ fn a_late_frame_is_dropped_and_the_last_one_kept() {
         Some(&frame("frame 0"))
     );
 
-    work.store(late_render_millis(), Ordering::SeqCst);
+    let late = soft_render_deadline() + Duration::from_millis(4);
+    work.store(late.as_millis() as u64, Ordering::SeqCst);
     let update = render_and_apply(&mut core, t0 + Duration::from_millis(20));
 
     assert!(matches!(update, CoreUpdate::None), "{update:?}");

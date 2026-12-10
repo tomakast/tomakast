@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
-use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::testing::{FakeModule, Gate, wait_event};
 use tomakast_core::{
     Core, CoreEvent, CoreUpdate, Effect, Item, ItemId, ItemKind, LocalNow, RankWeights, ReadingKind,
 };
@@ -307,37 +307,43 @@ fn panicking_module_does_not_kill_core() {
 
 #[test]
 fn hung_module_search_misses_deadline() {
+    let gate = Gate::shut();
     let slow = FakeModule::new(Vec::new(), close)
         .with_id("slow")
         .with_search(vec![item("slow", "late", "= a late")])
-        .with_delay(Duration::from_millis(500));
+        .with_gate(gate.clone());
+    let slow_searches = slow.searches.clone();
     let fast = FakeModule::new(vec![item("fake", "firefox", "Firefox")], close)
         .with_search(vec![item("fake", "answer", "= z fast")]);
     let (mut core, _s, _d) = core_over(vec![slow, fast]);
     apply_next(&mut core, 2);
 
-    let started = Instant::now();
     let snapshot = core.search("fi", now());
-    // The slow module does not hold up the static hits.
-    assert!(started.elapsed() < Duration::from_millis(250));
+    // The slow module, still searching, does not hold up the static hits.
     let static_titles: Vec<_> = snapshot.hits.iter().map(|h| h.item.title.clone()).collect();
     assert_eq!(static_titles, ["Firefox"]);
 
     // The fast module answers first; the slow one's late answer for the
     // current generation is still merged when it arrives.
-    let updates = apply_next(&mut core, 2);
-    assert_eq!(titles(&updates[0]), ["= z fast", "Firefox"]);
-    assert!(started.elapsed() >= Duration::from_millis(500));
+    let fast = apply_next(&mut core, 1).remove(0);
+    assert_eq!(titles(&fast), ["= z fast", "Firefox"]);
+    assert!(
+        slow_searches.lock().unwrap().is_empty(),
+        "the slow search ran"
+    );
+    gate.open();
+    let late = apply_next(&mut core, 1).remove(0);
     // Equal dynamic scores keep the provider order, not the title order:
     // providers by id ("fake" before "slow"), each in its own list order.
-    assert_eq!(titles(&updates[1]), ["= z fast", "= a late", "Firefox"]);
+    assert_eq!(titles(&late), ["= z fast", "= a late", "Firefox"]);
 }
 
 #[test]
 fn searches_are_coalesced_per_module() {
+    let gate = Gate::shut();
     let slow = FakeModule::new(Vec::new(), close)
         .with_search(vec![item("fake", "answer", "= x")])
-        .with_delay(Duration::from_millis(200));
+        .with_gate(gate.clone());
     let searches = slow.searches.clone();
     let started = slow.readings.clone();
     let (mut core, _s, _d) = core_over(vec![slow]);
@@ -355,6 +361,7 @@ fn searches_are_coalesced_per_module() {
     }
     core.search("ab", now());
     let last = core.search("abc", now());
+    gate.open();
 
     // Only the newest generation's answer reaches the UI.
     let update = apply_next(&mut core, 1).remove(0);
@@ -475,6 +482,16 @@ fn wait_queued(rx: &async_channel::Receiver<CoreEvent>, n: usize) {
     }
 }
 
+/// Blocks until `shared` is held here only: the module that held it is
+/// dropped. Panics after 10 s.
+fn wait_dropped<T>(shared: &std::sync::Arc<T>, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::sync::Arc::strong_count(shared) > 1 {
+        assert!(Instant::now() < deadline, "{what} was never dropped");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The context the module's `start` received, once it has run.
 fn started_ctx(module: &FakeModule) -> impl Fn() -> tomakast_core::ModuleContext + use<> {
     let ctx = module.ctx.clone();
@@ -582,8 +599,9 @@ fn replaced_instance_events_are_dropped() {
 
 #[test]
 fn reply_of_a_replaced_instance_cannot_write_items() {
-    let old = FakeModule::new(vec![item("fake", "a", "Alpha")], publish_old)
-        .with_delay(Duration::from_millis(200));
+    let gate = Gate::shut();
+    let old =
+        FakeModule::new(vec![item("fake", "a", "Alpha")], publish_old).with_gate(gate.clone());
     let old_calls = old.calls.clone();
     let old_threads = old.threads.clone();
     let (mut core, store, _d) = core_over(vec![old]);
@@ -604,6 +622,7 @@ fn reply_of_a_replaced_instance_cannot_write_items() {
         vec![item("fake", "b", "Beta")],
         close,
     )));
+    gate.open();
 
     let updates = apply_next(&mut core, 3);
     // The old worker finished its current call and served nothing after it.
@@ -650,9 +669,9 @@ fn unregister_removes_items_and_dynamic_answers() {
             .is_err()
     );
 
-    // The worker is stopped: a wake-up is never served.
+    // The worker is stopped: a wake-up is never served, and the module goes.
     ctx.wake(7);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_dropped(&wakes, "the unregistered module");
     assert!(wakes.lock().unwrap().is_empty());
     assert!(core.events().is_empty());
 }
@@ -774,11 +793,12 @@ fn invalid_module_ids_are_refused() {
         apply_next(&mut core, 1).remove(0),
         CoreUpdate::ItemsChanged
     ));
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(core.events().is_empty());
+    // The refused ones are dropped, never started.
     for threads in refused_threads {
+        assert_eq!(std::sync::Arc::strong_count(&threads), 1);
         assert!(threads.lock().unwrap().is_empty());
     }
+    assert!(core.events().is_empty());
     assert_eq!(all_titles(&mut core), ["Alpha"]);
 }
 

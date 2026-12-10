@@ -148,17 +148,25 @@ fn latin_prefixes(items: &[Item]) -> BTreeSet<String> {
     out
 }
 
+/// `items` with their match keys, built once for every query of a test.
+fn with_keys(items: &[Item]) -> Vec<(Item, ItemKeys)> {
+    items
+        .iter()
+        .map(|it| (it.clone(), ItemKeys::new(it)))
+        .collect()
+}
+
 /// The ranking with the query as typed only: the engine's score (`combined_score`, no usage)
 /// and its tie-break (lowercase title).
-fn reference(items: &[Item], query: &str) -> Vec<String> {
+fn reference(items: &[(Item, ItemKeys)], query: &str) -> Vec<String> {
     let mut m = Matcher::new();
     let pattern = Pattern::parse(query);
     let weights = RankWeights::default();
     let usage = usage_value(&UsageStats::default(), &weights);
     let mut hits: Vec<(f64, String, String)> = items
         .iter()
-        .filter_map(|it| {
-            let s = m.score(&pattern, it, &ItemKeys::new(it))?;
+        .filter_map(|(it, keys)| {
+            let s = m.score(&pattern, it, keys)?;
             Some((
                 combined_score(s, usage, &weights),
                 it.title.to_lowercase(),
@@ -176,12 +184,13 @@ fn latin_only_corpus_is_unchanged() {
     let queries = latin_prefixes(&items);
     assert!(items.len() > 100 && queries.len() > 500);
     let mut e = engine(items.clone());
+    let keyed = with_keys(&items);
     for q in &queries {
         let got = titles(&e.search(q, now()))
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
-        assert_eq!(got, reference(&items, q), "query {q:?}");
+        assert_eq!(got, reference(&keyed, q), "query {q:?}");
     }
 }
 
@@ -190,10 +199,11 @@ fn no_top1_change_for_latin_prefixes() {
     let all = corpus();
     let queries = latin_prefixes(&latin_only(&all));
     let mut e = engine(all.clone());
+    let keyed = with_keys(&all);
     let mut changed = Vec::new();
     for q in &queries {
         let got = e.search(q, now()).first().map(|h| h.item.title.clone());
-        let want = reference(&all, q).into_iter().next();
+        let want = reference(&keyed, q).into_iter().next();
         if got != want {
             changed.push(format!("{q:?}: {got:?}, as typed {want:?}"));
         }
