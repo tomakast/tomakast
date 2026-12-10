@@ -543,7 +543,7 @@ fn sun_time(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{self, Air, Reading, Units};
+    use crate::api::{self, Air, AirHour, Reading, Units};
     use crate::ink::{context, shown};
     use crate::location::Status;
 
@@ -551,6 +551,8 @@ mod tests {
     const AIR_BERLIN: &[u8] = include_bytes!("../tests/fixtures/air-berlin.json");
     /// Fetched, and the `now` of the tests: the place's now is 2026-11-21 14:15 local.
     const F: i64 = 1_800_000_000;
+    /// 2026-11-21 06:00 local in Berlin.
+    const START: i64 = 1795237200;
     /// The hour that holds the place's now, 14:00 local.
     const HOUR_NOW: i64 = 1795266000;
     const QUARTER: f32 = 173.5;
@@ -661,6 +663,49 @@ mod tests {
         short.days.truncate(2);
         let shown = draw("daylight", &view(Some(&short), None), SINGLE);
         assert_eq!(shown[2], "—", "{shown:?}");
+    }
+
+    /// The UV tile tells the level now and until when it lasts.
+    #[test]
+    fn uv_says_its_level_and_till_when() {
+        let mut r = berlin();
+        // Synthetic hours: 6.4 from 11:00, so at the current hour, until 15:00.
+        let strong = START + 5 * 3600..START + 9 * 3600;
+        for hour in &mut r.hours {
+            hour.uv = Some(if strong.contains(&hour.at) { 6.4 } else { 0.5 });
+        }
+        let v = view(Some(&r), None);
+        assert_eq!(draw("uv", &v, SINGLE)[2..4], ["6", "High · till 15:00"]);
+    }
+
+    /// The pollen tile names the strongest pollen now with its level, and the next two.
+    #[test]
+    fn pollen_names_the_strongest_and_the_next_two() {
+        let r = berlin();
+        // Synthetic, hand-written in-season air (no fixture has pollen): birch 60, grass 30,
+        // alder 5 at the current hour, birch 20 the hour before.
+        let a = Air {
+            hours: vec![
+                AirHour {
+                    at: HOUR_NOW - 3600,
+                    pollen: [Some(0.), Some(20.), Some(10.), None, None, None],
+                    ..AirHour::default()
+                },
+                AirHour {
+                    at: HOUR_NOW,
+                    pollen: [Some(5.), Some(60.), Some(30.), None, None, None],
+                    ..AirHour::default()
+                },
+            ],
+            utc_offset: 3600,
+            fetched: F,
+        };
+        let v = view(Some(&r), Some(&a));
+        assert_eq!(
+            draw("pollen", &v, SINGLE)[1..4],
+            ["Birch pollen", "High", "Grass High · Alder Low"]
+        );
+        assert_eq!(draw("pollen", &v, QUARTER)[1..3], ["Birch pollen", "High"]);
     }
 
     #[test]

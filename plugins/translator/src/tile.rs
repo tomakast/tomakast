@@ -182,6 +182,11 @@ mod tests {
             texts(&failed),
             ["hello", "English", "No translation", "Google refused"]
         );
+        // Whatever it shows, the tile copies and opens the translator.
+        for frame in [&busy, &failed] {
+            let ids: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(ids, ["copy", "open"]);
+        }
     }
 
     #[test]

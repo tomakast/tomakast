@@ -1043,6 +1043,7 @@ mod tests {
                 "error: 'sqrt' is a function name and cannot be a variable",
             ),
             ("pi = 3", "error: 'pi' is reserved and cannot be a variable"),
+            ("e = 1", "error: 'e' is reserved and cannot be a variable"),
             (
                 "prev = 3",
                 "error: 'prev' is reserved and cannot be a variable",
