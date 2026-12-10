@@ -567,14 +567,16 @@ mod tests {
         let konsole = [(id("apps/konsole"), hk("ctrl+alt+t"))];
         let f12 = ks(Some("F12"), LeaderMode::Hold);
         let ctrl_space = ks(Some("Ctrl+Space"), LeaderMode::Hold);
-        let cases: [(
-            &str,
-            &[(ItemId, Hotkey)],
-            &Keyspace,
-            &str,
-            &str,
+        /// What is checked, the hotkeys assigned, the keyspace, the item, its hotkey, the answer.
+        type Case<'a> = (
+            &'a str,
+            &'a [(ItemId, Hotkey)],
+            &'a Keyspace,
+            &'a str,
+            &'a str,
             Result<(), Refusal>,
-        ); 8] = [
+        );
+        let cases: [Case; 8] = [
             (
                 "no ctrl, alt or super",
                 &[],
