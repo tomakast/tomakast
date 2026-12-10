@@ -186,6 +186,8 @@ impl Live {
         opts: Options,
         on_settings: impl Fn(&FilesSettings) + Send + 'static,
     ) -> Live {
+        #[cfg(all(test, target_os = "macos"))]
+        fsevents_gate::enter();
         let index = Arc::new(RwLock::new(FileIndex::default()));
         let ready = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -1081,6 +1083,52 @@ impl Live {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+/// macOS, tests: how many tests of this process run an index thread at once. Placing a
+/// watch (`FSEventStreamStart`) is a call to the system's fseventsd, which answers it only
+/// once it has caught up; with a whole suite's index threads making and watching folders at
+/// once it was measured to take up to 20 s, past the tests' patience, where it takes a few
+/// milliseconds otherwise. With four at a time it stayed well under a second, three
+/// suites running together. A test holds its permit until it ends (its thread's
+/// thread-local is dropped), so a test that starts a second index never waits for itself.
+#[cfg(all(test, target_os = "macos"))]
+mod fsevents_gate {
+    use std::cell::RefCell;
+    use std::sync::{Condvar, Mutex, PoisonError};
+
+    const PERMITS: usize = 4;
+    static FREE: Mutex<usize> = Mutex::new(PERMITS);
+    static FREED: Condvar = Condvar::new();
+
+    struct Permit;
+
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            *FREE.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            FREED.notify_one();
+        }
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Permit>> = const { RefCell::new(None) };
+    }
+
+    /// Waits for a permit, unless this thread holds one already.
+    pub(super) fn enter() {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if held.is_some() {
+                return;
+            }
+            let mut free = FREE.lock().unwrap_or_else(PoisonError::into_inner);
+            while *free == 0 {
+                free = FREED.wait(free).unwrap_or_else(PoisonError::into_inner);
+            }
+            *free -= 1;
+            *held = Some(Permit);
+        });
     }
 }
 
