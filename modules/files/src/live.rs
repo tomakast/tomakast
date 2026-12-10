@@ -1158,9 +1158,11 @@ mod tests {
         }
     }
 
+    /// The machine's git config left out, and a short debounce: the tests wait on each one.
     fn test_options() -> Options {
         Options {
             global_ignore: false,
+            debounce: Duration::from_millis(20),
             ..Options::default()
         }
     }

@@ -115,8 +115,8 @@ mod tests {
 
         std::fs::write(apps.join("b.desktop"), "[Desktop Entry]\n").unwrap();
         wait_for("first change", || count.load(Ordering::SeqCst) >= 1);
-        // The reads done by the callback must not retrigger it.
-        std::thread::sleep(Duration::from_millis(1000));
+        // The reads done by the callback must not retrigger it: five debounce times pass.
+        std::thread::sleep(Duration::from_millis(500));
         assert_eq!(
             count.load(Ordering::SeqCst),
             1,

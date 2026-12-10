@@ -1611,13 +1611,17 @@ mod tests {
 
         // The oracle: every entry, scored with keys built from scratch, in the composed form
         // names are matched in.
-        let texts: Vec<(EntryId, String)> = idx
+        let texts: Vec<(EntryId, String, TextKeys)> = idx
             .ids()
-            .map(|id| (id, composed(&display_name(idx.entry(id).name)).into_owned()))
+            .map(|id| {
+                let text = composed(&display_name(idx.entry(id).name)).into_owned();
+                let keys = TextKeys::new(&text);
+                (id, text, keys)
+            })
             .collect();
-        let scripts = texts
-            .iter()
-            .fold(Scripts::default(), |acc, (_, t)| acc.union(Scripts::of(t)));
+        let scripts = texts.iter().fold(Scripts::default(), |acc, (_, _, keys)| {
+            acc.union(keys.scripts())
+        });
         let mut m = Matcher::new();
         let no_lifts = HashMap::new();
         let mut matched_queries = 0;
@@ -1626,8 +1630,8 @@ mod tests {
             // Every match with its ranking score: the match score and the entry's own lifts.
             let mut want: Vec<(EntryId, u32)> = texts
                 .iter()
-                .filter_map(|(id, t)| {
-                    let score = m.score_text(&pattern, t, &TextKeys::new(t))?;
+                .filter_map(|(id, t, keys)| {
+                    let score = m.score_text(&pattern, t, keys)?;
                     let e = &idx.entries()[*id as usize];
                     Some((*id, ranked(score, lift(e, *id, &no_lifts, NOW))))
                 })

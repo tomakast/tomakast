@@ -1198,10 +1198,14 @@ mod tests {
         let thumbs = Thumbs::new(tmp.path().join("thumbnails"));
         // Many requests at once, then the cancel.
         let calls = Arc::new(Mutex::new(0usize));
+        let first = tmp.path().join("0.png");
+        image(&first, 600, 600);
         let files: Vec<PathBuf> = (0..50)
             .map(|n| {
                 let file = tmp.path().join(format!("{n}.png"));
-                image(&file, 600, 600);
+                if n > 0 {
+                    fs::copy(&first, &file).unwrap();
+                }
                 file
             })
             .collect();
@@ -1211,16 +1215,16 @@ mod tests {
         }
         thumbs.cancel_pending();
         assert_eq!(thumbs.queued(), 0);
-        std::thread::sleep(Duration::from_millis(500));
-        // The thread may have taken a few before the cancel (a busy machine can hold the
-        // test back between requests), never all of them.
-        assert!(*calls.lock().unwrap() < 10, "{}", calls.lock().unwrap());
         // Cancelled requests can be made again.
         let file = tmp.path().join("49.png");
         let again = Arc::new(Mutex::new(false));
         let flag = again.clone();
         thumbs.request(&file, mtime_of(&file), move || *flag.lock().unwrap() = true);
         wait_for("the request made again", || *again.lock().unwrap());
+        // The queue runs in order: what the thread took before the cancel is done by now. It
+        // may have taken a few (a busy machine can hold the test back between requests),
+        // never all of them.
+        assert!(*calls.lock().unwrap() < 10, "{}", calls.lock().unwrap());
     }
 
     #[test]

@@ -1681,8 +1681,8 @@ mod tests {
                 .with_icon_lookup(|name| Some(PathBuf::from(format!("/icons/{name}.svg"))))
         }
 
-        /// The module, started on this home with the machine's git config left out; returns
-        /// once `ready` is indexed.
+        /// The module, started on this home with the machine's git config left out and a
+        /// short debounce; returns once `ready` is indexed.
         fn start(&self, ready: &Path) -> FilesModule {
             self.start_with(ready, Options::default())
         }
@@ -1691,6 +1691,7 @@ mod tests {
             let mut module = self.module();
             module.begin(Options {
                 global_ignore: false,
+                debounce: Duration::from_millis(20),
                 ..opts
             });
             wait_for("the index", || module.indexed(ready));
