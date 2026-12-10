@@ -820,6 +820,9 @@ mod tests {
         assert_eq!(pick(&created, "date:created"), created);
         let back = pick(&created, "date:modified");
         assert_eq!(back, week);
+        // And a range chosen keeps the switch.
+        let created_first = pick(&Filters::default(), "date:created");
+        assert_eq!(pick(&created_first, "date:7"), created);
         assert!(choose(&week, DATE, "date:switch", &WhereChoices::default()).is_none());
     }
 

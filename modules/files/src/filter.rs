@@ -847,6 +847,15 @@ mod tests {
         let file = entry("a.pdf", false, 0, 1, None);
         assert!(pass(&kind(FileKind::Pdf), &file));
         assert!(!pass(&kind(FileKind::Folder), &file));
+        // A date that fails leaves out a dotted folder whatever the package test says.
+        let old = Filters {
+            date: DateFilter {
+                field: DateField::Modified,
+                range: DateRange::Today,
+            },
+            ..kind(FileKind::Folder)
+        };
+        assert!(!passes(&old, &pkg, || false, &clock()));
     }
 
     #[test]
@@ -886,6 +895,15 @@ mod tests {
         assert!(!m("отч", "report.txt"));
         assert!(m("rep", "Отчёт report.txt"));
         assert!(m("ot", "Отчёт_OldThing.txt"));
+    }
+
+    /// Digit runs compare as numbers, case aside.
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("file10", "File11"), Ordering::Less);
+        assert_eq!(natural_cmp("File2", "file2"), Ordering::Equal);
+        assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
     }
 
     #[test]

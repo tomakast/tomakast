@@ -2528,7 +2528,11 @@ mod tests {
             assert_eq!(preview.body, body);
 
             module.push_screen();
-            module.type_in(1, "fire");
+            let listed = module.type_in(1, "fire");
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                // The screen's rows offer it right after Open, as the root list's do.
+                assert_eq!(listed.rows[0].actions[1].id, PREVIEW_ACTION);
+            }
             let effects = module.choose(&local(&fire), PREVIEW_ACTION).unwrap();
             assert!(
                 matches!(&effects[..], [Effect::Preview(p)] if **p == preview),
@@ -2711,7 +2715,9 @@ mod tests {
             let env = Env::new();
             let draft = env.home.join("Draft.zzz");
             fs::create_dir_all(&draft).unwrap();
-            let mut module = env.start(&draft);
+            let plain = env.touch("draft notes.txt");
+            let mut module = env.start(&plain);
+            wait_for("the folder", || module.indexed(&draft));
             module.dataless_at = |path| Some(path.ends_with("Draft.zzz"));
             let by_type =
                 tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"))
@@ -2729,14 +2735,21 @@ mod tests {
                 };
                 assert_eq!(png.file_name().map(|n| n.to_owned()), by_type);
             };
+            // A file on this Mac has no mark.
+            let unmarked = |icon: &Option<Icon>| {
+                assert!(!matches!(icon, Some(Icon::InCloud(_))), "{icon:?}");
+            };
             let items = module.root("draft");
-            assert_eq!(items.len(), 1);
-            check(Some(items[0].kind), &items[0].icon);
+            assert_eq!(items.len(), 2);
+            let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+            check(Some(item(&draft).kind), &item(&draft).icon);
+            unmarked(&item(&plain).icon);
 
             module.push_screen();
             let listed = module.type_in(1, "draft");
-            let row = listed.rows.iter().find(|r| r.id == local(&draft)).unwrap();
-            check(None, &row.icon);
+            let row = |path: &Path| listed.rows.iter().find(|r| r.id == local(path)).unwrap();
+            check(None, &row(&draft).icon);
+            unmarked(&row(&plain).icon);
         }
 
         #[test]

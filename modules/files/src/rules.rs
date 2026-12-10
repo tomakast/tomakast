@@ -310,6 +310,13 @@ mod tests {
     }
 
     #[test]
+    fn roots_are_expanded() {
+        let r = rules(&[], false);
+        let roots: Vec<_> = r.roots().iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(roots, ["/home/u", "/home/u/docs", "/data"]);
+    }
+
+    #[test]
     fn builtin_names_hidden_globs_and_prefixes() {
         let r = rules(&["*.iso", "~/games", "/mnt/x"], false);
         assert!(r.excludes(Path::new("/home/u/node_modules"), true));

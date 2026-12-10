@@ -2146,6 +2146,21 @@ mod tests {
     }
 
     #[test]
+    fn size_filter_with_text_under_relevance() {
+        let idx = mem_index(&[
+            ("/r", true, 1, 0, None),
+            ("/r/a.bin", false, 1, 2_000_000, None),
+            ("/r/a.txt", false, 1, 10, None),
+            ("/r/adir", true, 1, 0, None),
+        ]);
+        let f = Filters {
+            size: SizeFilter::M1To100,
+            ..Filters::default()
+        };
+        assert_eq!(names(&idx, "a", &f), ["a.bin"]);
+    }
+
+    #[test]
     fn name_sort_is_natural_and_total() {
         let idx = mem_index(&[
             ("/r", true, 1, 0, None),

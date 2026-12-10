@@ -1451,6 +1451,18 @@ mod own_cache_tests {
         }
     }
 
+    #[test]
+    fn cache_name_carries_the_size() {
+        let name = cache_name(Path::new("/files/a.pdf"), 7);
+        assert!(name.ends_with("-7-512.png"), "{name}");
+        assert!(is_cache_name(&name));
+        let hash = "0123456789abcdef0123456789abcdef";
+        assert!(is_cache_name(&format!("{hash}-7.png")));
+        assert!(is_cache_name(&format!("{hash}-7-512.png")));
+        assert!(!is_cache_name(&format!("{hash}-x-512.png")));
+        assert!(!is_cache_name(&format!("{hash}-7-256.png")));
+    }
+
     /// A thumbnail of the old name (made at 256 px) is never shown, but the prune still
     /// counts it and deletes it.
     #[cfg(target_os = "macos")]

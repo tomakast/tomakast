@@ -152,6 +152,22 @@ fn search(cal: &mut CalendarModule, query: &str) -> tomakast_core::SearchAnswer 
     cal.search_with(query, &[]).unwrap()
 }
 
+/// The Today tile lists the day as My Schedule does: all-day events first, nothing over.
+#[test]
+fn today_tile_has_all_day_first_and_leaves_out_what_is_over() {
+    let mut all_day = occ("holiday", "Holiday", now(), None);
+    all_day.all_day = true;
+    all_day.start = Berlin
+        .with_ymd_and_hms(2026, 12, 7, 0, 0, 0)
+        .unwrap()
+        .with_timezone(&Utc);
+    all_day.end = all_day.start + Duration::days(1);
+    let past = occ("past", "Earlier", now() - Duration::hours(3), None);
+    let mut s = setup(vec![standup(None), past, all_day]);
+    let t = texts(&draw(&mut s.cal, "today", &single()));
+    assert_eq!(t, ["All day", "Holiday", "10:00", "Standup"]);
+}
+
 #[test]
 fn declares_both_widgets() {
     let s = setup(vec![]);
