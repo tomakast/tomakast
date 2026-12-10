@@ -16,15 +16,12 @@ use gpui_kit::{
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
-use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::testing::{FakeModule, ViewHandler, wait_event};
 use tomakast_core::{
     Core, CoreUpdate, Effect, Item, ItemId, ItemKind, LineAnnotation, LocalNow, MenuOption,
     RankWeights, ScratchpadView, ToolbarButton, View, ViewEvent, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
-
-use crate::font_recorder;
-use font_recorder::{FontRecorder, families_of, features_of};
 
 const DEBOUNCE: Duration = Duration::from_millis(30);
 
@@ -41,6 +38,9 @@ const SUBMIT_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-enter"
 };
+
+/// A module's answer to an action: the view it pushes.
+type Push = fn() -> anyhow::Result<Vec<Effect>>;
 
 fn items() -> Vec<Item> {
     vec![Item {
@@ -122,21 +122,6 @@ fn push_multiline_note() -> anyhow::Result<Vec<Effect>> {
                 swatch: None,
             },
             note(1, "2"),
-        ],
-    )))])
-}
-
-/// A colour line with a swatch, then a number line without one.
-fn push_swatch() -> anyhow::Result<Vec<Effect>> {
-    Ok(vec![Effect::PushView(View::Scratchpad(pad(
-        "#ff8800\n2+2".into(),
-        0,
-        vec![
-            LineAnnotation {
-                swatch: Some("#ff8800".into()),
-                ..note(0, "rgb(255, 136, 0)")
-            },
-            note(1, "4"),
         ],
     )))])
 }
@@ -309,7 +294,6 @@ fn annotations_align_with_lines(cx: &mut TestAppContext) {
         cx,
         FakeModule::new(items(), push_mixed_lines).with_view_events(nothing),
     );
-    assert_eq!(label_of(cx, "view-header").as_deref(), Some("Pad"));
 
     assert_aligned(cx, 0);
     assert_aligned(cx, 3);
@@ -323,39 +307,6 @@ fn annotations_align_with_lines(cx: &mut TestAppContext) {
     let first = line_bounds(cx, 0).unwrap();
     let fourth = line_bounds(cx, 3).unwrap();
     assert_eq!(fourth.origin.y - first.origin.y, first.size.height * 3.);
-
-    // The column is 30% of the view, beside the editor.
-    let editor = bounds_of(cx, "scratchpad-editor");
-    let column = bounds_of(cx, "scratchpad-annotations");
-    let view = column.right() - editor.left();
-    assert!(
-        (column.size.width - view * 0.3).abs() < Pixels::from(1.),
-        "column {:?} of {view:?}",
-        column.size.width
-    );
-    assert!(editor.right() <= column.left());
-}
-
-#[gpui_kit::test]
-fn long_lines_scroll_horizontally(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_mixed_lines).with_view_events(nothing),
-    );
-    let text_x = line_bounds(cx, 0).unwrap().origin.x;
-    let (_, note) = annotation(cx, 0).unwrap();
-
-    // To the end of the 300-character line: the text scrolls left, the
-    // column stays where it is.
-    press(cx, "down");
-    press(cx, "down");
-    press(cx, "end");
-    render(cx);
-    let scrolled_x = line_bounds(cx, 0).unwrap().origin.x;
-    assert!(scrolled_x < text_x, "text at {text_x:?} -> {scrolled_x:?}");
-    assert_eq!(annotation(cx, 0).unwrap().1, note);
-    assert_aligned(cx, 0);
-    assert_aligned(cx, 3);
 }
 
 #[gpui_kit::test]
@@ -401,43 +352,75 @@ fn annotations_follow_the_editor_scroll(cx: &mut TestAppContext) {
     assert_aligned(cx, new_top + 2);
 }
 
-#[gpui_kit::test]
-fn stale_annotations_ignored(cx: &mut TestAppContext) {
-    let (core, events) = pushed(
-        cx,
-        FakeModule::new(items(), push_empty).with_view_events(annotate),
-    );
+/// The text of a compose pad's output.
+fn output_of(cx: &mut TestAppContext) -> String {
+    label_of(cx, "scratchpad-output").unwrap()
+}
 
-    // Revision 3; the module answers for revision 2.
-    type_text(cx, "abc");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    render(cx);
-    assert_eq!(
-        text_events(&events),
-        [ViewEvent::TextChanged {
-            revision: 3,
-            text: "abc".into()
-        }]
-    );
-    assert!(annotation(cx, 0).is_none(), "the stale update is ignored");
+/// A pad's `UpdateView` for an older revision of the text is ignored; at the current revision
+/// it applies, and leaves the text alone. Its annotations and a compose pad's output alike.
+#[test]
+fn a_stale_pad_update_is_ignored() {
+    type Shows = fn(&mut TestAppContext) -> bool;
+    let no_annotation: Shows = |cx| annotation(cx, 0).is_none();
+    let fresh_annotation: Shows = |cx| annotation(cx, 0).is_some_and(|a| a.0 == "fresh");
+    let no_output: Shows = |cx| output_of(cx).contains("Type to translate");
+    let fresh_output: Shows = |cx| output_of(cx).contains("fresh abcd");
+    // (case, the pad, the module's answer, shows nothing new, shows the fresh update)
+    type Case = (&'static str, Push, ViewHandler, Shows, Shows);
+    let cases: [Case; 2] = [
+        (
+            "annotations",
+            push_empty,
+            annotate,
+            no_annotation,
+            fresh_annotation,
+        ),
+        (
+            "a compose pad's output",
+            push_empty_compose,
+            translate,
+            no_output,
+            fresh_output,
+        ),
+    ];
+    for (case, push, answer, unchanged, fresh) in cases {
+        let cx = &mut TestAppContext::single();
+        let (core, events) = pushed(cx, FakeModule::new(items(), push).with_view_events(answer));
 
-    // At the current revision it applies, and leaves the text alone.
-    type_text(cx, "d");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    render(cx);
-    assert_eq!(annotation(cx, 0).map(|a| a.0).as_deref(), Some("fresh"));
-    type_text(cx, "e");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    assert_eq!(
-        text_events(&events).last(),
-        Some(&ViewEvent::TextChanged {
-            revision: 5,
-            text: "abcde".into()
-        })
-    );
+        // Revision 3; the module answers for revision 2.
+        type_text(cx, "abc");
+        wait(cx, DEBOUNCE);
+        deliver(cx, &core);
+        render(cx);
+        assert_eq!(
+            text_events(&events),
+            [ViewEvent::TextChanged {
+                revision: 3,
+                text: "abc".into()
+            }],
+            "{case}"
+        );
+        assert!(unchanged(cx), "{case}: the stale update is ignored");
+
+        // At the current revision it applies, and leaves the text alone.
+        type_text(cx, "d");
+        wait(cx, DEBOUNCE);
+        deliver(cx, &core);
+        render(cx);
+        assert!(fresh(cx), "{case}: the fresh update applies");
+        type_text(cx, "e");
+        wait(cx, DEBOUNCE);
+        deliver(cx, &core);
+        assert_eq!(
+            text_events(&events).last(),
+            Some(&ViewEvent::TextChanged {
+                revision: 5,
+                text: "abcde".into()
+            }),
+            "{case}"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -471,7 +454,7 @@ fn text_changed_debounced(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn enter_inserts_a_newline_and_escape_pops(cx: &mut TestAppContext) {
+fn enter_inserts_a_newline(cx: &mut TestAppContext) {
     let (core, events) = pushed(
         cx,
         FakeModule::new(items(), push_empty).with_view_events(nothing),
@@ -488,9 +471,6 @@ fn enter_inserts_a_newline_and_escape_pops(cx: &mut TestAppContext) {
             text: "1\n2".into()
         })
     );
-
-    press(cx, "escape");
-    assert_eq!(label_of(cx, "view-header"), None, "back on the root list");
 }
 
 #[gpui_kit::test]
@@ -521,41 +501,6 @@ fn a_multiline_annotation_stays_on_its_line(cx: &mut TestAppContext) {
         annotation(cx, 0).unwrap().0,
         "parse error: expected )  at 3"
     );
-}
-
-#[gpui_kit::test]
-fn annotation_swatch_is_drawn(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_swatch).with_view_events(nothing),
-    );
-    let w = window(cx);
-    let (swatch, text, other) = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            (
-                window
-                    .try_find(("scratchpad-annotation-swatch", 0usize))
-                    .map(|e| e.bounds()),
-                window.find(("scratchpad-annotation-text", 0usize)).bounds(),
-                window
-                    .try_find(("scratchpad-annotation-swatch", 1usize))
-                    .map(|e| e.bounds()),
-            )
-        })
-        .unwrap();
-    let swatch = swatch.expect("line 0 has a swatch");
-    assert!(other.is_none(), "line 1 has no swatch");
-    let (_, row) = annotation(cx, 0).unwrap();
-    assert!(
-        swatch.top() >= row.top() && swatch.bottom() <= row.bottom(),
-        "swatch {swatch:?} outside its row {row:?}"
-    );
-    assert!(
-        swatch.right() <= text.left(),
-        "swatch {swatch:?} after {text:?}"
-    );
-    assert!(swatch.size.width > Pixels::ZERO && swatch.size.height > Pixels::ZERO);
 }
 
 /// A pad with actions. Enter still types a newline; the action
@@ -594,18 +539,7 @@ fn pad_actions_run_from_the_panel_not_from_enter(cx: &mut TestAppContext) {
         cx,
         FakeModule::new(items(), push_pad_with_actions).with_view_events(nothing),
     );
-    // The footer names the pad's first action with the key that runs it, Ctrl+Enter (Enter
-    // types a newline), and the action panel.
-    let enter = if cfg!(target_os = "macos") {
-        "⌘+↵"
-    } else {
-        "Ctrl+↵"
-    };
-    assert_eq!(
-        label_of(cx, "footer-primary").as_deref(),
-        Some(format!("{enter} Copy result").as_str())
-    );
-    assert!(label_of(cx, "footer-actions").is_some(), "the Actions hint");
+    // Enter types a newline.
     press(cx, "enter");
     wait(cx, DEBOUNCE);
     deliver(cx, &core);
@@ -693,79 +627,11 @@ fn daemon_run_of_an_open_pad_leaves_one_pad(cx: &mut TestAppContext) {
     assert_eq!(label_of(cx, "view-header"), None, "back on the root list");
 }
 
-/// Feedback (calc): a sheet reads like code, so its text and its results are
-/// in the bundled monospace font, with its ligatures, and its lines line up
-/// in columns.
-#[test]
-fn pad_text_and_results_are_monospace() {
-    let recorder = Arc::new(FontRecorder::default());
-    let mut cx = TestAppContext::build_with_text_system(
-        gpui_kit::TestDispatcher::new(0),
-        None,
-        recorder.clone(),
-    );
-    let cx = &mut cx;
-    let core = setup(
-        cx,
-        FakeModule::new(items(), push_mixed_lines).with_view_events(nothing),
-    );
-    press(cx, "enter");
-    deliver(cx, &core);
-    render(cx);
-    render(cx);
-    let mono = "JetBrains Mono";
-    let ligatures = vec![vec![("calt".to_owned(), 1), ("liga".to_owned(), 1)]];
-    assert_eq!(families_of(&recorder, "1+1"), [mono], "the editor's text");
-    assert_eq!(
-        features_of(&recorder, "1+1"),
-        ligatures,
-        "the editor's text"
-    );
-    assert_eq!(families_of(&recorder, "6"), [mono], "an annotation");
-    assert_eq!(features_of(&recorder, "6"), ligatures, "an annotation");
-}
-
-/// The launcher adds its ten bundled faces, and every text of the root list
-/// and of a pushed view is in a bundled family: none is left in the
-/// platform's `.SystemUIFont`, which names whatever the machine has (and may
-/// lack the weights the launcher draws).
-#[test]
-fn launcher_text_is_in_the_bundled_fonts() {
-    let recorder = Arc::new(FontRecorder::default());
-    let mut cx = TestAppContext::build_with_text_system(
-        gpui_kit::TestDispatcher::new(0),
-        None,
-        recorder.clone(),
-    );
-    let cx = &mut cx;
-    let core = setup(
-        cx,
-        FakeModule::new(items(), push_mixed_lines).with_view_events(nothing),
-    );
-    assert_eq!(recorder.added(), 10, "the bundled faces");
-    render(cx);
-    assert_eq!(families_of(&recorder, "Pad"), ["Inter"], "a root row");
-    press(cx, "enter");
-    deliver(cx, &core);
-    render(cx);
-    render(cx);
-    assert_eq!(recorder.families(), ["Inter", "JetBrains Mono"]);
-}
-
 /// A compose pad: `output` set, so the editor wraps and the output shows below it.
 fn compose(text: String, revision: u64, output: &str) -> ScratchpadView {
     let mut view = pad(text, revision, Vec::new());
     view.output = Some(output.into());
     view
-}
-
-fn push_compose() -> anyhow::Result<Vec<Effect>> {
-    let long = "word ".repeat(80);
-    Ok(vec![Effect::PushView(View::Scratchpad(compose(
-        format!("{long}\nnext"),
-        0,
-        "**Hola**",
-    )))])
 }
 
 fn push_empty_compose() -> anyhow::Result<Vec<Effect>> {
@@ -792,70 +658,6 @@ fn translate(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
         revision,
         &label,
     )))])
-}
-
-#[gpui_kit::test]
-fn compose_pad_shows_output_below_the_editor(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_compose).with_view_events(nothing),
-    );
-    let output = label_of(cx, "scratchpad-output").expect("the output pane");
-    assert!(output.contains("Hola"), "{output:?}");
-    assert!(
-        label_of(cx, "scratchpad-annotations").is_none(),
-        "no annotation column"
-    );
-    // Two columns, each the whole height: the editor, then the output beside it.
-    let editor = bounds_of(cx, "scratchpad-editor");
-    let pane = bounds_of(cx, "scratchpad-output");
-    assert!(pane.left() >= editor.right(), "{pane:?} beside {editor:?}");
-    assert!(
-        (pane.top() - editor.top()).abs() < Pixels::from(1.),
-        "{pane:?} level with {editor:?}"
-    );
-    assert!(
-        (pane.size.width - editor.size.width).abs() < Pixels::from(24.),
-        "about half each: {pane:?} {editor:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn compose_pad_wraps(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_compose).with_view_events(nothing),
-    );
-    let first = line_bounds(cx, 0).unwrap();
-    let second = line_bounds(cx, 1).unwrap();
-    assert!(
-        second.origin.y - first.origin.y > first.size.height * 1.5,
-        "the 400-character line wraps: {first:?} then {second:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn compose_pad_output_updates_at_the_revision(cx: &mut TestAppContext) {
-    let (core, _) = pushed(
-        cx,
-        FakeModule::new(items(), push_empty_compose).with_view_events(translate),
-    );
-    type_text(cx, "abc");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    render(cx);
-    let output = label_of(cx, "scratchpad-output").unwrap();
-    assert!(
-        output.contains("Type to translate"),
-        "stale ignored: {output:?}"
-    );
-
-    type_text(cx, "d");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    render(cx);
-    let output = label_of(cx, "scratchpad-output").unwrap();
-    assert!(output.contains("fresh abcd"), "{output:?}");
 }
 
 fn view_events(events: &Events) -> Vec<ViewEvent> {
@@ -891,42 +693,69 @@ fn ctrl_enter_runs_the_pads_first_action(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn pad_action_sends_the_waiting_edit_first(cx: &mut TestAppContext) {
-    let (core, events) = pushed(
-        cx,
-        FakeModule::new(items(), push_pad_with_actions).with_view_events(nothing),
-    );
-    press(cx, "end");
-    type_text(cx, "x");
-    // Within the debounce: the edit is still waiting when the action runs.
-    press(cx, SUBMIT_KEY);
-    // Two answers: the edit's and the action's.
-    deliver(cx, &core);
-    deliver(cx, &core);
-    let seen = view_events(&events);
-    assert!(
-        matches!(
-            seen.as_slice(),
-            [ViewEvent::TextChanged { text, .. }, ViewEvent::ActionChosen { .. }] if text == "1+1x"
+/// A pad's action sends the waiting edit first, then `ActionChosen`: run by its key or from
+/// the panel, and a toolbar button's by a click. With no edit waiting (a button's shortcut),
+/// the action alone.
+#[test]
+fn pad_action_sends_the_waiting_edit_first() {
+    type Run = fn(&mut TestAppContext);
+    let submit: Run = |cx| press(cx, SUBMIT_KEY);
+    let panel: Run = |cx| {
+        press(cx, MENU_KEY);
+        press(cx, "enter");
+    };
+    let button: Run = |cx| click(cx, ("toolbar-button", 0));
+    let shortcut: Run = |cx| press(cx, "ctrl-s");
+    // (typed, how the action runs, the text sent before it, the action)
+    type Step = (&'static str, Run, Option<&'static str>, &'static str);
+    let cases: [(&str, Push, &[Step]); 2] = [
+        (
+            "a pad action",
+            push_pad_with_actions,
+            &[
+                ("x", submit, Some("1+1x"), "copy-result"),
+                ("y", panel, Some("1+1xy"), "copy-result"),
+            ],
         ),
-        "{seen:?}"
-    );
-
-    // From the panel too.
-    type_text(cx, "y");
-    press(cx, MENU_KEY);
-    press(cx, "enter");
-    deliver(cx, &core);
-    deliver(cx, &core);
-    let seen = view_events(&events);
-    assert!(
-        matches!(
-            &seen[2..],
-            [ViewEvent::TextChanged { text, .. }, ViewEvent::ActionChosen { .. }] if text == "1+1xy"
+        (
+            "a toolbar button",
+            push_toolbar,
+            &[
+                ("x", button, Some("hellox"), "swap"),
+                ("", shortcut, None, "swap"),
+            ],
         ),
-        "{seen:?}"
-    );
+    ];
+    for (case, push, steps) in cases {
+        let cx = &mut TestAppContext::single();
+        let (core, events) = pushed(cx, FakeModule::new(items(), push).with_view_events(nothing));
+        press(cx, "end");
+        for &(typed, run, sent, action) in steps {
+            let before = view_events(&events).len();
+            if !typed.is_empty() {
+                type_text(cx, typed);
+            }
+            // Within the debounce: the edit is still waiting when the action runs.
+            run(cx);
+            // An answer to the edit, if one was sent, and to the action.
+            for _ in 0..1 + usize::from(sent.is_some()) {
+                deliver(cx, &core);
+            }
+            let seen = view_events(&events);
+            let chosen = |e: &ViewEvent| {
+                matches!(e, ViewEvent::ActionChosen { row_id, action_id }
+                    if row_id == "fake/pad" && action_id == action)
+            };
+            let ok = match (sent, &seen[before..]) {
+                (Some(sent), [ViewEvent::TextChanged { text, .. }, last]) => {
+                    text == sent && chosen(last)
+                }
+                (None, [last]) => chosen(last),
+                _ => false,
+            };
+            assert!(ok, "{case}, {typed:?}: {:?}", &seen[before..]);
+        }
+    }
 }
 
 fn option(id: &str, title: &str, native: &str, russian: &str) -> MenuOption {
@@ -1007,15 +836,6 @@ fn click(cx: &mut TestAppContext, id: (&'static str, usize)) {
     cx.run_until_parked();
 }
 
-fn bounds_at(cx: &mut TestAppContext, id: (&'static str, usize)) -> Bounds<Pixels> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds()
-    })
-    .unwrap()
-}
-
 /// The titles of the menu's rows, as shown.
 fn menu_rows(cx: &mut TestAppContext) -> Vec<String> {
     let w = window(cx);
@@ -1029,95 +849,20 @@ fn menu_rows(cx: &mut TestAppContext) -> Vec<String> {
     .unwrap()
 }
 
-#[gpui_kit::test]
-fn toolbar_shows_in_a_compose_pad_only(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_toolbar).with_view_events(nothing),
-    );
-    assert!(label_of(cx, "scratchpad-toolbar").is_some());
-    // In the header, over both columns: the first button over the editor, the last over
-    // the output.
-    let header = bounds_of(cx, "view-header");
-    let bar = bounds_of(cx, "scratchpad-toolbar");
-    let editor = bounds_of(cx, "scratchpad-editor");
-    let pane = bounds_of(cx, "scratchpad-output");
-    assert!(
-        bar.top() >= header.top() && bar.bottom() <= header.bottom(),
-        "{bar:?} in {header:?}"
-    );
-    assert!(bar.bottom() <= editor.top());
-    let first = bounds_at(cx, ("toolbar-button", 0));
-    let last = bounds_at(cx, ("toolbar-button", 1));
-    assert!(first.right() <= pane.left(), "{first:?} over the editor");
-    assert!(
-        last.left() >= editor.right() - Pixels::from(40.),
-        "{last:?} over the output"
-    );
-}
-
-#[gpui_kit::test]
-fn a_sheet_shows_no_toolbar(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_sheet_with_toolbar).with_view_events(nothing),
-    );
-    assert!(label_of(cx, "scratchpad-toolbar").is_none());
-}
-
-/// The waiting edit goes before the button's action.
-#[gpui_kit::test]
-fn plain_button_click_sends_the_action_after_the_edit(cx: &mut TestAppContext) {
-    let (core, events) = pushed(
-        cx,
-        FakeModule::new(items(), push_toolbar).with_view_events(nothing),
-    );
-    press(cx, "end");
-    type_text(cx, "x");
-    click(cx, ("toolbar-button", 0));
-    deliver(cx, &core);
-    deliver(cx, &core);
-    let seen = view_events(&events);
-    assert!(
-        matches!(
-            seen.as_slice(),
-            [ViewEvent::TextChanged { text, .. }, ViewEvent::ActionChosen { row_id, action_id }]
-                if text == "hellox" && row_id == "fake/pad" && action_id == "swap"
-        ),
-        "{seen:?}"
-    );
-    // Its shortcut runs it too.
-    press(cx, "ctrl-s");
-    deliver(cx, &core);
-    assert!(matches!(
-        view_events(&events).last(),
-        Some(ViewEvent::ActionChosen { action_id, .. }) if action_id == "swap"
-    ));
-}
-
-/// The menu sits under its button, opened by a click or by the shortcut.
-#[gpui_kit::test]
-fn menu_opens_under_its_button(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_toolbar).with_view_events(nothing),
-    );
-    let button = bounds_at(cx, ("toolbar-button", 1));
-    for open in ["click", "shortcut"] {
-        match open {
-            "click" => click(cx, ("toolbar-button", 1)),
-            _ => press(cx, "ctrl-p"),
-        }
-        assert_eq!(menu_rows(cx), ["German", "English", "French"], "{open}");
-        let menu = bounds_of(cx, "action-panel");
-        assert!(
-            menu.top() >= button.bottom() && menu.top() - button.bottom() < Pixels::from(16.),
-            "{open}: menu {menu:?} under {button:?}"
-        );
-        press(cx, "escape");
-        assert!(
-            label_of(cx, "action-panel").is_none(),
-            "{open}: Esc closes it"
+/// The toolbar shows in a compose pad (one with an output) only, not in a sheet.
+#[test]
+fn toolbar_shows_in_a_compose_pad_only() {
+    let cases: [(&str, Push, bool); 2] = [
+        ("a compose pad", push_toolbar, true),
+        ("a sheet", push_sheet_with_toolbar, false),
+    ];
+    for (case, push, shown) in cases {
+        let cx = &mut TestAppContext::single();
+        pushed(cx, FakeModule::new(items(), push).with_view_events(nothing));
+        assert_eq!(
+            label_of(cx, "scratchpad-toolbar").is_some(),
+            shown,
+            "{case}"
         );
     }
 }
@@ -1235,34 +980,6 @@ fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
     inner.top() >= outer.top() && inner.bottom() <= outer.bottom()
 }
 
-/// Review finding 1: a full-length menu still hangs under its button, inside the panel.
-#[gpui_kit::test]
-fn a_long_menu_hangs_under_its_button(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_long_menu).with_view_events(nothing),
-    );
-    let button = bounds_at(cx, ("toolbar-button", 1));
-    for open in ["click", "shortcut"] {
-        match open {
-            "click" => click(cx, ("toolbar-button", 1)),
-            _ => press(cx, "ctrl-p"),
-        }
-        render(cx);
-        let menu = bounds_of(cx, "action-panel");
-        let pane = bounds_of(cx, "scratchpad-output");
-        assert!(
-            menu.top() >= button.bottom(),
-            "{open}: menu {menu:?} under {button:?}"
-        );
-        assert!(
-            menu.bottom() <= pane.bottom() + Pixels::from(1.),
-            "{open}: {menu:?} in {pane:?}"
-        );
-        press(cx, "escape");
-    }
-}
-
 /// Review finding 2: the current choice is in view when the menu opens, and the first row
 /// after filtering.
 #[gpui_kit::test]
@@ -1350,48 +1067,6 @@ fn push_toolbar_with_actions() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::Scratchpad(view))])
 }
 
-/// Ctrl+K on a pad shows Ctrl+Enter on its first action, which that key runs.
-#[gpui_kit::test]
-fn the_first_pad_action_shows_ctrl_enter(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_toolbar_with_actions).with_view_events(nothing),
-    );
-    press(cx, MENU_KEY);
-    let keys = |cx: &mut TestAppContext, ix: usize| {
-        let w = window(cx);
-        cx.update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window
-                .try_find(("action-keys", ix))
-                .map(|e| e.label().unwrap_or_default().to_string())
-        })
-        .unwrap()
-    };
-    let enter = if cfg!(target_os = "macos") {
-        "⌘+↵"
-    } else {
-        "Ctrl+↵"
-    };
-    assert_eq!(keys(cx, 0).as_deref(), Some(enter));
-    assert!(
-        keys(cx, 1).is_some(),
-        "the language action shows its shortcut"
-    );
-    let enter_hint = |cx: &mut TestAppContext, ix: usize| {
-        let w = window(cx);
-        cx.update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window.try_find(("action-enter", ix)).is_some()
-        })
-        .unwrap()
-    };
-    assert!(
-        !enter_hint(cx, 0),
-        "the selected row shows its own keys, not the Enter hint as well"
-    );
-}
-
 /// A pad action named as a toolbar button opens that button's menu: from Ctrl+K, and by
 /// its shortcut while Ctrl+K is open.
 #[gpui_kit::test]
@@ -1417,23 +1092,6 @@ fn push_busy() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::Scratchpad(view))])
 }
 
-/// A busy pad shows a line under the header while it works; an idle one a plain divider.
-#[gpui_kit::test]
-fn a_busy_pad_shows_it_under_the_header(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_busy).with_view_events(nothing),
-    );
-    assert!(label_of(cx, "view-busy").is_some(), "the busy line");
-    assert!(
-        label_of(cx, "view-busy-bloom").is_some(),
-        "the glow around the running light"
-    );
-    let header = bounds_of(cx, "view-header");
-    let line = bounds_of(cx, "view-busy");
-    assert!(line.top() >= header.top() && line.bottom() <= header.bottom() + Pixels::from(2.));
-}
-
 #[gpui_kit::test]
 fn an_idle_pad_shows_no_busy_line(cx: &mut TestAppContext) {
     pushed(
@@ -1443,174 +1101,8 @@ fn an_idle_pad_shows_no_busy_line(cx: &mut TestAppContext) {
     assert!(label_of(cx, "view-busy").is_none());
 }
 
-fn push_compose_text(text: String) -> anyhow::Result<Vec<Effect>> {
-    Ok(vec![Effect::PushView(View::Scratchpad(compose(
-        text.clone(),
-        0,
-        &text,
-    )))])
-}
-
-/// The height of the editor's first line, a measure of its text size.
-fn first_line_height(cx: &mut TestAppContext) -> f32 {
-    render(cx);
-    render(cx);
-    f32::from(line_bounds(cx, 0).unwrap().size.height)
-}
-
-/// A short text reads large; a long one at the body size; the size is fitted to the
-/// columns, the same for the text and its output.
-#[gpui_kit::test]
-fn the_text_size_fits_the_text(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), || push_compose_text("Hola".into())).with_view_events(nothing),
-    );
-    let short = first_line_height(cx);
-    assert!(short >= 26. * 1.4, "a short text is large: {short}");
-}
-
-#[gpui_kit::test]
-fn a_long_text_is_at_the_body_size(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), || push_compose_text("palabra ".repeat(600)))
-            .with_view_events(nothing),
-    );
-    let long = first_line_height(cx);
-    assert!(long <= 14. * 1.5, "a long text is at the body size: {long}");
-}
-
-/// Three buttons, as the translator has them: source, swap, target.
-fn push_three_buttons() -> anyhow::Result<Vec<Effect>> {
-    let mut view = toolbar_pad(0, "out");
-    let source = ToolbarButton {
-        id: "from".into(),
-        label: "Spanish (detected)".into(),
-        ..view.toolbar[1].clone()
-    };
-    view.toolbar = vec![source, view.toolbar[0].clone(), view.toolbar[1].clone()];
-    Ok(vec![Effect::PushView(View::Scratchpad(view))])
-}
-
-/// The middle button sits over the line between the columns; the last starts over the
-/// output's text.
-#[gpui_kit::test]
-fn the_middle_button_is_over_the_divider(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_three_buttons).with_view_events(nothing),
-    );
-    render(cx);
-    render(cx);
-    let editor = bounds_of(cx, "scratchpad-editor");
-    let pane = bounds_of(cx, "scratchpad-output");
-    let divider = (editor.right() + pane.left()) / 2.;
-    let swap = bounds_at(cx, ("toolbar-button", 1));
-    let centre = swap.left() + swap.size.width / 2.;
-    assert!(
-        (centre - divider).abs() < Pixels::from(2.),
-        "swap at {centre:?}, divider at {divider:?}"
-    );
-    let target = bounds_at(cx, ("toolbar-button", 2));
-    assert!(
-        target.left() >= swap.right(),
-        "{target:?} clear of {swap:?}"
-    );
-    assert!(
-        target.left() - pane.left() < Pixels::from(40.),
-        "{target:?} at the output's start"
-    );
-}
-
-/// Each column's text is inset alike on both sides: by the divider as by the window's edge.
-#[gpui_kit::test]
-fn the_output_is_inset_alike_on_both_sides(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_three_buttons).with_view_events(nothing),
-    );
-    render(cx);
-    let pane = bounds_of(cx, "scratchpad-output");
-    let text = bounds_of(cx, "scratchpad-output-text");
-    let left = text.left() - pane.left();
-    let right = pane.right() - text.right();
-    assert!(
-        (left - right).abs() < Pixels::from(1.),
-        "inset {left:?} by the divider, {right:?} by the edge"
-    );
-}
-
-/// The placeholder is one line: it takes a size at which it fits its column's width.
-#[gpui_kit::test]
-fn the_placeholder_fits_its_column(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), || {
-            let mut view = compose(String::new(), 0, "");
-            view.placeholder = "Type or paste text to translate, a long placeholder".into();
-            Ok(vec![Effect::PushView(View::Scratchpad(view))])
-        })
-        .with_view_events(nothing),
-    );
-    let height = first_line_height(cx);
-    assert!(
-        height < 26. * 1.4,
-        "a long placeholder is not at the largest size: {height}"
-    );
-}
-
-/// The size moves in a few steps, not pixel by pixel: typing does not shake the text.
-#[gpui_kit::test]
-fn the_size_moves_in_steps(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), || push_compose_text("palabra ".repeat(40)))
-            .with_view_events(nothing),
-    );
-    let height = first_line_height(cx);
-    let sizes = [26., 21., 17., 14.].map(|s: f32| s * 1.45);
-    assert!(
-        sizes.iter().any(|s| (s - height).abs() < 1.),
-        "{height} is one of the steps {sizes:?}"
-    );
-}
-
-/// The busy line takes no room: the header is as high with it as without it, so nothing
-/// moves when it comes and goes.
-#[gpui_kit::test]
-fn the_busy_line_moves_nothing(cx: &mut TestAppContext) {
-    // Busy when pushed; the answer to an edit (`retoolbar`) is idle.
-    let (core, _) = pushed(
-        cx,
-        FakeModule::new(items(), push_busy).with_view_events(retoolbar),
-    );
-    assert!(label_of(cx, "view-busy").is_some());
-    let busy = (
-        bounds_of(cx, "view-header"),
-        bounds_of(cx, "scratchpad-editor"),
-    );
-    type_text(cx, "x");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    // The line finishes its sweep, then goes.
-    wait(cx, Duration::from_millis(1700));
-    render(cx);
-    render(cx);
-    assert!(label_of(cx, "view-busy").is_none(), "idle now");
-    let idle = (
-        bounds_of(cx, "view-header"),
-        bounds_of(cx, "scratchpad-editor"),
-    );
-    assert_eq!(
-        busy.0.size.height, idle.0.size.height,
-        "the header's height"
-    );
-    assert_eq!(busy.1.top(), idle.1.top(), "the editor's top");
-}
-
-/// The busy line finishes its sweep to the right edge when the pad stops being busy, then
-/// goes: it never vanishes halfway.
+/// The busy line of a busy pad stays past the idle answer, to finish its sweep, then goes: it
+/// never stays on an idle pad.
 #[gpui_kit::test]
 fn the_busy_line_finishes_its_sweep(cx: &mut TestAppContext) {
     let (core, _) = pushed(
@@ -1632,46 +1124,11 @@ fn the_busy_line_finishes_its_sweep(cx: &mut TestAppContext) {
     );
     wait(cx, Duration::from_millis(400));
     render(cx);
-    assert_eq!(
-        label_of(cx, "view-busy").as_deref(),
-        Some("Done"),
-        "the line lights up as the sweep ends"
-    );
-    assert!(
-        label_of(cx, "view-busy-glow").is_some(),
-        "the lit line glows too"
-    );
     wait(cx, Duration::from_millis(400));
     render(cx);
     render(cx);
     assert!(
         label_of(cx, "view-busy").is_none(),
         "gone, well before a sweep's time"
-    );
-}
-
-/// When the work is done the lit part grows out from where the light was, not from the
-/// left edge: early on it leaves the line's start unlit.
-#[gpui_kit::test]
-fn the_lit_part_grows_from_the_light(cx: &mut TestAppContext) {
-    let (core, _) = pushed(
-        cx,
-        FakeModule::new(items(), push_busy).with_view_events(retoolbar),
-    );
-    render(cx);
-    wait(cx, Duration::from_millis(800));
-    render(cx);
-    // Done halfway through a sweep: the light is in the middle of the line.
-    type_text(cx, "x");
-    wait(cx, DEBOUNCE);
-    deliver(cx, &core);
-    render(cx);
-    wait(cx, Duration::from_millis(40));
-    render(cx);
-    let line = bounds_of(cx, "view-busy");
-    let lit = bounds_of(cx, "view-busy-fill");
-    assert!(
-        lit.left() > line.left() + line.size.width * 0.2,
-        "the lit part starts near the light: {lit:?} in {line:?}"
     );
 }

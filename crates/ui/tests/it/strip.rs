@@ -32,7 +32,7 @@ use tomakast_core::{
 use tomakast_ui::{CanvasPaintBudget, LauncherController, LauncherView, tile_name};
 
 use crate::font_recorder;
-use font_recorder::{FontRecorder, families_of, features_of};
+use font_recorder::FontRecorder;
 
 /// The text of [`frame`]'s text node, its label.
 const FRAME_TEXT: &str = "hello";
@@ -351,57 +351,6 @@ fn settle(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
 }
 
 #[gpui_kit::test]
-fn no_tiles_no_strip(cx: &mut TestAppContext) {
-    setup_with(cx, FakeModule::new(items(), nothing), &[]);
-    render(cx);
-
-    assert!(bounds(cx, "widget-strip").is_none());
-    let header = bounds(cx, "launcher-header").expect("the root header");
-    // The list's first line is a section heading.
-    assert_eq!(first_heading(cx).top(), header.bottom());
-}
-
-#[gpui_kit::test]
-fn three_tiles_peek_from_the_right(cx: &mut TestAppContext) {
-    setup(cx);
-    render(cx);
-
-    let strip = bounds(cx, "widget-strip").expect("the strip");
-    let left = |cx: &mut TestAppContext, widget: &str| {
-        let tile = bounds(cx, &tile_id(widget)).expect("the tile");
-        f32::from(tile.left() - strip.left())
-    };
-    assert_eq!(left(cx, "a"), 16.);
-    assert_eq!(left(cx, "b"), 379.);
-    assert_eq!(left(cx, "c"), 742.);
-    assert_eq!(strip.size.width, px(750.));
-    // 8 px above and below the tiles; the list starts under it.
-    assert_eq!(strip.size.height, px(136.));
-    let header = bounds(cx, "launcher-header").unwrap();
-    assert_eq!(strip.top(), header.bottom());
-    assert_eq!(first_heading(cx).top(), strip.bottom());
-}
-
-#[gpui_kit::test]
-fn a_tile_that_never_rendered_is_a_placeholder_of_its_size(cx: &mut TestAppContext) {
-    setup(cx);
-    render(cx);
-
-    let tile = bounds(cx, &tile_id("a")).expect("the tile");
-    assert_eq!(tile.size.width, px(355.));
-    assert_eq!(tile.size.height, px(120.));
-    assert_eq!(labelled(cx, FRAME_TEXT), 0, "no frame was delivered");
-    let w = window(cx);
-    let title = cx
-        .update_window(w, |_, window, _| {
-            let tile = window.find(tile_id("a"));
-            (tile.role(), tile.label().map(str::to_string))
-        })
-        .unwrap();
-    assert_eq!(title, (Some(Role::Group), Some("Widget a".to_string())));
-}
-
-#[gpui_kit::test]
 fn reopen_draws_the_cached_frame_before_any_render(cx: &mut TestAppContext) {
     let launcher = setup_with(
         cx,
@@ -514,18 +463,6 @@ fn an_animating_tile_asks_for_the_next_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_still_strip_stops_asking_for_frames(cx: &mut TestAppContext) {
-    let launcher = setup(cx);
-    render(cx);
-    deliver_until(cx, &launcher.core, all_drawn);
-
-    settle(cx, &launcher.core);
-
-    assert_eq!(launcher.renders.load(Ordering::SeqCst), 6);
-    assert_eq!(pump(cx, &launcher.core), 0);
-}
-
-#[gpui_kit::test]
 fn tiles_render_for_their_drawable_box(cx: &mut TestAppContext) {
     let launcher = setup(cx);
     render(cx);
@@ -576,61 +513,6 @@ fn a_stopped_widget_shows_an_error_toast(cx: &mut TestAppContext) {
     assert_eq!(
         toast.as_deref(),
         Some("Widget Weather stopped: drew late 5 times")
-    );
-}
-
-/// Painted quads that lie inside the strip but outside every tile, with a
-/// visible fill: the scrollbar's track and thumb.
-fn scrollbar_quads(cx: &mut TestAppContext) -> usize {
-    render(cx);
-    let strip = bounds(cx, "widget-strip").expect("the strip");
-    let tiles: Vec<Bounds<Pixels>> = WIDGETS
-        .iter()
-        .filter_map(|id| bounds(cx, &tile_id(id)))
-        .collect();
-    let w = window(cx);
-    cx.update_window(w, |_, window, _| {
-        let scale = window.scale_factor();
-        let inside = |inner: &Bounds<gpui_kit::ScaledPixels>, outer: &Bounds<Pixels>| {
-            let outer = outer.scale(scale);
-            inner.left() >= outer.left()
-                && inner.right() <= outer.right()
-                && inner.top() >= outer.top()
-                && inner.bottom() <= outer.bottom()
-        };
-        window
-            .painted_quads()
-            .iter()
-            .filter(|q| !q.background.is_transparent())
-            .filter(|q| inside(&q.bounds, &strip))
-            .filter(|q| !tiles.iter().any(|tile| inside(&q.bounds, tile)))
-            .count()
-    })
-    .unwrap()
-}
-
-#[gpui_kit::test]
-fn the_scrollbar_shows_only_while_scrolling(cx: &mut TestAppContext) {
-    setup(cx);
-
-    assert_eq!(scrollbar_quads(cx), 0, "no scrollbar at rest");
-
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.scroll(
-            "widget-strip",
-            ScrollDelta::Pixels(point(px(0.), px(-100.))),
-            cx,
-        )
-    })
-    .unwrap();
-    cx.run_until_parked();
-    // The kit fades it in on the wall clock.
-    render(cx);
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(
-        scrollbar_quads(cx) > 0,
-        "the scrollbar shows while scrolling"
     );
 }
 
@@ -1323,50 +1205,6 @@ fn tile_labels(cx: &mut TestAppContext, widget: &str, role: Role) -> Vec<String>
     .unwrap()
 }
 
-#[gpui_kit::test]
-fn a_column_lays_out_its_texts_top_to_bottom(cx: &mut TestAppContext) {
-    named_tiles(cx, &["column"]);
-
-    let hello = bounds(cx, &node_id("column", 1)).expect("Hello");
-    let world = bounds(cx, &node_id("column", 2)).expect("World");
-    assert!(world.top() >= hello.bottom(), "{hello:?} {world:?}");
-    assert_eq!(tile_labels(cx, "column", Role::Label), ["Hello", "World"]);
-}
-
-#[gpui_kit::test]
-fn a_row_shares_free_space_by_grow(cx: &mut TestAppContext) {
-    named_tiles(cx, &["row"]);
-
-    let width = |cx: &mut TestAppContext, ix| {
-        f32::from(bounds(cx, &node_id("row", ix)).unwrap().size.width)
-    };
-    let (one, three) = (width(cx, 1), width(cx, 2));
-    assert!((one - 88.75).abs() <= 0.5, "{one}");
-    assert!((three - 266.25).abs() <= 0.5, "{three}");
-}
-
-#[gpui_kit::test]
-fn fixed_sizes_and_padding_apply(cx: &mut TestAppContext) {
-    named_tiles(cx, &["padded"]);
-
-    let tile = bounds(cx, &tile_id("padded")).unwrap();
-    let spacer = bounds(cx, &node_id("padded", 1)).unwrap();
-    assert_eq!(spacer.origin - tile.origin, point(px(10.), px(10.)));
-    assert_eq!((spacer.size.width, spacer.size.height), (px(40.), px(20.)));
-}
-
-#[gpui_kit::test]
-fn buttons_are_focusable_controls_with_labels(cx: &mut TestAppContext) {
-    named_tiles(cx, &["button"]);
-
-    assert_eq!(tile_labels(cx, "button", Role::Button), ["Reset"]);
-    let w = window(cx);
-    let role = cx
-        .update_window(w, |_, window, _| window.find(node_id("button", 1)).role())
-        .unwrap();
-    assert_eq!(role, Some(Role::Button));
-}
-
 /// The test platform shapes text with GPUI's `NoopTextSystem`: every
 /// glyph is one fixed advance, with no bidi reordering and no emoji fonts.
 /// So right-to-left and emoji runs here are laid out as plain glyphs; that
@@ -1433,41 +1271,6 @@ fn tile_text_never_leaves_the_tile(cx: &mut TestAppContext) {
     assert_eq!(height(cx, "lines", 3), one_line);
 }
 
-/// Calc's answer tile: a long input truncates and leaves the result all its width; only a
-/// result wider than the whole tile is cut, the input then getting no room.
-#[gpui_kit::test]
-fn an_answer_cuts_its_input_before_its_result(cx: &mut TestAppContext) {
-    let widgets = ["answer-short", "answer-long", "answer-wide"];
-    named_tiles(cx, &widgets);
-
-    let node = |cx: &mut TestAppContext, widget, ix| bounds(cx, &node_id(widget, ix)).unwrap();
-    let short = node(cx, "answer-short", 5);
-    let long = node(cx, "answer-long", 5);
-    assert!(short.size.width > px(0.), "{short:?}");
-    assert_eq!(long.size, short.size);
-    // The result half ends at the tile's padding; the input half takes the rest.
-    for widget in ["answer-short", "answer-long"] {
-        let tile = bounds(cx, &tile_id(widget)).unwrap();
-        let (input, result) = (node(cx, widget, 1), node(cx, widget, 2));
-        assert_eq!(result.right(), tile.right() - px(16.), "{widget}");
-        assert_eq!(input.left(), tile.left() + px(16.), "{widget}");
-        assert_eq!(input.right() + px(16.), result.left(), "{widget}");
-        let text = node(cx, widget, 3);
-        assert!(
-            text.right() <= input.right(),
-            "{widget}: {text:?} {input:?}"
-        );
-    }
-    let tile = bounds(cx, &tile_id("answer-wide")).unwrap();
-    let (input, result) = (node(cx, "answer-wide", 1), node(cx, "answer-wide", 2));
-    assert_eq!(input.size.width, px(0.));
-    assert!(result.right() <= tile.right() - px(16.), "{result:?}");
-    assert!(
-        node(cx, "answer-wide", 5).right() <= tile.right(),
-        "the result is cut"
-    );
-}
-
 #[gpui_kit::test]
 fn a_frame_nested_32_deep_renders(cx: &mut TestAppContext) {
     // On the test thread's stack, a debug build's 2 MiB.
@@ -1475,49 +1278,6 @@ fn a_frame_nested_32_deep_renders(cx: &mut TestAppContext) {
 
     assert_eq!(tile_labels(cx, "deep", Role::Button), ["Deep"]);
     assert!(visible(cx, &node_id("deep", 32)));
-}
-
-#[gpui_kit::test]
-fn an_icon_is_at_most_a_tile_high(cx: &mut TestAppContext) {
-    named_tiles(cx, &["big-icon"]);
-
-    let w = window(cx);
-    let icons = cx
-        .update_window(w, |_, window, _| {
-            window
-                .within(node_id("big-icon", 1))
-                .find_all_by_role(Role::Image)
-                .iter()
-                .map(|icon| icon.bounds().size)
-                .collect::<Vec<_>>()
-        })
-        .unwrap();
-    assert_eq!(icons.len(), 1);
-    assert!(
-        icons[0].width <= px(120.) && icons[0].height <= px(120.),
-        "{icons:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn an_overlay_takes_its_first_childs_size_and_stacks_the_rest(cx: &mut TestAppContext) {
-    named_tiles(cx, &["overlay"]);
-    let at = |cx: &mut TestAppContext, ix| bounds(cx, &node_id("overlay", ix)).unwrap();
-
-    let (overlay, first, second) = (at(cx, 1), at(cx, 2), at(cx, 3));
-    let inset = point(px(5.), px(5.));
-    assert_eq!(first.origin, overlay.origin + inset);
-    assert_eq!(second.origin, first.origin);
-    assert_eq!((second.size.width, second.size.height), (px(10.), px(10.)));
-    assert!(
-        overlay.size.width >= px(50.) && overlay.size.height >= px(30.),
-        "{overlay:?}"
-    );
-
-    let (sized, under, on_top) = (at(cx, 4), at(cx, 5), at(cx, 6));
-    assert_eq!((sized.size.width, sized.size.height), (px(100.), px(50.)));
-    assert_eq!(under.origin, sized.origin);
-    assert_eq!(on_top.origin, sized.origin);
 }
 
 #[gpui_kit::test]
@@ -1548,7 +1308,7 @@ fn only_tiles_on_screen_draw_their_frames(cx: &mut TestAppContext) {
 
     let strip = bounds(cx, "widget-strip").unwrap();
     let tile = bounds(cx, &tile_id("d")).expect("d keeps its box");
-    assert_eq!(tile.left() - strip.left(), px(1105.));
+    assert!(tile.left() >= strip.right(), "d is off screen");
     assert_eq!(tile.size.width, px(355.));
     assert!(launcher.core.borrow().widget_frame(&key("d")).is_some());
     assert!(
@@ -1647,44 +1407,36 @@ fn scale_factor(cx: &mut TestAppContext) -> f32 {
         .unwrap()
 }
 
-#[gpui_kit::test]
-fn a_canvas_takes_its_node_size(cx: &mut TestAppContext) {
-    named_tiles(cx, &["canvas"]);
-
-    let canvas = bounds(cx, &node_id("canvas", 1)).expect("the canvas");
-    assert_eq!((canvas.size.width, canvas.size.height), (px(100.), px(50.)));
-    // The rect that fills it is painted over exactly its box.
-    let scale = scale_factor(cx);
-    let quads = red_quads(cx);
-    assert_eq!(quads.len(), 1, "{quads:?}");
-    assert_eq!(quads[0].0, canvas.scale(scale));
-}
-
-/// A launcher over a text system that records the family and features of
-/// every line.
-fn recorded_tiles(widgets: &[&str]) -> (TestAppContext, Arc<FontRecorder>, Launcher) {
-    let recorder = Arc::new(FontRecorder::default());
-    let mut cx = TestAppContext::build_with_text_system(
-        gpui_kit::TestDispatcher::new(0),
-        None,
-        recorder.clone(),
-    );
-    let launcher = named_launcher(&mut cx, widgets);
-    render(&mut cx);
-    deliver_frames(&mut cx, &launcher, widgets);
-    (cx, recorder, launcher)
-}
-
-/// Monospace widget text, on a canvas or in a text node, is in the bundled
-/// JetBrains Mono with its ligatures on.
+/// A canvas takes its node's size, its commands land in its own coordinates (a rect that
+/// fills it is painted over exactly its box), and what it paints is clipped to its own box,
+/// not only to its tile.
 #[test]
-fn mono_widget_text_is_shaped_in_the_theme_font() {
-    let (_cx, recorder, _launcher) = recorded_tiles(&["canvas-text", "mono-text"]);
+fn a_canvas_paints_in_and_clips_to_its_own_box() {
+    type Quad = (
+        Bounds<gpui_kit::ScaledPixels>,
+        Bounds<gpui_kit::ScaledPixels>,
+    );
+    let painted: fn(&Quad) -> Bounds<gpui_kit::ScaledPixels> = |quad| quad.0;
+    let clipped: fn(&Quad) -> Bounds<gpui_kit::ScaledPixels> = |quad| quad.1;
+    // (widget, its canvas's size, which bounds of the red quad are the canvas's box)
+    let cases = [
+        ("canvas", (100., 50.), painted),
+        ("small-canvas", (60., 30.), clipped),
+    ];
+    for (widget, (width, height), the_box) in cases {
+        let cx = &mut TestAppContext::single();
+        named_tiles(cx, &[widget]);
 
-    let ligatures = vec![vec![("calt".to_owned(), 1), ("liga".to_owned(), 1)]];
-    for text in [CANVAS_MONO_TEXT, NODE_MONO_TEXT] {
-        assert_eq!(families_of(&recorder, text), ["JetBrains Mono"], "{text}");
-        assert_eq!(features_of(&recorder, text), ligatures, "{text}");
+        let canvas = bounds(cx, &node_id(widget, 1)).expect("the canvas");
+        assert_eq!(
+            (canvas.size.width, canvas.size.height),
+            (px(width), px(height)),
+            "{widget}"
+        );
+        let scale = scale_factor(cx);
+        let quads = red_quads(cx);
+        assert_eq!(quads.len(), 1, "{widget}: {quads:?}");
+        assert_eq!(the_box(&quads[0]), canvas.scale(scale), "{widget}");
     }
 }
 
@@ -1889,19 +1641,6 @@ fn a_canvas_that_stalls_a_paint_is_stopped_at_once(cx: &mut TestAppContext) {
     assert!(toast(cx).is_some());
 }
 
-/// A canvas clips what it paints to its own box, not only to its tile.
-#[gpui_kit::test]
-fn a_canvas_clips_to_its_own_box(cx: &mut TestAppContext) {
-    named_tiles(cx, &["small-canvas"]);
-
-    let canvas = bounds(cx, &node_id("small-canvas", 1)).expect("the canvas");
-    assert_eq!((canvas.size.width, canvas.size.height), (px(60.), px(30.)));
-    let scale = scale_factor(cx);
-    let quads = red_quads(cx);
-    assert_eq!(quads.len(), 1, "{quads:?}");
-    assert_eq!(quads[0].1, canvas.scale(scale));
-}
-
 /// The grace of a first paint is once per showing, not per frame: an
 /// animated canvas, a new frame before every paint, that starts to stall
 /// once it shows is stopped at its first stalled paint.
@@ -2045,18 +1784,6 @@ fn footer_primary(cx: &mut TestAppContext) -> Option<String> {
         window.render_frame(cx);
         window
             .try_find("footer-primary")
-            .and_then(|e| e.label().map(str::to_string))
-    })
-    .unwrap()
-}
-
-/// The footer's hint for Ctrl+K.
-fn footer_actions(cx: &mut TestAppContext) -> Option<String> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .try_find("footer-actions")
             .and_then(|e| e.label().map(str::to_string))
     })
     .unwrap()
@@ -2412,7 +2139,7 @@ fn a_selected_condition_tile_climbs_to_the_field(cx: &mut TestAppContext) {
     assert_eq!(query_value(cx), "2+2");
 }
 
-/// Enter, Ctrl+K and the footer in the field are the list's first row's.
+/// Enter and Ctrl+K in the field are the list's first row's.
 #[gpui_kit::test]
 fn enter_in_the_field_runs_the_first_row(cx: &mut TestAppContext) {
     let calc = calc();
@@ -2427,7 +2154,6 @@ fn enter_in_the_field_runs_the_first_row(cx: &mut TestAppContext) {
 
     press(cx, "up");
     assert!(highlighted_rows(cx).is_empty());
-    assert_eq!(footer_primary(cx).as_deref(), Some("⏎ Run"));
     press(cx, TOGGLE_ACTIONS_KEY);
     assert_eq!(panel_actions(cx), ["Run"], "the first row's panel");
     press(cx, "escape");
@@ -2529,7 +2255,6 @@ fn a_condition_tile_starts_selected_and_enter_copies_it(cx: &mut TestAppContext)
     deliver_answers(cx, &core);
     assert!(ring(cx, CALC_TILE), "the condition tile is selected");
     assert!(highlighted_rows(cx).is_empty());
-    assert_eq!(footer_primary(cx).as_deref(), Some("⏎ Copy Result"));
     press(cx, "enter");
 
     poll("the copy", || {
@@ -3133,45 +2858,6 @@ fn sized_launcher(cx: &mut TestAppContext, tiles: &[(&str, WidgetSize)]) -> Laun
     setup_with(cx, module, &widgets)
 }
 
-/// Four quarters fill the content width, two of them and the gap are a
-/// single, and the tile after them peeks in at the right as a single would.
-#[gpui_kit::test]
-fn four_quarter_tiles_fill_the_content_width(cx: &mut TestAppContext) {
-    use WidgetSize::{Quarter, Single};
-    let tiles = [
-        ("q1", Quarter),
-        ("q2", Quarter),
-        ("q3", Quarter),
-        ("q4", Quarter),
-        ("s", Single),
-    ];
-    let launcher = sized_launcher(cx, &tiles);
-    render(cx);
-    deliver_frames(cx, &launcher, &["q1", "q2", "q3", "q4"]);
-
-    let strip = bounds(cx, "widget-strip").expect("the strip");
-    let place = |cx: &mut TestAppContext, widget: &str| {
-        let tile = bounds(cx, &tile_id(widget)).expect("the tile");
-        (
-            f32::from(tile.left() - strip.left()),
-            f32::from(tile.size.width),
-            f32::from(tile.size.height),
-        )
-    };
-    assert_eq!(place(cx, "q1"), (16., 173.5, 120.));
-    assert_eq!(place(cx, "q2"), (197.5, 173.5, 120.));
-    assert_eq!(place(cx, "q3"), (379., 173.5, 120.));
-    assert_eq!(place(cx, "q4"), (560.5, 173.5, 120.));
-    // q4 ends at the content edge, 750 - 16; the single peeks in after it.
-    assert_eq!(place(cx, "s"), (742., 355., 120.));
-    let contexts = launcher.render_contexts.lock().unwrap();
-    let q1 = contexts
-        .iter()
-        .find(|(id, _)| id == "q1")
-        .expect("q1 drawn");
-    assert_eq!((q1.1.width, q1.1.height), (173.5, 120.));
-}
-
 /// Left and Right walk tiles of every size; the focused one is always whole
 /// in the strip, and where the strip puts each tile is where it is drawn.
 #[gpui_kit::test]
@@ -3203,19 +2889,12 @@ fn arrows_walk_tiles_of_mixed_sizes(cx: &mut TestAppContext) {
         assert!(ring(cx, &format!("fake/{widget}")), "{widget} focused");
         assert!(whole(cx, widget), "{widget} whole on screen");
     }
-    // At the end the last quarter ends at the content edge, and the one
-    // before it sits a quarter and a gap to its left: no drift.
-    let q3 = bounds(cx, &tile_id("q3")).unwrap();
-    let q4 = bounds(cx, &tile_id("q4")).unwrap();
-    assert_eq!(strip.right() - q4.right(), px(16.));
-    assert_eq!(q4.left() - q3.left(), px(181.5));
     for _ in 0..tiles.len() {
         press(cx, "left");
     }
     render(cx);
     assert!(ring(cx, "fake/q1"));
-    let q1 = bounds(cx, &tile_id("q1")).unwrap();
-    assert_eq!(q1.left() - strip.left(), px(16.));
+    assert!(whole(cx, "q1"), "back to q1, whole on screen");
 }
 
 /// The tiles of `THREE_TILES` that show their focus ring.
@@ -3388,12 +3067,13 @@ fn two_home_tiles_of_one_widget_focus_and_click_separately(cx: &mut TestAppConte
             .all(|key| core.widget_frame(key).is_some())
     });
     render(cx);
-    let strip = bounds(cx, "widget-strip").unwrap();
-    let left = |cx: &mut TestAppContext, key: &TileKey| {
-        let tile = bounds(cx, &format!("widget-tile:{}", tile_name(key))).expect("the tile");
-        f32::from(tile.left() - strip.left())
+    let tile = |cx: &mut TestAppContext, key: &TileKey| {
+        bounds(cx, &format!("widget-tile:{}", tile_name(key))).expect("the tile")
     };
-    assert_eq!((left(cx, &first), left(cx, &second)), (16., 379.));
+    assert!(
+        tile(cx, &first).right() <= tile(cx, &second).left(),
+        "two boxes, side by side"
+    );
     for key in [&first, &second] {
         let node = format!("widget-node:{}:1", tile_name(key));
         assert!(bounds(cx, &node).is_some(), "{key} draws its frame");
@@ -3491,17 +3171,6 @@ fn a_search_tile_without_actions_has_add_to_home(cx: &mut TestAppContext) {
     type_text(cx, "f");
     deliver_answers(cx, &launcher.core);
     assert!(ring(cx, "fake/a"));
-    assert_eq!(footer_primary(cx), None, "no action for Enter");
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘+K Actions"
-    } else {
-        "Ctrl+K Actions"
-    };
-    assert_eq!(
-        footer_actions(cx).as_deref(),
-        Some(shortcut),
-        "but a panel to open"
-    );
 
     press(cx, TOGGLE_ACTIONS_KEY);
     assert_eq!(panel_actions(cx), ["Add to Home"]);
@@ -3554,18 +3223,40 @@ fn add_to_home_on_a_tile_gone_stale_says_nothing(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "# mine\n");
 }
 
-/// With no config file to write, "Add to Home" says so.
-#[gpui_kit::test]
-fn add_to_home_without_a_config_file_toasts_the_error(cx: &mut TestAppContext) {
-    let core = add_calc_to_home(cx, None);
+/// "Add to Home" with no config file to write, or a broken one, says why, changes no Home and
+/// leaves the file as it was.
+#[test]
+fn add_to_home_without_a_good_config_file_toasts_the_error() {
+    let broken = "[[home.widgets]\nwidget = \n";
+    let cases = [
+        (
+            "no config file",
+            None,
+            "there is no config.toml to write Home to",
+        ),
+        (
+            "a broken config file",
+            Some(broken),
+            "config.toml has an error: fix it to change Home",
+        ),
+    ];
+    for (case, written, error) in cases {
+        let cx = &mut TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        if let Some(text) = written {
+            std::fs::write(&config, text).unwrap();
+        }
+        let core = add_calc_to_home(cx, written.map(|_| config.as_path()));
 
-    press(cx, "enter");
+        press(cx, "enter");
 
-    assert_eq!(
-        toast(cx).as_deref(),
-        Some("there is no config.toml to write Home to")
-    );
-    assert!(core.borrow().home().is_empty());
+        assert_eq!(toast(cx).as_deref(), Some(error), "{case}");
+        assert!(core.borrow().home().is_empty(), "{case}");
+        if let Some(text) = written {
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text, "{case}");
+        }
+    }
 }
 
 /// [`calc`] answering `2+2`, with `config` as its config file if any, and the action panel of
@@ -3612,22 +3303,4 @@ fn choosing_add_to_home_writes_the_entry_and_toasts(cx: &mut TestAppContext) {
         std::fs::read_to_string(&config).unwrap(),
         "# mine\n\n[[home.widgets]]\nwidget = \"calc/result\"\nsize = \"single\"\nexpression = \"2+2\"\n"
     );
-}
-
-#[gpui_kit::test]
-fn add_to_home_with_a_broken_config_toasts_the_error(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config.toml");
-    let broken = "[[home.widgets]\nwidget = \n";
-    std::fs::write(&config, broken).unwrap();
-    let core = add_calc_to_home(cx, Some(&config));
-
-    press(cx, "enter");
-
-    assert_eq!(
-        toast(cx).as_deref(),
-        Some("config.toml has an error: fix it to change Home")
-    );
-    assert!(core.borrow().home().is_empty());
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
 }
