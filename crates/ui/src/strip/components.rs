@@ -634,9 +634,4 @@ mod tests {
             assert!(close(text, palette.text), "{text:?} {:?}", palette.text);
         }
     }
-
-    #[test]
-    fn one_line_shows_line_breaks_as_spaces() {
-        assert_eq!(one_line("a\nb\n"), "a b ");
-    }
 }

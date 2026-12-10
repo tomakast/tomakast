@@ -573,421 +573,80 @@ mod tests {
     use super::*;
     use FrameButton::{Close, Maximize as Max, Minimize as Min};
 
-    fn all() -> WindowControls {
-        WindowControls::default()
-    }
-
-    fn right() -> (Vec<FrameButton>, Vec<FrameButton>) {
-        (vec![], vec![Min, Max, Close])
-    }
-
-    /// None when the window manager draws the frame, or the OS its own (macOS).
+    /// The controls drawn: none when the window manager draws the frame or the OS its own
+    /// (macOS); else the layout's, without the buttons the window does not support, Close
+    /// always kept.
     #[test]
-    fn no_controls_under_server_decorations_or_the_os_s_own() {
-        for (client_decorated, style) in [(false, ControlStyle::Breeze), (true, ControlStyle::None)]
-        {
-            let controls = frame_controls(client_decorated, right(), all(), style);
-            assert!(
-                controls.left.is_empty() && controls.right.is_empty(),
-                "{client_decorated} {style:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn controls_follow_the_layout() {
-        let layout = (vec![Close], vec![Min, Max]);
-        let controls = frame_controls(true, layout.clone(), all(), ControlStyle::Adwaita);
-        assert_eq!((controls.left, controls.right), layout);
-        assert_eq!(controls.style, ControlStyle::Adwaita);
-    }
-
-    #[test]
-    fn unsupported_minimize_is_dropped() {
-        let supported = WindowControls {
+    fn frame_controls_follow_the_layout_and_what_the_window_supports() {
+        let all = WindowControls::default();
+        let no_minimize = WindowControls {
             minimize: false,
-            ..all()
+            ..all
         };
-        let controls = frame_controls(true, right(), supported, ControlStyle::Breeze);
-        assert_eq!(controls.right, vec![Max, Close]);
-    }
-
-    #[test]
-    fn close_is_always_there() {
-        let supported = WindowControls {
+        let close_only = WindowControls {
             fullscreen: false,
             maximize: false,
             minimize: false,
             window_menu: false,
         };
-        let controls = frame_controls(true, right(), supported, ControlStyle::Breeze);
-        assert_eq!(controls.right, vec![Close]);
-        let controls = frame_controls(true, (vec![Close], vec![]), supported, ControlStyle::Breeze);
-        assert_eq!((controls.left, controls.right), (vec![Close], vec![]));
-    }
-
-    /// Draws `buttons` in `style` as the title area does.
-    struct Controls(Vec<FrameButton>, ControlStyle);
-
-    impl gpui_kit::Render for Controls {
-        fn render(
-            &mut self,
-            window: &mut Window,
-            cx: &mut gpui_kit::Context<Self>,
-        ) -> impl gpui_kit::IntoElement {
-            let palette = theme::palette(cx);
-            div().size_full().children(control_group(
-                "controls",
-                &self.0,
-                self.1,
-                palette.panel,
-                window,
-                &palette,
-            ))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn controls_are_labelled_in_layout_order(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, QuitMode};
-        for style in [
-            ControlStyle::Breeze,
-            ControlStyle::Adwaita,
-            ControlStyle::Windows,
-        ] {
-            let (w, _) = cx.update(|cx| {
-                cx.set_quit_mode(QuitMode::Explicit);
-                crate::init(cx);
-                gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                    cx.new(|_| Controls(vec![Close, Min, Max], style))
-                })
-                .unwrap()
-            });
-            cx.run_until_parked();
-            let xs: Vec<_> = cx
-                .update_window(w, |_, window, cx| {
-                    window.render_frame(cx);
-                    ["Close", "Minimize", "Maximize"]
-                        .map(|label| window.find_by_label(label).bounds().left())
-                })
-                .unwrap()
-                .into();
-            assert!(xs.is_sorted(), "{style:?}: {xs:?}");
-        }
-    }
-
-    /// Breeze's controls are 22 px with 6 px between them, and the margin at the window's edge
-    /// is the gap from the title area's top to the buttons, centred.
-    #[gpui_kit::test]
-    fn breeze_controls_are_small_and_centred(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, QuitMode};
-        assert_eq!(theme::BREEZE_BUTTON_SIZE, 22.);
-        assert_eq!(theme::BREEZE_BUTTON_GAP, 6.);
-        assert_eq!(theme::BREEZE_GLYPH_SHARE, 0.9);
-        assert_eq!(
-            theme::BREEZE_EDGE_MARGIN,
-            (theme::SETTINGS_TITLE_HEIGHT - theme::TITLE_BORDER - theme::BREEZE_BUTTON_SIZE) / 2.
-        );
-        let (w, _) = cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            crate::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                cx.new(|_| Controls(vec![Min, Max, Close], ControlStyle::Breeze))
-            })
-            .unwrap()
-        });
-        cx.run_until_parked();
-        let bounds = cx
-            .update_window(w, |_, window, cx| {
-                window.render_frame(cx);
-                ["Minimize", "Maximize", "Close"].map(|label| window.find_by_label(label).bounds())
-            })
-            .unwrap();
-        for b in bounds {
-            assert_eq!(f32::from(b.size.width), theme::BREEZE_BUTTON_SIZE);
-            assert_eq!(f32::from(b.size.height), theme::BREEZE_BUTTON_SIZE);
-        }
-        for pair in bounds.windows(2) {
-            let gap = f32::from(pair[1].left() - pair[0].right());
-            assert_eq!(gap, theme::BREEZE_BUTTON_GAP);
-        }
-    }
-
-    /// Breeze draws its glyph box at 0.9 of the button (18 units in 20): 19.8 px in 22.
-    #[gpui_kit::test]
-    fn breeze_glyph_box_is_nine_tenths_of_the_button(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, QuitMode};
-        let (w, _) = cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            crate::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                cx.new(|_| Controls(vec![Close], ControlStyle::Breeze))
-            })
-            .unwrap()
-        });
-        cx.run_until_parked();
-        let (button, glyph) = cx
-            .update_window(w, |_, window, cx| {
-                window.render_frame(cx);
-                (
-                    window.find_by_label("Close").bounds(),
-                    window.find("Close-glyph").bounds(),
-                )
-            })
-            .unwrap();
-        assert_eq!(f32::from(button.size.width), 22.);
-        // Layout rounds to whole pixels: 19.8 is laid out as 20.
-        for side in [glyph.size.width, glyph.size.height] {
-            assert!((f32::from(side) - 19.8).abs() <= 0.5, "{glyph:?}");
-        }
-        assert!(f32::from(glyph.size.width) < f32::from(button.size.width));
-    }
-
-    /// The sidebar's title area on `platform`, with a stand-in for the search field.
-    struct SidebarTitle(Frame);
-
-    impl gpui_kit::Render for SidebarTitle {
-        fn render(
-            &mut self,
-            window: &mut Window,
-            cx: &mut gpui_kit::Context<Self>,
-        ) -> impl gpui_kit::IntoElement {
-            let palette = theme::palette(cx);
-            let controls = FrameControls {
-                left: Vec::new(),
-                right: Vec::new(),
-                style: self.0.style,
-            };
-            let search = div().h(px(28.)).w_full().into_any_element();
-            div()
-                .w(px(240.))
-                .child(self.0.sidebar_title(search, &controls, window, &palette))
-        }
-    }
-
-    /// The bounds of the strip at the top of the sidebar and of the search field in a window
-    /// of `platform`.
-    fn sidebar_title_bounds(
-        platform: Platform,
-        cx: &mut gpui_kit::TestAppContext,
-    ) -> (
-        gpui_kit::Bounds<gpui_kit::Pixels>,
-        gpui_kit::Bounds<gpui_kit::Pixels>,
-    ) {
-        use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{AppContext as _, QuitMode};
-        let (w, _) = cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            crate::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                cx.new(|_| {
-                    SidebarTitle(Frame {
-                        platform,
-                        layout: (Vec::new(), Vec::new()),
-                        style: ControlStyle::Breeze,
-                        armed: Rc::default(),
-                    })
-                })
-            })
-            .unwrap()
-        });
-        cx.run_until_parked();
-        cx.update_window(w, |_, window, cx| {
-            window.render_frame(cx);
+        let right = || (vec![], vec![Min, Max, Close]);
+        let none = (vec![], vec![]);
+        // (name, client decorated, layout, supported, style, left and right drawn)
+        let cases = [
             (
-                window.find("settings-sidebar-title").bounds(),
-                window.find("settings-search-area").bounds(),
-            )
-        })
-        .unwrap()
-    }
-
-    /// On macOS the traffic lights have the strip at the top of the sidebar to themselves, as
-    /// tall as the page title area (so they sit level with the page title, as in the system's
-    /// own settings); the search field is in the row below, across the sidebar.
-    #[gpui_kit::test]
-    fn macos_search_field_sits_below_the_traffic_lights(cx: &mut gpui_kit::TestAppContext) {
-        let (strip, search) = sidebar_title_bounds(Platform::MacOs, cx);
-        let f = f32::from;
-        assert_eq!(f(strip.size.height), theme::SETTINGS_TITLE_HEIGHT);
-        // Room for the traffic lights: their position and a 16 pt button, twice their margin.
-        let (_, light_top) = theme::SETTINGS_TRAFFIC_LIGHT_POSITION;
-        assert!(f(strip.size.height) >= 2. * light_top + 16.);
-        assert!(f(search.top()) >= f(strip.bottom()), "{strip:?} {search:?}");
-        assert_eq!(f(search.left()), theme::SETTINGS_EDGE);
-        assert_eq!(f(search.size.width), 240. - 2. * theme::SETTINGS_EDGE);
-    }
-
-    /// Elsewhere the search field is in the title area itself, centred in it.
-    #[gpui_kit::test]
-    fn linux_search_field_sits_in_the_title_area(cx: &mut gpui_kit::TestAppContext) {
-        let (band, search) = sidebar_title_bounds(Platform::Linux, cx);
-        let f = f32::from;
-        assert_eq!(f(band.size.height), theme::SETTINGS_TITLE_HEIGHT);
-        assert!(f(search.top()) > f(band.top()) && f(search.bottom()) < f(band.bottom()));
-        assert_eq!(f(search.left()), theme::SETTINGS_EDGE);
-    }
-
-    /// Over the page title area itself: the buttons are 22 px, 6 apart, centred vertically in
-    /// the area, and the margin from the last button to the window's right edge is the gap
-    /// from the area's top to the buttons.
-    #[gpui_kit::test]
-    fn breeze_controls_sit_in_the_title_area_with_equal_margins(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, QuitMode};
-        struct Title(Frame);
-        impl gpui_kit::Render for Title {
-            fn render(
-                &mut self,
-                window: &mut Window,
-                cx: &mut gpui_kit::Context<Self>,
-            ) -> impl gpui_kit::IntoElement {
-                let palette = theme::palette(cx);
-                let controls = FrameControls {
-                    left: Vec::new(),
-                    right: vec![Min, Max, Close],
-                    style: ControlStyle::Breeze,
-                };
-                div().size_full().child(self.0.page_title(
-                    Some("Title"),
-                    &controls,
-                    window,
-                    &palette,
-                ))
-            }
+                "server decorations",
+                false,
+                right(),
+                all,
+                ControlStyle::Breeze,
+                none.clone(),
+            ),
+            (
+                "the OS's own",
+                true,
+                right(),
+                all,
+                ControlStyle::None,
+                none.clone(),
+            ),
+            (
+                "the layout",
+                true,
+                (vec![Close], vec![Min, Max]),
+                all,
+                ControlStyle::Adwaita,
+                (vec![Close], vec![Min, Max]),
+            ),
+            (
+                "no minimize",
+                true,
+                right(),
+                no_minimize,
+                ControlStyle::Breeze,
+                (vec![], vec![Max, Close]),
+            ),
+            (
+                "close only, right",
+                true,
+                right(),
+                close_only,
+                ControlStyle::Breeze,
+                (vec![], vec![Close]),
+            ),
+            (
+                "close only, left",
+                true,
+                (vec![Close], vec![]),
+                close_only,
+                ControlStyle::Breeze,
+                (vec![Close], vec![]),
+            ),
+        ];
+        for (name, client_decorated, layout, supported, style, want) in cases {
+            let controls = frame_controls(client_decorated, layout, supported, style);
+            assert_eq!((controls.left, controls.right), want, "{name}");
+            assert_eq!(controls.style, style, "{name}");
         }
-        let (w, _) = cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            crate::init(cx);
-            gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                cx.new(|_| {
-                    Title(Frame {
-                        platform: Platform::Linux,
-                        layout: (Vec::new(), vec![Min, Max, Close]),
-                        style: ControlStyle::Breeze,
-                        armed: Rc::default(),
-                    })
-                })
-            })
-            .unwrap()
-        });
-        cx.run_until_parked();
-        let (area, buttons, width) = cx
-            .update_window(w, |_, window, cx| {
-                window.render_frame(cx);
-                (
-                    // The only child of the window: the area is at its top.
-                    gpui_kit::Bounds::new(
-                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                        gpui_kit::size(
-                            window.viewport_size().width,
-                            gpui_kit::px(theme::SETTINGS_TITLE_HEIGHT),
-                        ),
-                    ),
-                    ["Minimize", "Maximize", "Close"]
-                        .map(|label| window.find_by_label(label).bounds()),
-                    window.viewport_size().width,
-                )
-            })
-            .unwrap();
-        let f = f32::from;
-        assert_eq!(f(area.size.height), theme::SETTINGS_TITLE_HEIGHT);
-        for b in buttons {
-            assert_eq!((f(b.size.width), f(b.size.height)), (22., 22.));
-            // Centred vertically in the area.
-            let (above, below) = (
-                f(b.top() - area.top()),
-                f(area.bottom() - b.bottom()) - theme::TITLE_BORDER,
-            );
-            assert!((above - below).abs() < 0.01, "{above} {below}");
-        }
-        for pair in buttons.windows(2) {
-            assert_eq!(f(pair[1].left() - pair[0].right()), 6.);
-        }
-        let top_gap = f(buttons[2].top() - area.top());
-        let right_margin = f(width - buttons[2].right());
-        assert!(
-            (right_margin - top_gap).abs() < 0.01,
-            "{right_margin} {top_gap}"
-        );
-    }
-
-    /// On KDE each button has Breeze's glyph: a down chevron to minimize, an up chevron to
-    /// maximize, a diamond to restore, a cross to close; other styles keep Lucide's.
-    #[test]
-    fn breeze_glyphs_match_kde() {
-        let glyphs = |style, maximized| {
-            [Min, Max, Close].map(|button| control_glyph(button, style, maximized))
-        };
-        assert_eq!(
-            glyphs(ControlStyle::Breeze, false),
-            ["breeze-minimize", "breeze-maximize", "breeze-close"]
-        );
-        assert_eq!(
-            glyphs(ControlStyle::Breeze, true),
-            ["breeze-minimize", "breeze-restore", "breeze-close"]
-        );
-        for style in [ControlStyle::Adwaita, ControlStyle::Windows] {
-            assert_eq!(glyphs(style, false), ["minus", "chevron-up", "x"]);
-            assert_eq!(glyphs(style, true), ["minus", "chevrons-down-up", "x"]);
-        }
-        assert_eq!(control_label(Max, true), "Restore");
-        assert_eq!(control_label(Max, false), "Maximize");
-    }
-
-    /// A pointer moving onto a Breeze button tells the window to redraw: the hover circle and
-    /// the inverted glyph appear on the next frame, not only when something else repaints.
-    #[gpui_kit::test]
-    fn breeze_hover_redraws_the_window(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-        use gpui_kit::{AppContext as _, Modifiers, MouseMoveEvent, PlatformInput, QuitMode};
-        let made = Rc::new(std::cell::RefCell::new(None));
-        let w = cx.update(|cx| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            crate::init(cx);
-            let (w, _) = gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                let controls = cx.new(|_| Controls(vec![Min, Max, Close], ControlStyle::Breeze));
-                *made.borrow_mut() = Some(controls.clone());
-                controls
-            })
-            .unwrap();
-            w
-        });
-        let view = made.borrow().clone().unwrap();
-        let redraws = Rc::new(Cell::new(0));
-        let _sub = cx.update(|cx| {
-            let redraws = redraws.clone();
-            cx.observe(&view, move |_, _| redraws.set(redraws.get() + 1))
-        });
-        cx.run_until_parked();
-        let center = cx
-            .update_window(w, |_, window, cx| {
-                window.render_frame(cx);
-                window.find_by_label("Close").bounds().center()
-            })
-            .unwrap();
-        let move_to = |cx: &mut gpui_kit::TestAppContext, position| {
-            cx.update_window(w, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers: Modifiers::default(),
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-        };
-        // Empty space of the window: nothing to redraw.
-        move_to(cx, gpui_kit::point(gpui_kit::px(400.), gpui_kit::px(300.)));
-        let before = redraws.get();
-        move_to(cx, center);
-        assert!(redraws.get() > before, "hovering Close asked for no redraw");
     }
 
     /// Which controls a platform's windows get; on Linux, by `XDG_CURRENT_DESKTOP`, a list

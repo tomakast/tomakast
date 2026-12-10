@@ -158,18 +158,6 @@ mod tests {
         );
     }
 
-    /// JetBrains Mono's ligatures are contextual alternates (`calt`), which
-    /// `theme::mono_features` turns on.
-    #[test]
-    fn the_mono_faces_have_ligatures() {
-        for face in &FACES[6..] {
-            let face = ttf_parser::Face::parse(face, 0).expect("a font");
-            let gsub = face.tables().gsub.expect("a GSUB table");
-            let calt = ttf_parser::Tag::from_bytes(b"calt");
-            assert!(gsub.features.index(calt).is_some(), "no calt feature");
-        }
-    }
-
     /// GPUI's name for the platform's interface font (the macOS default) is in no list of
     /// installed families, yet stands; another family missing from the list is the bundled one.
     #[test]

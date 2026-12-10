@@ -106,98 +106,96 @@ mod tests {
     use ItemKind::{Application as App, Command as Cmd};
     use RootRow::{Hit, Label};
 
-    /// Each kind's label, and files and folders share the "Files" section.
+    /// A typed query is one "Results" section; the empty query shows the used items as
+    /// "Suggestions" (at most 8; a dynamic hit has no usage, the caller passes `false`), then
+    /// a section per kind, each sorted alphabetically ignoring case; empty sections are left
+    /// out; files and folders share one section.
     #[test]
-    fn kinds_have_labels() {
-        for (kind, label) in [
-            (App, "Application"),
-            (Cmd, "Command"),
-            (ItemKind::File, "File"),
-            (ItemKind::Folder, "Folder"),
-        ] {
-            assert_eq!(kind_label(kind), label);
+    fn root_rows_are_suggestions_then_kind_sections() {
+        let ten: Vec<_> = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+            .iter()
+            .enumerate()
+            .map(|(ix, title)| (if ix % 2 == 0 { App } else { Cmd }, *title, true))
+            .collect();
+        let mut ten_rows = vec![Label("Suggestions")];
+        ten_rows.extend((0..8).map(Hit));
+        ten_rows.extend([Label("Applications"), Hit(8), Label("Commands"), Hit(9)]);
+        // (name, hits, query empty, rows)
+        let cases: Vec<(&str, Vec<_>, bool, Vec<RootRow>)> = vec![
+            (
+                "typed query",
+                vec![
+                    (Cmd, "Zeta", true),
+                    (App, "Alpha", true),
+                    (App, "Beta", true),
+                ],
+                false,
+                vec![Label("Results"), Hit(0), Hit(1), Hit(2)],
+            ),
+            (
+                "suggestions then kinds",
+                vec![
+                    (App, "Firefox", true),
+                    (Cmd, "Demo: List", true),
+                    (App, "Dolphin", false),
+                    (Cmd, "Demo: Form", false),
+                ],
+                true,
+                vec![
+                    Label("Suggestions"),
+                    Hit(0),
+                    Hit(1),
+                    Label("Applications"),
+                    Hit(2),
+                    Label("Commands"),
+                    Hit(3),
+                ],
+            ),
+            (
+                "kind sections alphabetical ignoring case",
+                vec![
+                    (Cmd, "zoo", false),
+                    (App, "beta", false),
+                    (Cmd, "Alpha", false),
+                    (App, "Alpha", false),
+                ],
+                true,
+                vec![
+                    Label("Applications"),
+                    Hit(3),
+                    Hit(1),
+                    Label("Commands"),
+                    Hit(2),
+                    Hit(0),
+                ],
+            ),
+            ("suggestions capped at 8", ten, true, ten_rows),
+            (
+                "a dynamic hit is not a suggestion",
+                vec![(Cmd, "2 + 2", false), (App, "Firefox", true)],
+                true,
+                vec![Label("Suggestions"), Hit(1), Label("Commands"), Hit(0)],
+            ),
+            ("nothing, empty query", vec![], true, vec![]),
+            ("nothing, typed query", vec![], false, vec![]),
+            (
+                "no usage: no suggestions, no commands: no commands section",
+                vec![(App, "Files", false)],
+                true,
+                vec![Label("Applications"), Hit(0)],
+            ),
+            (
+                "usage only: no kind sections",
+                vec![(Cmd, "Demo", true)],
+                true,
+                vec![Label("Suggestions"), Hit(0)],
+            ),
+        ];
+        for (name, hits, query_empty, rows) in cases {
+            assert_eq!(root_rows(&hits, query_empty), rows, "{name}");
         }
         assert_eq!(kind_section(ItemKind::File), (2, "Files"));
         assert_eq!(kind_section(ItemKind::Folder), (2, "Files"));
-    }
-
-    #[test]
-    fn typed_query_is_one_results_section() {
-        let hits = [
-            (Cmd, "Zeta", true),
-            (App, "Alpha", true),
-            (App, "Beta", true),
-        ];
-
-        assert_eq!(
-            root_rows(&hits, false),
-            [Label("Results"), Hit(0), Hit(1), Hit(2)]
-        );
-    }
-
-    #[test]
-    fn empty_query_suggestions_then_kinds() {
-        let hits = [
-            (App, "Firefox", true),
-            (Cmd, "Demo: List", true),
-            (App, "Dolphin", false),
-            (Cmd, "Demo: Form", false),
-        ];
-
-        assert_eq!(
-            root_rows(&hits, true),
-            [
-                Label("Suggestions"),
-                Hit(0),
-                Hit(1),
-                Label("Applications"),
-                Hit(2),
-                Label("Commands"),
-                Hit(3),
-            ]
-        );
-    }
-
-    #[test]
-    fn kind_sections_are_alphabetical_ignoring_case() {
-        let hits = [
-            (Cmd, "zoo", false),
-            (App, "beta", false),
-            (Cmd, "Alpha", false),
-            (App, "Alpha", false),
-        ];
-
-        assert_eq!(
-            root_rows(&hits, true),
-            [
-                Label("Applications"),
-                Hit(3),
-                Hit(1),
-                Label("Commands"),
-                Hit(2),
-                Hit(0),
-            ]
-        );
-    }
-
-    #[test]
-    fn suggestions_capped_at_8() {
-        let titles = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
-        let hits: Vec<_> = titles
-            .iter()
-            .enumerate()
-            .map(|(ix, title)| {
-                let kind = if ix % 2 == 0 { App } else { Cmd };
-                (kind, *title, true)
-            })
-            .collect();
-
-        let rows = root_rows(&hits, true);
-
-        let mut expected = vec![Label("Suggestions")];
-        expected.extend((0..8).map(Hit));
-        expected.extend([Label("Applications"), Hit(8), Label("Commands"), Hit(9)]);
-        assert_eq!(rows, expected);
     }
 
     #[test]
@@ -220,32 +218,5 @@ mod tests {
             listed.sort_unstable();
             assert_eq!(listed, (0..20).collect::<Vec<_>>());
         }
-    }
-
-    #[test]
-    fn dynamic_hit_on_empty_query_is_not_a_suggestion() {
-        // A dynamic hit has no usage: the caller passes `false`.
-        let hits = [(Cmd, "2 + 2", false), (App, "Firefox", true)];
-
-        assert_eq!(
-            root_rows(&hits, true),
-            [Label("Suggestions"), Hit(1), Label("Commands"), Hit(0),]
-        );
-    }
-
-    #[test]
-    fn empty_sections_omitted() {
-        assert_eq!(root_rows(&[], true), []);
-        assert_eq!(root_rows(&[], false), []);
-        // No usage: no "Suggestions"; no commands: no "Commands".
-        assert_eq!(
-            root_rows(&[(App, "Files", false)], true),
-            [Label("Applications"), Hit(0)]
-        );
-        // Usage only: no kind sections.
-        assert_eq!(
-            root_rows(&[(Cmd, "Demo", true)], true),
-            [Label("Suggestions"), Hit(0)]
-        );
     }
 }

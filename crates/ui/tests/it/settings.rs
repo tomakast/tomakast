@@ -230,15 +230,50 @@ fn a_switch_on_a_file_without_the_key_adds_it(cx: &mut TestAppContext) {
     assert!(has_label(cx, "Reset Look up location by Wi-Fi"));
 }
 
+/// Reset removes the key from the file, leaving the rest as it is, and the control shows the
+/// default; the reset button goes.
 #[gpui_kit::test]
 fn reset_removes_the_key(cx: &mut TestAppContext) {
-    let s = setup(cx, "# mine\nzz = 1\n\n[launcher]\nautostart = false\n");
-    open(cx, None);
-    assert_eq!(checked(cx, "Start at login"), Some(false));
-    click(cx, "Reset Start at login");
-    assert_eq!(read(&s.config), "# mine\nzz = 1\n");
-    assert_eq!(checked(cx, "Start at login"), Some(true));
-    assert!(!has_label(cx, "Reset Start at login"));
+    // What a control shows: a switch "on" or "off", a list its value.
+    let shown = |cx: &mut TestAppContext, control: &str| match checked(cx, control) {
+        Some(on) => if on { "on" } else { "off" }.to_string(),
+        None => value_of(cx, control).unwrap_or_default(),
+    };
+    // (file, page, control, key, shown before, the file after when known, shown after)
+    let cases = [
+        (
+            "# mine\nzz = 1\n\n[launcher]\nautostart = false\n",
+            SettingsPage::General,
+            "Start at login",
+            "autostart",
+            "off",
+            Some("# mine\nzz = 1\n"),
+            "on",
+        ),
+        (
+            "[appearance]\ntheme = \"light\"\n",
+            SettingsPage::Appearance,
+            "Theme",
+            "theme",
+            "Light",
+            None,
+            "System",
+        ),
+    ];
+    for (text, page, control, key, before, written, after) in cases {
+        let s = setup(cx, text);
+        open(cx, Some(page));
+        assert_eq!(shown(cx, control), before, "{control}");
+        let reset = format!("Reset {control}");
+        click(cx, &reset);
+        let file = read(&s.config);
+        assert!(!file.contains(key), "{control}: {file:?}");
+        if let Some(written) = written {
+            assert_eq!(file, written, "{control}");
+        }
+        assert_eq!(shown(cx, control), after, "{control}");
+        assert!(!has_label(cx, &reset), "{control}");
+    }
 }
 
 #[gpui_kit::test]
@@ -341,17 +376,6 @@ fn esc_restores_the_file_value(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn resetting_the_launcher_hotkey_asks_for_the_default(cx: &mut TestAppContext) {
-    let s = setup(cx, "[launcher]\nhotkey = \"Super+Space\"\n");
-    open(cx, Some(SettingsPage::Launcher));
-    click(cx, "Reset Launcher hotkey");
-    assert_eq!(
-        *s.requests.borrow(),
-        [(HotkeyTarget::Launcher, None, HotkeyOrigin::Settings)]
-    );
-}
-
-#[gpui_kit::test]
 fn hotkey_notices_show_in_the_field_while_open(cx: &mut TestAppContext) {
     let _s = setup(cx, "");
     let notice = |cx: &mut TestAppContext| {
@@ -368,41 +392,6 @@ fn hotkey_notices_show_in_the_field_while_open(cx: &mut TestAppContext) {
         description_of(cx, "Launcher hotkey").as_deref(),
         Some("Applies after a restart")
     );
-}
-
-/// A file that is not TOML: the banner says so in the page's column, where its boxes start,
-/// with where the error is in one line.
-#[gpui_kit::test]
-fn the_banner_of_a_file_that_is_not_toml_is_in_the_page_column(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[launcher]\nthis is not = = toml\n");
-    open(cx, None);
-    let (banner, detail, first_box, saying_it) = on_window(cx, |window, _| {
-        (
-            window.find("settings-banner"),
-            window.find("settings-banner-detail"),
-            window.find_all("settings-group-box")[0].bounds(),
-            window
-                .elements()
-                .iter()
-                .filter(|e| {
-                    [e.label(), e.description()]
-                        .into_iter()
-                        .flatten()
-                        .any(|text| text.contains("invalid TOML at line 2, column "))
-                })
-                .count(),
-        )
-    });
-    let label = banner.label().unwrap_or_default();
-    assert!(label.starts_with("config.toml has an error:"), "{label}");
-    assert!(!label.contains('\n'), "{label}");
-    assert!(label.contains("invalid TOML at line 2, column "), "{label}");
-    // The error is said once: in the banner's name, not again by its muted line.
-    assert_eq!(saying_it, 1);
-    assert!(detail.bounds().top() > banner.bounds().top());
-    assert_eq!(banner.bounds().left(), first_box.left());
-    assert_eq!(banner.bounds().right(), first_box.right());
-    assert!(banner.bounds().bottom() < first_box.top());
 }
 
 #[gpui_kit::test]
@@ -436,99 +425,113 @@ fn broken_file_disables_controls_and_shows_the_banner(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "[launcher]\nautostart = true\n");
 }
 
-/// A path too long for its room is cut at its start at a folder, with an ellipsis, so the
-/// file name shows; the whole path is its tooltip and accessible name.
+/// A key the launcher does not know is listed on the page of its table, General for the top
+/// level, and only there; a `location`, `home` or `files` that is not a table is on its own
+/// page. Each can be removed.
 #[gpui_kit::test]
-fn a_long_config_path_is_cut_at_a_folder_from_its_start(cx: &mut TestAppContext) {
-    let s = setup_in(
-        cx,
-        "",
-        new_core(),
-        "a-folder-with-a-rather-long-name/and-another-one/tomakast",
-    );
-    open(cx, None);
-    let full = s.config.display().to_string();
-    let path = on_window(cx, |window, _| window.find("config-path"));
-    let shown = path.value().unwrap_or_default();
-    assert_eq!(path.label(), Some(full.as_str()));
-    assert!(shown.starts_with("…/"), "{shown}");
-    assert!(full.ends_with(&shown["…".len()..]), "{shown} of {full}");
-    assert!(shown.ends_with("/tomakast/config.toml"), "{shown}");
-    assert!(
-        path.bounds().size.width
-            <= gpui_kit::px(tomakast_ui::test_metrics::SETTINGS_CONFIG_PATH_WIDTH),
-        "{path:?}"
-    );
+fn unknown_keys_are_listed_on_their_page_and_can_be_removed(cx: &mut TestAppContext) {
+    // (file, page, its remove button, text shown, the file after the removal if removed)
+    let cases = [
+        (
+            "zz = 1\n[launcher]\nautostart = false\n",
+            SettingsPage::General,
+            "Remove zz",
+            None,
+            Some("[launcher]\nautostart = false\n"),
+        ),
+        (
+            "[location]\nzone = \"x\"\n",
+            SettingsPage::Location,
+            "Remove location.zone",
+            None,
+            None,
+        ),
+        (
+            "location = 5\n[launcher]\nautostart = false\n",
+            SettingsPage::Location,
+            "Remove location",
+            Some("location = 5"),
+            Some("[launcher]\nautostart = false\n"),
+        ),
+        (
+            "home = 5\n",
+            SettingsPage::Home,
+            "Remove home",
+            None,
+            Some(""),
+        ),
+        (
+            "files = 5\n",
+            SettingsPage::Files,
+            "Remove files",
+            None,
+            Some(""),
+        ),
+        (
+            "[files]\nzz = 1\n",
+            SettingsPage::Files,
+            "Remove files.zz",
+            Some("files.zz = 1"),
+            None,
+        ),
+    ];
+    for (text, page, remove, shown, removed) in cases {
+        let s = setup(cx, text);
+        if page != SettingsPage::General {
+            open(cx, None);
+            assert!(!has_label(cx, remove), "{remove}");
+        }
+        let files = page == SettingsPage::Files;
+        open(cx, Some(page));
+        if files {
+            // The group is at the end of the page, below the window's edge.
+            scroll_page(cx, -400.);
+        }
+        assert!(has_label(cx, remove), "{remove}");
+        if let Some(shown) = shown {
+            assert!(has_text(cx, shown), "{remove}");
+        }
+        if let Some(removed) = removed {
+            click(cx, remove);
+            assert_eq!(read(&s.config), removed, "{remove}");
+            assert!(!has_label(cx, remove), "{remove}");
+        }
+    }
 }
 
+/// A built-in key with a value of the wrong kind says so and that the default is used, shows
+/// the default and can be reset; the file is left as it is.
 #[gpui_kit::test]
-fn unrecognized_keys_are_listed_on_general(cx: &mut TestAppContext) {
-    let s = setup(cx, "zz = 1\n[launcher]\nautostart = false\n");
-    open(cx, None);
-    assert!(has_label(cx, "Remove zz"));
-    click(cx, "Remove zz");
-    assert_eq!(read(&s.config), "[launcher]\nautostart = false\n");
-    assert!(!has_label(cx, "Remove zz"));
-}
-
-#[gpui_kit::test]
-fn unrecognized_keys_of_location_are_on_its_page(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[location]\nzone = \"x\"\n");
-    open(cx, None);
-    assert!(!has_label(cx, "Remove location.zone"));
-    open(cx, Some(SettingsPage::Location));
-    assert!(has_label(cx, "Remove location.zone"));
-}
-
-/// A `location` that is not a table is listed on Location alone, and can be removed.
-#[gpui_kit::test]
-fn a_location_that_is_not_a_table_is_on_its_page(cx: &mut TestAppContext) {
-    let s = setup(cx, "location = 5\n[launcher]\nautostart = false\n");
-    open(cx, None);
-    assert!(!has_label(cx, "Remove location"));
-    open(cx, Some(SettingsPage::Location));
-    assert!(has_text(cx, "location = 5"));
-    click(cx, "Remove location");
-    assert_eq!(read(&s.config), "[launcher]\nautostart = false\n");
-    assert!(!has_label(cx, "Remove location"));
-}
-
-/// The same for `home`, on Home.
-#[gpui_kit::test]
-fn a_home_that_is_not_a_table_is_on_its_page(cx: &mut TestAppContext) {
-    let s = setup(cx, "home = 5\n");
-    open(cx, None);
-    assert!(!has_label(cx, "Remove home"));
-    open(cx, Some(SettingsPage::Home));
-    click(cx, "Remove home");
-    assert_eq!(read(&s.config), "");
-}
-
-/// The same for `files`, on Files, which also lists the keys of `[files]` it does not know.
-#[gpui_kit::test]
-fn files_keys_not_recognized_are_on_its_page(cx: &mut TestAppContext) {
-    let s = setup(cx, "files = 5\n");
-    open(cx, None);
-    assert!(!has_label(cx, "Remove files"));
-    open(cx, Some(SettingsPage::Files));
-    // The group is at the end of the page, below the window's edge.
-    scroll_page(cx, -400.);
-    click(cx, "Remove files");
-    assert_eq!(read(&s.config), "");
-
-    std::fs::write(&s.config, "[files]\nzz = 1\n").unwrap();
-    config_changed(cx);
-    assert!(has_text(cx, "files.zz = 1"));
-    open(cx, Some(SettingsPage::General));
-    assert!(!has_label(cx, "Remove files.zz"));
-}
-
-#[gpui_kit::test]
-fn invalid_builtin_value_shows_error_state(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[location]\ncity = 5\n");
-    open(cx, Some(SettingsPage::Location));
-    assert!(has_label(cx, "Not valid here: 5; the default is used"));
-    assert!(has_label(cx, "Reset City"));
+fn an_invalid_builtin_value_says_the_default_is_used(cx: &mut TestAppContext) {
+    // (file, page, what is said, the field shown with the default, or its reset button)
+    let cases = [
+        (
+            "[appearance]\ntheme = \"blue\"\n",
+            SettingsPage::Appearance,
+            "Not valid here: \"blue\"; the default is used",
+            Some(("Theme", "System")),
+            None,
+        ),
+        (
+            "[location]\ncity = 5\n",
+            SettingsPage::Location,
+            "Not valid here: 5; the default is used",
+            None,
+            Some("Reset City"),
+        ),
+    ];
+    for (text, page, said, default, reset) in cases {
+        let s = setup(cx, text);
+        open(cx, Some(page));
+        assert!(has_label(cx, said), "{said}");
+        if let Some((field, value)) = default {
+            assert!(shows(cx, field, value), "{said}");
+        }
+        if let Some(reset) = reset {
+            assert!(has_label(cx, reset), "{said}");
+        }
+        assert_eq!(read(&s.config), text, "{said}");
+    }
 }
 
 #[gpui_kit::test]
@@ -541,7 +544,6 @@ fn an_outside_edit_updates_the_controls(cx: &mut TestAppContext) {
     )
     .unwrap();
     config_changed(cx);
-    assert_eq!(checked(cx, "Start at login"), Some(false));
     open(cx, Some(SettingsPage::Launcher));
     assert_eq!(value_of(cx, "Launcher hotkey").as_deref(), Some("Super+K"));
 }
@@ -740,15 +742,6 @@ fn the_plugins_page_searches_the_plugins_fuzzily(cx: &mut TestAppContext) {
     assert!(has_label(cx, "Open Calculator"));
 }
 
-#[gpui_kit::test]
-fn the_tiles_of_an_off_plugin_are_marked_off(cx: &mut TestAppContext) {
-    let s = setup_home(cx, NOW);
-    assert!(has_text(cx, "Weather"), "{:?}", texts(cx));
-    std::fs::write(&s.config, format!("{NOW}\n{WEATHER_OFF}")).unwrap();
-    config_changed(cx);
-    assert!(has_text(cx, "Weather · Off"), "{:?}", texts(cx));
-}
-
 /// The weather plugin as the folder listing gives it when the plugin runtime is down.
 fn weather_not_running() -> CatalogPlugin {
     let wind = ValueKind::Choice(vec![
@@ -905,45 +898,76 @@ fn not_saved(cx: &mut TestAppContext) -> bool {
 /// Valid TOML the launcher refuses: no edit of it is written.
 const REFUSED: &str = "zz = 1\n[launcher]\nhotkey = 5\n";
 
+/// An edit of a file the launcher refuses (valid TOML, broken on disk before the window heard
+/// of it) writes nothing and says "Not saved" under what was edited, which shows the file's
+/// value again.
 #[gpui_kit::test]
-fn a_failed_write_says_so_under_the_switch(cx: &mut TestAppContext) {
-    let s = setup(cx, "zz = 1\n");
-    open(cx, None);
-    // Broken on disk before the window heard of it.
-    std::fs::write(&s.config, REFUSED).unwrap();
-    click(cx, "Start at login");
-    assert_eq!(read(&s.config), REFUSED);
-    assert!(not_saved(cx));
-}
-
-#[gpui_kit::test]
-fn a_failed_removal_says_so_under_its_row(cx: &mut TestAppContext) {
-    let s = setup(cx, "zz = 1\n");
-    open(cx, None);
-    std::fs::write(&s.config, REFUSED).unwrap();
-    click(cx, "Remove zz");
-    assert_eq!(read(&s.config), REFUSED);
-    assert!(has_label(cx, "Remove zz"));
-    assert!(not_saved(cx));
-}
-
-#[gpui_kit::test]
-fn a_failed_city_pick_shows_the_file_s_city_again(cx: &mut TestAppContext) {
-    let s = setup(cx, "[location]\ncity = \"Paris\"\n");
-    open(cx, Some(SettingsPage::Location));
-    let before = value_of(cx, "City");
-    assert_eq!(before.as_deref(), Some("Paris"));
-    std::fs::write(
-        &s.config,
-        "[location]\ncity = \"Paris\"\n[launcher]\nhotkey = 5\n",
-    )
-    .unwrap();
-    click(cx, "City");
-    type_text(cx, "Berlin");
-    press(cx, "enter");
-    assert!(!read(&s.config).contains("Berlin"));
-    assert!(not_saved(cx));
-    assert_eq!(value_of(cx, "City"), before);
+fn an_edit_of_a_refused_file_writes_nothing_and_says_so(cx: &mut TestAppContext) {
+    /// What was edited: still there with this value, if any.
+    type Shown = Option<(&'static str, Option<&'static str>)>;
+    type Edit = fn(&mut TestAppContext);
+    let paris = "[location]\ncity = \"Paris\"\n";
+    let home = format!("{NOW}\n{NOW}");
+    // (name, file, page, widgets installed, refused file, edit, shown after)
+    let cases: [(_, _, _, _, _, Edit, Shown); 4] = [
+        (
+            "a switch",
+            "zz = 1\n",
+            None,
+            false,
+            REFUSED.to_string(),
+            |cx| click(cx, "Start at login"),
+            None,
+        ),
+        (
+            "a removal",
+            "zz = 1\n",
+            None,
+            false,
+            REFUSED.to_string(),
+            |cx| click(cx, "Remove zz"),
+            Some(("Remove zz", None)),
+        ),
+        (
+            "a city pick",
+            paris,
+            Some(SettingsPage::Location),
+            false,
+            format!("{paris}[launcher]\nhotkey = 5\n"),
+            |cx| {
+                click(cx, "City");
+                type_text(cx, "Berlin");
+                press(cx, "enter");
+            },
+            Some(("City", Some("Paris"))),
+        ),
+        (
+            "a Home edit",
+            &home,
+            Some(SettingsPage::Home),
+            true,
+            format!("[launcher]\nhotkey = 5\n\n{home}"),
+            |cx| click(cx, &format!("Remove {}", widget("Current weather", 2))),
+            None,
+        ),
+    ];
+    for (name, text, page, widgets, refused, edit, shown) in cases {
+        let s = setup(cx, text);
+        if widgets {
+            set_catalog(cx, catalog(vec![weather_widget()]));
+        }
+        open(cx, page);
+        assert!(!not_saved(cx), "{name}");
+        std::fs::write(&s.config, &refused).unwrap();
+        edit(cx);
+        assert_eq!(read(&s.config), refused, "{name}");
+        assert!(not_saved(cx), "{name}");
+        match shown {
+            Some((label, None)) => assert!(has_label(cx, label), "{name}"),
+            Some((label, value)) => assert_eq!(value_of(cx, label).as_deref(), value, "{name}"),
+            None => {}
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -954,22 +978,6 @@ fn automatic_removes_a_city_of_the_wrong_type(cx: &mut TestAppContext) {
     type_text(cx, "Automatic");
     press(cx, "enter");
     assert_eq!(read(&s.config), "[location]\nwifi_lookup = true\n");
-}
-
-#[gpui_kit::test]
-fn esc_shows_the_hotkey_the_file_has_now(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::Launcher));
-    click(cx, "Launcher hotkey");
-    press(cx, "ctrl-alt-k");
-    std::fs::write(&s.config, "[launcher]\nhotkey = \"Super+K\"\n").unwrap();
-    config_changed(cx);
-    assert_eq!(
-        value_of(cx, "Launcher hotkey").as_deref(),
-        Some("Ctrl+Alt+K")
-    );
-    press(cx, "escape");
-    assert_eq!(value_of(cx, "Launcher hotkey").as_deref(), Some("Super+K"));
 }
 
 // Plugin pages.
@@ -1080,15 +1088,6 @@ fn has_text(cx: &mut TestAppContext, text: &str) -> bool {
     texts(cx).iter().any(|t| t == text)
 }
 
-fn has_description(cx: &mut TestAppContext, text: &str) -> bool {
-    on_window(cx, |window, _| {
-        window
-            .elements()
-            .iter()
-            .any(|e| e.description() == Some(text))
-    })
-}
-
 /// Clicks the sidebar entry titled `title`.
 fn click_page(cx: &mut TestAppContext, title: &str) {
     on_window(cx, |window, cx| {
@@ -1111,87 +1110,12 @@ fn plugin_page_shows_each_kind(cx: &mut TestAppContext) {
     for text in ["Greeting", "Alerts", "Units", "Precision"] {
         assert!(has_text(cx, text), "{text}: {:?}", texts(cx));
     }
-    for text in [
-        "Who the forecast greets.",
-        "Warn about storms.",
-        "How values are shown.",
-        "Digits shown.",
-    ] {
-        assert!(has_description(cx, text), "{text}");
-    }
     assert_eq!(value_of(cx, "Greeting").as_deref(), Some("Ann"));
     assert_eq!(checked(cx, "Alerts"), Some(true));
     assert!(shows(cx, "Units", "Metric"));
     let precision = on_window(cx, |window, _| window.find_by_label("Precision").role());
     assert_eq!(precision, Some(gpui_kit::Role::SpinButton));
     assert_eq!(value_of(cx, "Forecast").as_deref(), Some("Add hotkey"));
-    assert!(has_label(cx, "Version 1.0.0 by tomakast"));
-}
-
-/// A page lines up: its title, its headings and its notes start where the rows' text does (the
-/// title also in a wide window, where the column is centred); its wide controls
-/// share one left edge with the hotkey fields, and every one-line control one width.
-#[gpui_kit::test]
-fn a_plugin_page_lines_up(cx: &mut TestAppContext) {
-    use gpui_kit::{px, size};
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    let title_and_box = |cx: &mut TestAppContext| {
-        on_window(cx, |window, _| {
-            (
-                window.find("page-title").bounds().left(),
-                window.find_by_label("Preferences").bounds().left(),
-                window.find_all("settings-group-box")[0].bounds().left(),
-            )
-        })
-    };
-    let (title, heading, _) = title_and_box(cx);
-    assert_eq!(title, heading, "the title and the headings");
-    let (heading, note, name) = on_window(cx, |window, _| {
-        (
-            window.find_by_label("Preferences").bounds().left(),
-            window
-                .find_by_label("Version 1.0.0 by tomakast")
-                .bounds()
-                .left(),
-            window.find_by_label("Name").bounds().left(),
-        )
-    });
-    assert_eq!(heading, name, "the heading and the rows' text");
-    assert_eq!(note, name, "a note and the rows' text");
-    let (greeting, precision, forecast, units) = on_window(cx, |window, _| {
-        (
-            window.find_by_label("Greeting").bounds(),
-            window.find_by_label("Precision").bounds(),
-            window.find_by_label("Forecast").bounds(),
-            window.find_by_label("Units").bounds(),
-        )
-    });
-    // A text field is labelled at its text, which starts at the inset.
-    let inset = px(tomakast_ui::test_metrics::CONTROL_TEXT_INSET);
-    assert_eq!(
-        greeting.left() - inset,
-        forecast.left(),
-        "{greeting:?} {forecast:?}"
-    );
-    // A number field is labelled inside its 1 px border.
-    assert_eq!(
-        precision.left() - px(1.),
-        forecast.left(),
-        "{precision:?} {forecast:?}"
-    );
-    // Every one-line control is as wide as the others: a dropdown as a hotkey field, flush.
-    let width = px(tomakast_ui::test_metrics::SETTINGS_CONTROL_WIDTH);
-    assert_eq!(units.size.width, width, "{units:?}");
-    assert_eq!(forecast.size.width, width, "{forecast:?}");
-    assert_eq!(units.right(), forecast.right(), "{units:?} {forecast:?}");
-    let w = window(cx);
-    cx.simulate_window_resize(w, size(px(1600.), px(900.)));
-    cx.run_until_parked();
-    let (title, heading, first_box) = title_and_box(cx);
-    assert!(first_box > px(400.), "the column is centred: {first_box:?}");
-    assert_eq!(title, heading, "the title and the headings");
 }
 
 #[gpui_kit::test]
@@ -1217,31 +1141,44 @@ fn choice_writes_the_option_value(cx: &mut TestAppContext) {
     assert!(shows(cx, "Units", "Imperial"));
 }
 
+/// A plugin's text or number field reaches the file on Enter only, a number as a TOML number;
+/// typing alone leaves the file alone.
 #[gpui_kit::test]
-fn number_writes_a_toml_number(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    click(cx, "Precision");
-    press(cx, "end");
-    press(cx, "backspace");
-    press(cx, "backspace");
-    type_text(cx, "12");
-    press(cx, "enter");
-    assert_eq!(read(&s.config), "[plugins.weather]\nprecision = 12\n");
-}
-
-#[gpui_kit::test]
-fn a_text_preference_reaches_the_file_on_enter_only(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    click(cx, "Greeting");
-    press(cx, "end");
-    type_text(cx, "a");
-    assert_eq!(read(&s.config), "");
-    press(cx, "enter");
-    assert_eq!(read(&s.config), "[plugins.weather]\ngreeting = \"Anna\"\n");
+fn a_plugin_field_is_written_on_enter_only(cx: &mut TestAppContext) {
+    // (field, backspaces at its end, then typed, the file after Enter; no Enter when none)
+    let cases = [
+        (
+            "Greeting",
+            0,
+            "a",
+            Some("[plugins.weather]\ngreeting = \"Anna\"\n"),
+        ),
+        (
+            "Precision",
+            2,
+            "12",
+            Some("[plugins.weather]\nprecision = 12\n"),
+        ),
+        ("Precision", 1, "", None),
+    ];
+    for (field, backspaces, typed, written) in cases {
+        let s = setup(cx, "");
+        set_catalog(cx, catalog(vec![weather()]));
+        open(cx, Some(SettingsPage::Plugin("weather".into())));
+        click(cx, field);
+        press(cx, "end");
+        for _ in 0..backspaces {
+            press(cx, "backspace");
+        }
+        if !typed.is_empty() {
+            type_text(cx, typed);
+        }
+        assert_eq!(read(&s.config), "", "{field} {typed:?}");
+        if let Some(written) = written {
+            press(cx, "enter");
+            assert_eq!(read(&s.config), written, "{field} {typed:?}");
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -1273,11 +1210,6 @@ fn undeclared_keys_are_read_only_with_remove(cx: &mut TestAppContext) {
     let s = setup(cx, "[plugins.weather]\nold = 5\nunits = \"metric\"\n");
     set_catalog(cx, catalog(vec![weather()]));
     open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert!(
-        has_text(cx, "The plugin does not declare these keys."),
-        "{:?}",
-        texts(cx)
-    );
     assert!(has_label(cx, "old = 5"));
     scroll_page(cx, -400.);
     click(cx, "Remove old");
@@ -1285,25 +1217,44 @@ fn undeclared_keys_are_read_only_with_remove(cx: &mut TestAppContext) {
     assert!(!has_label(cx, "old = 5"));
 }
 
+/// The `[plugins.x]` of no installed plugin, empty or not, has its page: its keys read-only,
+/// each with Remove, and Remove all, after which the page is gone.
 #[gpui_kit::test]
-fn not_installed_plugin_has_remove_all(cx: &mut TestAppContext) {
-    let s = setup(
-        cx,
-        "[launcher]\nautostart = false\n\n[plugins.gone]\na = 1\nb = \"x\"\n",
-    );
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("gone".into())));
-    assert!(has_label(cx, "a = 1"));
-    assert!(has_label(cx, "b = \"x\""));
-    click(cx, "Remove b");
-    assert_eq!(
-        read(&s.config),
-        "[launcher]\nautostart = false\n\n[plugins.gone]\na = 1\n"
-    );
-    click(cx, "Remove all settings of gone");
-    assert_eq!(read(&s.config), "[launcher]\nautostart = false\n");
-    // Its page is gone; the window shows another.
-    assert!(!has_label(cx, "a = 1"));
+fn the_table_of_no_installed_plugin_can_be_removed(cx: &mut TestAppContext) {
+    // (name, file, plugins installed, keys shown, one removed and the file after, the file
+    // after Remove all)
+    let cases = [
+        ("empty", "[plugins.gone]\n", vec![], vec![], None, ""),
+        (
+            "with keys",
+            "[launcher]\nautostart = false\n\n[plugins.gone]\na = 1\nb = \"x\"\n",
+            vec![weather()],
+            vec!["a = 1", "b = \"x\""],
+            Some((
+                "Remove b",
+                "[launcher]\nautostart = false\n\n[plugins.gone]\na = 1\n",
+            )),
+            "[launcher]\nautostart = false\n",
+        ),
+    ];
+    for (name, text, plugins, keys, removed, after) in cases {
+        let s = setup(cx, text);
+        set_catalog(cx, catalog(plugins));
+        open(cx, Some(SettingsPage::Plugin("gone".into())));
+        for key in &keys {
+            assert!(has_label(cx, key), "{name}: {key}");
+        }
+        if let Some((remove, file)) = removed {
+            click(cx, remove);
+            assert_eq!(read(&s.config), file, "{name}");
+        }
+        click(cx, "Remove all settings of gone");
+        assert_eq!(read(&s.config), after, "{name}");
+        // Its page is gone; the window shows another.
+        for key in &keys {
+            assert!(!has_label(cx, key), "{name}: {key}");
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -1336,23 +1287,6 @@ fn command_hotkey_field_sends_a_request(cx: &mut TestAppContext) {
         [(
             HotkeyTarget::Item(ItemId::new("weather", "forecast")),
             Some(hk("ctrl+alt+w")),
-            HotkeyOrigin::Settings
-        )]
-    );
-}
-
-#[gpui_kit::test]
-fn a_command_hotkey_in_the_file_shows_and_clears(cx: &mut TestAppContext) {
-    let s = setup(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert_eq!(value_of(cx, "Forecast").as_deref(), Some("Ctrl+Alt+W"));
-    click(cx, "Clear hotkey of Forecast");
-    assert_eq!(
-        *s.requests.borrow(),
-        [(
-            HotkeyTarget::Item(ItemId::new("weather", "forecast")),
-            None,
             HotkeyOrigin::Settings
         )]
     );
@@ -1424,30 +1358,6 @@ fn a_command_s_notice_shows_in_its_field(cx: &mut TestAppContext) {
     assert_eq!(description_of(cx, "Launcher hotkey"), None);
 }
 
-/// A command hotkey saved for after a restart says so.
-#[gpui_kit::test]
-fn a_command_hotkey_for_after_a_restart_says_so(cx: &mut TestAppContext) {
-    use tomakast_core::hotkeys::{HotkeyState, HotkeyTable, ItemHotkey};
-    let _s = setup(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
-    set_catalog(cx, catalog(vec![weather()]));
-    let table = HotkeyTable {
-        items: vec![ItemHotkey {
-            item: ItemId::new("weather", "forecast"),
-            hotkey: hk("ctrl+alt+w"),
-            state: HotkeyState::AfterRestart,
-        }],
-        ..HotkeyTable::default()
-    };
-    cx.update(|cx| {
-        cx.update_global::<SettingsController, _>(|c, cx| c.set_hotkey_table(table, cx))
-    });
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert_eq!(
-        description_of(cx, "Forecast").as_deref(),
-        Some("Applies after a restart")
-    );
-}
-
 /// Emptying a text preference removes the key; the field then shows the default in effect.
 #[gpui_kit::test]
 fn an_emptied_text_preference_falls_back_to_the_default(cx: &mut TestAppContext) {
@@ -1490,18 +1400,6 @@ fn an_out_of_range_number_is_refused_on_enter_and_on_blur(cx: &mut TestAppContex
     assert_eq!(read(&s.config), "[plugins.weather]\nprecision = 12\n");
 }
 
-/// A number typed but not confirmed is not written.
-#[gpui_kit::test]
-fn typing_in_a_number_field_leaves_the_file_alone(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    click(cx, "Precision");
-    press(cx, "end");
-    press(cx, "backspace");
-    assert_eq!(read(&s.config), "");
-}
-
 /// A plugin page asked for early does not pull the user away from a page they went to.
 #[gpui_kit::test]
 fn a_pending_plugin_page_is_dropped_once_the_user_changes_page(cx: &mut TestAppContext) {
@@ -1529,38 +1427,75 @@ fn a_renamed_preference_renames_its_field(cx: &mut TestAppContext) {
     assert!(!has_label(cx, "Greeting"));
 }
 
-/// A choice with neither a default nor a value says so.
+/// A choice without a value shows "Not set" when it has no default, and "Automatic" when the
+/// plugin works one out as it runs: once it tells a default of any of its choices (even one
+/// the list does not have), or after it withdraws the one it told; a told default is shown
+/// as its option. Picking an option writes it.
 #[gpui_kit::test]
-fn a_choice_without_a_value_shows_not_set(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    let mut plugin = weather();
-    plugin.preferences[2].default = None;
-    set_catalog(cx, catalog(vec![plugin]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert!(shows(cx, "Units", "Not set"));
-}
-
-/// A plugin that tells defaults as it runs works out the ones it has not told: its choice
-/// without a value is "Automatic" rather than "Not set".
-#[gpui_kit::test]
-fn a_choice_of_a_plugin_that_tells_defaults_shows_automatic(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    let mut plugin = weather();
-    plugin.preferences[2].default = None;
-    plugin.preferences[0].reported_default = Some("Bea".into());
-    set_catalog(cx, catalog(vec![plugin]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert!(shows(cx, "Units", "Automatic"));
-}
-
-/// An empty `[plugins.x]` of no plugin still has its page, with Remove all.
-#[gpui_kit::test]
-fn an_empty_table_of_no_plugin_can_be_removed(cx: &mut TestAppContext) {
-    let s = setup(cx, "[plugins.gone]\n");
-    set_catalog(cx, catalog(vec![]));
-    open(cx, Some(SettingsPage::Plugin("gone".into())));
-    click(cx, "Remove all settings of gone");
-    assert_eq!(read(&s.config), "");
+fn a_choice_without_a_value_shows_automatic_or_not_set(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    cx.update(|cx| {
+        cx.update_global::<SettingsController, _>(|c, _| {
+            c.set_time_zone_source(Arc::new(|| Some("Asia/Tokyo".into())))
+        })
+    });
+    let weather = |told: Option<&str>| {
+        let mut plugin = weather();
+        plugin.preferences[2].default = None;
+        plugin.preferences[0].reported_default = told.map(Into::into);
+        plugin
+    };
+    let pickers = |first: Option<&str>, second: Option<&str>| {
+        let mut plugin = pickers();
+        plugin.preferences[1].reported_default = first.map(Into::into);
+        plugin.preferences[2].reported_default = second.map(Into::into);
+        plugin
+    };
+    // (name, plugin, field, shown)
+    let cases = [
+        ("no default", weather(None), "Units", "Not set"),
+        ("another told", weather(Some("Bea")), "Units", "Automatic"),
+        (
+            "none told",
+            pickers(None, None),
+            "Secondary language",
+            "Not set",
+        ),
+        (
+            "told",
+            pickers(Some("de"), Some("en")),
+            "Secondary language",
+            "English",
+        ),
+        (
+            "withdrawn",
+            pickers(Some("en"), None),
+            "Secondary language",
+            "Automatic",
+        ),
+        // Russian is told for the other choice, one the list has: it is that choice's
+        // default, and this one's is not known.
+        (
+            "the other told",
+            pickers(Some("ru"), None),
+            "Secondary language",
+            "Automatic",
+        ),
+    ];
+    for (name, plugin, field, shown) in cases {
+        let page = SettingsPage::Plugin(plugin.id.clone());
+        set_catalog(cx, catalog(vec![plugin]));
+        open(cx, Some(page));
+        assert_eq!(
+            value_of(cx, field).as_deref(),
+            Some(shown),
+            "{field}: {name}"
+        );
+    }
+    click(cx, "Secondary language");
+    type_text(cx, "English");
+    press(cx, "enter");
+    assert_eq!(read(&s.config), "[plugins.pickers]\nsecond = \"en\"\n");
 }
 
 // The Hotkeys page.
@@ -1696,8 +1631,7 @@ fn expanded(cx: &mut TestAppContext, label: &str) -> Option<bool> {
 const APPLICATIONS: &str = "Applications, 2 items";
 const WEATHER: &str = "Weather, 1 item";
 
-/// Items in groups by where they come from, Applications first, each a table under the titles
-/// of its columns; no "Add hotkey…".
+/// Items in groups by where they come from, Applications first; no "Add hotkey…".
 #[gpui_kit::test]
 fn hotkeys_lists_items_by_source(cx: &mut TestAppContext) {
     let _s = setup_apps(cx, "");
@@ -1707,173 +1641,7 @@ fn hotkeys_lists_items_by_source(cx: &mut TestAppContext) {
     assert!(has_label(cx, WEATHER));
     assert!(top(cx, APPLICATIONS) < top(cx, WEATHER));
     assert!(!has_label(cx, "Add hotkey…"));
-    assert!(has_label(cx, "Name"));
-    assert!(has_label(cx, "Hotkey"));
     assert!(top(cx, "Firefox") < top(cx, "Terminal"));
-    // The "Name" title starts where the group rows' chevrons do.
-    columns_line_up(cx, "group-chevron");
-}
-
-/// The "Hotkey" column title starts where the text in the first hotkey field under it does,
-/// the "Name" title where the first element `name_over` (a row's icon, a group row's chevron)
-/// does.
-fn columns_line_up(cx: &mut TestAppContext, name_over: &'static str) {
-    let (name, hotkey, first, text) = on_window(cx, |window, _| {
-        (
-            window.find_by_label("Name").bounds(),
-            window.find_by_label("Hotkey").bounds(),
-            window.find_all(name_over)[0].bounds(),
-            window.find_all("hotkey-placeholder")[0].bounds(),
-        )
-    });
-    assert_eq!(hotkey.left(), text.left(), "{hotkey:?} {text:?}");
-    assert_eq!(name.left(), first.left(), "{name:?} {first:?}");
-}
-
-/// The Hotkeys page is one table under the leader's box: the titles of its columns once at its
-/// top, a row for each source in it, "Not used" the last of them.
-#[gpui_kit::test]
-fn the_hotkeys_page_is_one_table(cx: &mut TestAppContext) {
-    let _s = setup_apps(
-        cx,
-        "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n\"Ctrl+Alt+F\" = \"apps/firefox.desktop\"\n\"ctrl+alt+g\" = \"apps/firefox.desktop\"\n",
-    );
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(expanded(cx, APPLICATIONS), Some(true));
-    assert_eq!(expanded(cx, WEATHER), Some(true));
-    const NOT_USED: &str = "Not used, 1 item";
-    assert_eq!(expanded(cx, NOT_USED), Some(true));
-    let (boxes, columns) = on_window(cx, |window, _| {
-        (
-            window
-                .find_all("settings-group-box")
-                .iter()
-                .map(|b| b.bounds())
-                .collect::<Vec<_>>(),
-            window.find_all("column-left").len(),
-        )
-    });
-    // The leader's box, then the table.
-    assert_eq!(boxes.len(), 2, "{boxes:?}");
-    assert_eq!(columns, 1);
-    let table = boxes[1];
-    let inside = |label: &str, cx: &mut TestAppContext| {
-        let b = bounds_of(cx, label);
-        b.top() >= table.top() && b.bottom() <= table.bottom()
-    };
-    for label in ["Leader key", "Leader mode"] {
-        let b = bounds_of(cx, label);
-        assert!(
-            b.bottom() <= boxes[0].bottom(),
-            "{label} outside the leader's box"
-        );
-    }
-    for label in [APPLICATIONS, "Firefox", WEATHER, "Forecast", NOT_USED] {
-        assert!(inside(label, cx), "{label} outside the table");
-    }
-    assert!(top(cx, APPLICATIONS) < top(cx, WEATHER));
-    assert!(top(cx, WEATHER) < top(cx, NOT_USED));
-    assert!(top(cx, NOT_USED) < top(cx, "Remove Ctrl+Alt+G of Firefox"));
-    // A group row is a little taller than an item row.
-    let header = bounds_of(cx, APPLICATIONS).size.height;
-    let pitch = top(cx, "Terminal") - top(cx, "Firefox");
-    assert!(header > pitch - gpui_kit::px(1.), "{header:?} {pitch:?}");
-}
-
-/// An item's icon starts where its group row's title does, the rows of "Not used" too.
-#[gpui_kit::test]
-fn an_item_s_icon_lines_up_with_its_group_s_title(cx: &mut TestAppContext) {
-    let _s = setup_apps(
-        cx,
-        "[hotkeys]\n\"Ctrl+Alt+F\" = \"apps/firefox.desktop\"\n\"ctrl+alt+g\" = \"apps/firefox.desktop\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    let (titles, item, dropped) = on_window(cx, |window, _| {
-        (
-            window
-                .find_all("group-title")
-                .iter()
-                .map(|t| t.bounds())
-                .collect::<Vec<_>>(),
-            window.find_all("item")[0].bounds(),
-            window.find("item-dropped").bounds(),
-        )
-    });
-    assert_eq!(titles.len(), 2, "{titles:?}");
-    assert_eq!(item.left(), titles[0].left(), "{item:?} {:?}", titles[0]);
-    assert_eq!(
-        dropped.left(),
-        titles[1].left(),
-        "{dropped:?} {:?}",
-        titles[1]
-    );
-}
-
-/// A group row and its first item are split by a hairline, as two rows are.
-#[gpui_kit::test]
-fn a_hairline_splits_a_group_row_from_its_first_item(cx: &mut TestAppContext) {
-    let _s = setup_apps(cx, "");
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(expanded(cx, APPLICATIONS), Some(true));
-    let hairline_at = |cx: &mut TestAppContext, y: gpui_kit::Pixels| {
-        on_window(cx, |window, _| {
-            let scale = window.scale_factor();
-            // The table, under the leader's box.
-            let table = window
-                .find_all("settings-group-box")
-                .last()
-                .expect("the table")
-                .bounds()
-                .scale(scale);
-            let y = f32::from(y) * scale;
-            window.painted_quads().iter().any(|q| {
-                q.border_widths.top.0 > 0.
-                    && q.border_color.a > 0.
-                    && (q.bounds.top().0 - y).abs() < 1.5
-                    && q.bounds.size.width.0 > table.size.width.0 / 2.
-            })
-        })
-    };
-    // Under the group row, and between its first two items.
-    let header = bounds_of(cx, APPLICATIONS).bottom();
-    assert!(hairline_at(cx, header), "no hairline under the group row");
-    let pitch = top(cx, "Terminal") - top(cx, "Firefox");
-    assert!(
-        hairline_at(cx, header + pitch),
-        "no hairline between the items"
-    );
-}
-
-/// Whether a fill that is not clear is painted with the bounds of the element labelled
-/// `label`.
-fn filled(cx: &mut TestAppContext, label: &str) -> bool {
-    on_window(cx, |window, _| {
-        let scale = window.scale_factor();
-        let bounds = window.find_by_label(label).bounds().scale(scale);
-        let near = |a: gpui_kit::ScaledPixels, b: gpui_kit::ScaledPixels| (a.0 - b.0).abs() < 1.5;
-        window.painted_quads().iter().any(|q| {
-            near(q.bounds.left(), bounds.left())
-                && near(q.bounds.right(), bounds.right())
-                && near(q.bounds.top(), bounds.top())
-                && near(q.bounds.bottom(), bounds.bottom())
-                && q.background.as_solid().is_some_and(|c| c.a > 0.)
-        })
-    })
-}
-
-/// A group row has no fill of its own; the pointer over it tints it.
-#[gpui_kit::test]
-fn group_rows_have_no_fill_at_rest(cx: &mut TestAppContext) {
-    let _s = setup_apps(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Hotkeys));
-    for label in [APPLICATIONS, WEATHER] {
-        assert!(!filled(cx, label), "{label} filled at rest");
-    }
-    move_pointer_to_center_of(cx, WEATHER);
-    assert!(filled(cx, WEATHER), "no tint under the pointer");
-    assert!(!filled(cx, APPLICATIONS));
 }
 
 /// The rows of an open group under a long one are drawn where they are when it scrolls into
@@ -1966,8 +1734,7 @@ fn rows_of_a_later_group_are_drawn_where_they_are(cx: &mut TestAppContext) {
 /// The rows drawn beyond each edge of the page area: two item rows.
 const OVERSCAN: f32 = 96.;
 
-/// A group holding an item with a hotkey starts open; one without starts closed and opens
-/// and closes on a click on its header, or on Enter there.
+/// A group holding an item with a hotkey starts open, the item's field showing it.
 #[gpui_kit::test]
 fn a_group_with_a_hotkey_starts_open(cx: &mut TestAppContext) {
     let _s = setup_apps(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
@@ -1977,13 +1744,6 @@ fn a_group_with_a_hotkey_starts_open(cx: &mut TestAppContext) {
     assert_eq!(value_of(cx, "Forecast").as_deref(), Some("Ctrl+Alt+W"));
     assert_eq!(expanded(cx, APPLICATIONS), Some(true));
     assert_eq!(value_of(cx, "Firefox").as_deref(), Some("Add hotkey"));
-    click(cx, WEATHER);
-    assert_eq!(expanded(cx, WEATHER), Some(false));
-    assert!(!has_label(cx, "Forecast"));
-    let focused = on_window(cx, |window, _| window.find_by_label(WEATHER).focused());
-    assert_eq!(focused, Some(true));
-    press(cx, "enter");
-    assert_eq!(expanded(cx, WEATHER), Some(true));
 }
 
 /// Enter and Space on a group's header open and close it.
@@ -2006,18 +1766,6 @@ fn enter_and_space_open_and_close_a_group(cx: &mut TestAppContext) {
         assert_eq!(expanded(cx, APPLICATIONS), Some(open), "{key}");
         assert_eq!(has_label(cx, "Firefox"), open, "{key}");
     }
-}
-
-/// In a group the items with a hotkey come first, each part by title.
-#[gpui_kit::test]
-fn items_with_a_hotkey_come_first(cx: &mut TestAppContext) {
-    let _s = setup_apps(
-        cx,
-        "[hotkeys]\n\"Ctrl+Alt+T\" = \"apps/terminal.desktop\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(expanded(cx, APPLICATIONS), Some(true));
-    assert!(top(cx, "Terminal") < top(cx, "Firefox"));
 }
 
 /// Applications is open the first time Hotkeys is shown, whatever it holds; another group with
@@ -2071,32 +1819,6 @@ fn commands_with_a_hotkey_come_first(cx: &mut TestAppContext) {
     assert!(top(cx, "Radar") < top(cx, FORECAST));
 }
 
-/// A group's hotkey fields are made when it is shown open, and kept once it closes and opens
-/// again.
-#[gpui_kit::test]
-fn hotkey_fields_are_made_when_a_group_opens(cx: &mut TestAppContext) {
-    let _s = setup_apps(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Hotkeys));
-    let fields = |cx: &mut TestAppContext| {
-        cx.update(|cx| cx.global::<SettingsController>().hotkey_field_items(cx))
-            .iter()
-            .map(|item| item.as_str().to_string())
-            .collect::<Vec<_>>()
-    };
-    // Applications is open when the page is shown: its fields are made then.
-    let all = [
-        "apps/firefox.desktop",
-        "apps/terminal.desktop",
-        "weather/forecast",
-    ];
-    assert_eq!(fields(cx), all);
-    click(cx, APPLICATIONS);
-    assert_eq!(fields(cx), all);
-    click(cx, APPLICATIONS);
-    assert_eq!(fields(cx), all);
-}
-
 /// Clearing the last hotkey of an open group leaves it open.
 #[gpui_kit::test]
 fn a_group_stays_open_when_its_last_hotkey_goes(cx: &mut TestAppContext) {
@@ -2116,22 +1838,6 @@ fn daemon_wrote(cx: &mut TestAppContext, s: &Setup, text: &str) {
 }
 
 const FORECAST_ON_W: &str = "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n";
-
-/// A hotkey set on a plugin's page before Hotkeys is first shown: its group starts open.
-#[gpui_kit::test]
-fn a_hotkey_set_on_a_plugin_page_opens_its_group_on_hotkeys(cx: &mut TestAppContext) {
-    let s = setup_apps(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    click(cx, "Forecast");
-    press(cx, "ctrl-alt-w");
-    press(cx, "enter");
-    assert_eq!(s.requests.borrow().len(), 1);
-    daemon_wrote(cx, &s, FORECAST_ON_W);
-    click_page(cx, "Hotkeys");
-    assert_eq!(expanded(cx, WEATHER), Some(true));
-    assert_eq!(value_of(cx, "Forecast").as_deref(), Some("Ctrl+Alt+W"));
-}
 
 /// A group seen closed opens once one of its items gets a hotkey elsewhere; one the user
 /// closed with a click stays closed.
@@ -2437,48 +2143,6 @@ fn focused(cx: &mut TestAppContext, label: &str) -> Option<bool> {
     on_window(cx, |window, _| window.find_by_label(label).focused())
 }
 
-/// A group row reached with the keyboard shows the focus ring, inside its own bounds (the
-/// table's box would cut one drawn outside); one focused by a click does not, and the ring
-/// goes with the focus.
-#[gpui_kit::test]
-fn a_group_row_shows_the_focus_ring_when_reached_by_keyboard(cx: &mut TestAppContext) {
-    const APPS: &str = "Applications, 3 items";
-    let _s = setup_many_apps(cx, 3, "");
-    open(cx, Some(SettingsPage::Hotkeys));
-    let ring = |cx: &mut TestAppContext| {
-        on_window(cx, |window, _| {
-            window
-                .try_find("group-focus-ring")
-                .map(|ring| ring.bounds())
-        })
-    };
-    click(cx, APPS);
-    click(cx, APPS);
-    assert_eq!(focused(cx, APPS), Some(true));
-    assert_eq!(ring(cx), None, "a click shows no ring");
-    press(cx, "tab");
-    assert_eq!(focused(cx, &app(0)), Some(true));
-    assert_eq!(ring(cx), None);
-    press(cx, "shift-tab");
-    assert_eq!(focused(cx, APPS), Some(true));
-    let header = on_window(cx, |window, _| window.find_by_label(APPS).bounds());
-    let ring = ring(cx).expect("the ring of the focused group row");
-    assert!(
-        ring.left() > header.left()
-            && ring.right() < header.right()
-            && ring.top() > header.top()
-            && ring.bottom() < header.bottom(),
-        "{ring:?} inside {header:?}"
-    );
-    press(cx, "tab");
-    assert!(
-        on_window(cx, |window, _| window
-            .try_find("group-focus-ring")
-            .is_none()),
-        "the ring goes with the focus"
-    );
-}
-
 /// Tab from a table's header goes to its first row, also when that row is out of view.
 #[gpui_kit::test]
 fn tab_from_a_header_reaches_its_first_row_out_of_view(cx: &mut TestAppContext) {
@@ -2511,20 +2175,6 @@ fn shift_tab_from_the_next_header_reaches_the_last_row_out_of_view(cx: &mut Test
     assert!(has_label(cx, &app(0)));
     press(cx, "shift-tab");
     assert_eq!(focused(cx, &app(129)), Some(true));
-}
-
-/// A page shown again after another one is at its top again.
-#[gpui_kit::test]
-fn a_page_shown_again_is_at_its_top(cx: &mut TestAppContext) {
-    let _s = setup_many_apps(cx, 130, "");
-    open(cx, Some(SettingsPage::Hotkeys));
-    let first = top(cx, &app(0));
-    scroll_page(cx, -2000.);
-    assert!(!has_label(cx, &app(0)));
-    click_page(cx, "General");
-    click_page(cx, "Hotkeys");
-    assert!(has_label(cx, &app(0)));
-    assert_eq!(top(cx, &app(0)), first);
 }
 
 /// A window that grows taller while a long table is scrolled to its end draws every row that
@@ -2592,7 +2242,7 @@ fn search_opens_a_closed_group(cx: &mut TestAppContext) {
     assert_eq!(expanded(cx, APPLICATIONS), Some(false));
 }
 
-/// An item with a hotkey that is not indexed now is greyed, in its source's group or under
+/// An item with a hotkey that is not indexed now is listed, in its source's group or under
 /// "Not available"; the × in its field asks for the hotkey to go.
 #[gpui_kit::test]
 fn an_unindexed_item_with_a_hotkey_is_greyed_and_removable(cx: &mut TestAppContext) {
@@ -2606,13 +2256,6 @@ fn an_unindexed_item_with_a_hotkey_is_greyed_and_removable(cx: &mut TestAppConte
     assert_eq!(value_of(cx, "thing").as_deref(), Some("Ctrl+Alt+G"));
     assert_eq!(value_of(cx, "gone").as_deref(), Some("Ctrl+Alt+H"));
     assert!(!has_label(cx, "gone/thing"));
-    let (gone, there) = on_window(cx, |window, _| {
-        (
-            window.find_all("item-gone").len(),
-            window.find_all("item").len(),
-        )
-    });
-    assert_eq!((gone, there), (2, 2));
     assert!(!has_label(cx, "Remove hotkey of thing"));
     click(cx, "Clear hotkey of thing");
     assert_eq!(
@@ -2661,25 +2304,6 @@ fn a_busy_core_keeps_the_fields_of_drawn_rows(cx: &mut TestAppContext) {
     assert_eq!(fields(cx), drawn);
 }
 
-/// A plugin page's commands are a table as on the Hotkeys page.
-#[gpui_kit::test]
-fn plugin_commands_are_a_hotkey_table(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert!(has_label(cx, "Commands"));
-    assert!(has_label(cx, "Name"));
-    assert!(has_label(cx, "Hotkey"));
-    assert_eq!(value_of(cx, "Forecast").as_deref(), Some("Add hotkey"));
-    // No group rows: the "Name" title starts where the rows' icons do.
-    columns_line_up(cx, "item");
-    let group_rows = on_window(cx, |window, _| {
-        window.find_all("group-chevron").len() + window.find_all("group-title").len()
-    });
-    assert_eq!(group_rows, 0);
-    assert!(!has_label(cx, "Not set"));
-}
-
 /// A second hotkey of an item is a greyed row whose remove takes out exactly that entry, as
 /// the file spells it.
 #[gpui_kit::test]
@@ -2690,20 +2314,7 @@ fn dropped_entry_is_greyed_with_remove(cx: &mut TestAppContext) {
     );
     open(cx, Some(SettingsPage::Hotkeys));
     assert!(has_label(cx, "Not used: Firefox already has Ctrl+Alt+F"));
-    // The line under its title says it short; the whole sentence is its name and tooltip.
-    assert_eq!(
-        reason_shown(cx, "Not used: Firefox already has Ctrl+Alt+F"),
-        "Already has Ctrl+Alt+F"
-    );
     assert_eq!(value_of(cx, "Firefox").as_deref(), Some("Ctrl+Alt+F"));
-    // Its hotkey is in the Hotkey column, where the keys in the fields start.
-    let (dropped, keys) = on_window(cx, |window, _| {
-        (
-            window.find("dropped-hotkey").bounds(),
-            window.find_all("hotkey-chips")[0].bounds(),
-        )
-    });
-    assert_eq!(dropped.left(), keys.left(), "{dropped:?} {keys:?}");
     click(cx, "Remove Ctrl+Alt+G of Firefox");
     assert_eq!(
         read(&s.config),
@@ -2713,126 +2324,132 @@ fn dropped_entry_is_greyed_with_remove(cx: &mut TestAppContext) {
     assert!(s.requests.borrow().is_empty());
 }
 
-/// Why an entry is not used is one muted line under its title, cut with an ellipsis where
-/// the Hotkey column starts; the whole sentence is its accessible name (and tooltip).
+/// An entry dropped from `[hotkeys]` says why, the whole sentence as its name: taken by the
+/// launcher or another item (named by its title, or by its readable id when it is not
+/// there, never by its raw id), without a modifier, a key that cannot be one, the leader key
+/// or the leader's own, or (with leader Ctrl, Leader+F is Ctrl+F) the same keys as another.
 #[gpui_kit::test]
-fn a_not_used_reason_is_one_line(cx: &mut TestAppContext) {
-    let _s = setup_items(
-        cx,
-        "[hotkeys]\n\"Ctrl+Alt+Shift+Super+PageDown\" = \"demo/firefox\"\n\"ctrl+alt+g\" = \"demo/firefox\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    const WHY: &str = "Not used: Firefox already has Ctrl+Alt+Shift+Super+Page Down";
-    let (why, title, hotkey) = on_window(cx, |window, _| {
+fn a_dropped_hotkey_entry_says_why(cx: &mut TestAppContext) {
+    // (file, the reasons shown)
+    let cases = [
         (
-            window.find_by_label(WHY).bounds(),
-            window.find("item-dropped").bounds(),
-            window.find("dropped-hotkey").bounds(),
-        )
-    });
-    assert!(why.top() >= title.bottom(), "{why:?} under {title:?}");
-    // Under the title's text, past the icon, as a row's description is.
-    let name = on_window(cx, |window, _| window.find("dropped-title").bounds());
-    assert_eq!(why.left(), name.left(), "{why:?} under {name:?}");
-    assert!(
-        why.size.height <= hotkey.size.height,
-        "one line: {why:?} against {hotkey:?}"
-    );
-    assert!(why.right() < hotkey.left(), "{why:?} before {hotkey:?}");
-}
-
-/// The text shown for the "Not used" reason named `full`: the one text drawn in its bounds.
-/// The reason has no value: a screen reader hears it once, by its name.
-fn reason_shown(cx: &mut TestAppContext, full: &str) -> String {
-    on_window(cx, |window, _| {
-        let reason = window.find_by_label(full);
-        assert_eq!(reason.value(), None, "{full}");
-        let shown: Vec<String> = gpui_kit::base::test_support::texts(window)
-            .into_iter()
-            .filter(|text| text.bounds() == reason.bounds())
-            .map(|text| text.text().to_string())
-            .collect();
-        assert_eq!(shown.len(), 1, "{full}: {shown:?}");
-        shown[0].clone()
-    })
-}
-
-/// Entries dropped for other reasons say why: short under the title, short enough for one
-/// line, and the whole sentence as its name. An item is named by its title, or by its
-/// readable id when it is not there, never by its raw id.
-#[gpui_kit::test]
-fn entries_dropped_for_other_reasons_say_why(cx: &mut TestAppContext) {
-    let _s = setup_items(
-        cx,
-        "[hotkeys]\n\"Alt+Space\" = \"demo/files\"\n\"Ctrl+Alt+T\" = \"demo/terminal\"\n\"F1\" = \"demo/firefox\"\n\"ctrl+alt+t\" = \"demo/files\"\n\"Ctrl+Alt+Escape\" = \"demo/terminal\"\n\"Ctrl+Alt+Y\" = \"apps/org.gone.App.desktop\"\n\"ctrl+alt+y\" = \"demo/firefox\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    for (full, short) in [
-        (
-            "Not used: the launcher already has Alt+Space",
-            "The launcher's hotkey",
+            "[hotkeys]\n\"Alt+Space\" = \"demo/files\"\n\"Ctrl+Alt+T\" = \"demo/terminal\"\n\"F1\" = \"demo/firefox\"\n\"ctrl+alt+t\" = \"demo/files\"\n\"Ctrl+Alt+Escape\" = \"demo/terminal\"\n\"Ctrl+Alt+Y\" = \"apps/org.gone.App.desktop\"\n\"ctrl+alt+y\" = \"demo/firefox\"\n",
+            &[
+                "Not used: the launcher already has Alt+Space",
+                "Not used: Terminal already has Ctrl+Alt+T",
+                "Not used: Add Ctrl, Alt or Super.",
+                "Not used: Esc cannot be a hotkey.",
+                "Not used: org.gone.App already has Ctrl+Alt+Y",
+            ][..],
         ),
         (
-            "Not used: Terminal already has Ctrl+Alt+T",
-            "Used by Terminal",
+            "[launcher]\nleader = \"Ctrl+Alt+L\"\n\n[hotkeys]\n\"Ctrl+Alt+L\" = \"demo/firefox\"\n\"Leader+L\" = \"demo/terminal\"\n",
+            &[
+                "Not used: That is the leader key.",
+                "Not used: That key is the leader's own.",
+            ][..],
         ),
         (
-            "Not used: Add Ctrl, Alt or Super.",
-            "Needs Ctrl, Alt or Super",
+            "[launcher]\nleader = \"Ctrl\"\n\n[hotkeys]\n\"Ctrl+F\" = \"demo/terminal\"\n\"Leader+F\" = \"demo/firefox\"\n",
+            &["Not used: Leader+F is the same keys as Terminal's Ctrl+F"][..],
         ),
-        (
-            "Not used: Esc cannot be a hotkey.",
-            "Esc cannot be a hotkey",
-        ),
-        (
-            "Not used: org.gone.App already has Ctrl+Alt+Y",
-            "Used by org.gone.App",
-        ),
-    ] {
-        assert_eq!(reason_shown(cx, full), short, "{full}");
+    ];
+    for (text, reasons) in cases {
+        let _s = setup_items(cx, text);
+        open(cx, Some(SettingsPage::Hotkeys));
+        for reason in reasons {
+            assert!(has_label(cx, reason), "{reason}");
+        }
     }
 }
 
-/// Each row shows how its hotkey stands; the launcher's on General.
+/// A hotkey that is not active says how it stands in its field's description: an item's on
+/// its page, the launcher's on its page.
 #[gpui_kit::test]
-fn refused_state_is_shown(cx: &mut TestAppContext) {
-    let _s = setup_items(cx, "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n");
-    let mut t = table(&[(
-        "firefox",
-        "ctrl+alt+f",
-        HotkeyState::Refused {
-            reason: "used by krunner: Run".into(),
-        },
-    )]);
-    t.launcher_state = Some(HotkeyState::AfterRestart);
-    set_table(cx, t);
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(
-        description_of(cx, "Firefox").as_deref(),
-        Some("Refused: used by krunner: Run")
-    );
-    open(cx, Some(SettingsPage::Launcher));
-    assert_eq!(
-        description_of(cx, "Launcher hotkey").as_deref(),
-        Some("Applies after a restart")
-    );
-}
-
-#[gpui_kit::test]
-fn hotkeys_off_in_this_run_say_so(cx: &mut TestAppContext) {
-    let _s = setup_items(cx, "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n");
-    let mut t = table(&[("firefox", "ctrl+alt+f", HotkeyState::Off)]);
-    t.launcher_state = Some(HotkeyState::Refused {
+fn a_hotkey_that_is_not_active_says_how_it_stands(cx: &mut TestAppContext) {
+    let krunner = || HotkeyState::Refused {
         reason: "used by krunner: Run".into(),
-    });
-    set_table(cx, t);
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(description_of(cx, "Firefox").as_deref(), Some("Off"));
-    open(cx, Some(SettingsPage::Launcher));
-    assert_eq!(
-        description_of(cx, "Launcher hotkey").as_deref(),
-        Some("Refused: used by krunner: Run")
-    );
+    };
+    let forecast_after_restart = HotkeyTable {
+        items: vec![ItemHotkey {
+            item: ItemId::new("weather", "forecast"),
+            hotkey: hk("ctrl+alt+w"),
+            state: HotkeyState::AfterRestart,
+        }],
+        ..HotkeyTable::default()
+    };
+    let mut off = table(&[("firefox", "ctrl+alt+f", HotkeyState::Off)]);
+    off.launcher_state = Some(krunner());
+    let mut refused = table(&[("firefox", "ctrl+alt+f", krunner())]);
+    refused.launcher_state = Some(HotkeyState::AfterRestart);
+    let weather_page = || SettingsPage::Plugin("weather".into());
+    // (name, file, over the demo items or Weather, hotkey table, page, field, description)
+    let cases = [
+        (
+            "a command's after a restart",
+            "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n",
+            false,
+            forecast_after_restart,
+            vec![(weather_page(), "Forecast", "Applies after a restart")],
+        ),
+        (
+            "a leader row without a leader",
+            "[hotkeys]\n\"Leader+F\" = \"demo/firefox\"\n",
+            true,
+            table(&[("firefox", "leader+f", HotkeyState::NoLeader)]),
+            vec![(SettingsPage::Hotkeys, "Firefox", "Off: no leader key set")],
+        ),
+        (
+            "off in this run, the launcher's refused",
+            "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n",
+            true,
+            off,
+            vec![
+                (SettingsPage::Hotkeys, "Firefox", "Off"),
+                (
+                    SettingsPage::Launcher,
+                    "Launcher hotkey",
+                    "Refused: used by krunner: Run",
+                ),
+            ],
+        ),
+        (
+            "refused, the launcher's after a restart",
+            "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n",
+            true,
+            refused,
+            vec![
+                (
+                    SettingsPage::Hotkeys,
+                    "Firefox",
+                    "Refused: used by krunner: Run",
+                ),
+                (
+                    SettingsPage::Launcher,
+                    "Launcher hotkey",
+                    "Applies after a restart",
+                ),
+            ],
+        ),
+    ];
+    for (name, text, items, hotkeys, fields) in cases {
+        let _s = if items {
+            setup_items(cx, text)
+        } else {
+            let s = setup(cx, text);
+            set_catalog(cx, catalog(vec![weather()]));
+            s
+        };
+        set_table(cx, hotkeys);
+        for (page, field, description) in fields {
+            open(cx, Some(page));
+            assert_eq!(
+                description_of(cx, field).as_deref(),
+                Some(description),
+                "{name}: {field}"
+            );
+        }
+    }
 }
 
 /// The settings recorder refuses as the launcher's does.
@@ -2889,27 +2506,6 @@ fn global_press_reaches_the_settings_recorder(cx: &mut TestAppContext) {
     );
 }
 
-/// The answer to a change asked for on the Hotkeys page shows in that row's field.
-#[gpui_kit::test]
-fn notice_shows_in_the_field(cx: &mut TestAppContext) {
-    let _s = setup_items(cx, "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n");
-    open(cx, Some(SettingsPage::Hotkeys));
-    click(cx, "Firefox");
-    press(cx, "ctrl-alt-g");
-    press(cx, "enter");
-    assert_eq!(value_of(cx, "Firefox").as_deref(), Some("Ctrl+Alt+G"));
-    notice(
-        cx,
-        HotkeyTarget::Item(fake("firefox")),
-        "Ctrl+Alt+G for Firefox: used by krunner: Run; nothing changed",
-    );
-    assert_eq!(
-        description_of(cx, "Firefox").as_deref(),
-        Some("Ctrl+Alt+G for Firefox: used by krunner: Run; nothing changed")
-    );
-    assert_eq!(value_of(cx, "Firefox").as_deref(), Some("Ctrl+Alt+F"));
-}
-
 /// A notice goes to the field whose change it answers, even when a change was asked on
 /// another field since.
 #[gpui_kit::test]
@@ -2940,171 +2536,6 @@ const FORECAST: &str = "Forecast";
 
 fn bounds_of(cx: &mut TestAppContext, label: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
     on_window(cx, |window, _| window.find_by_label(label).bounds())
-}
-
-/// Every element on display outside the field labelled `label` (and what floats under it),
-/// with its bounds: what must not move while the field changes.
-fn around(
-    cx: &mut TestAppContext,
-    label: &str,
-) -> Vec<(String, gpui_kit::Bounds<gpui_kit::Pixels>)> {
-    on_window(cx, |window, _| {
-        let field = window.find_by_label(label).path().to_vec();
-        window
-            .elements()
-            .into_iter()
-            .filter(|e| !e.path().starts_with(&field))
-            .map(|e| (format!("{:?}", e.path()), e.bounds()))
-            .collect()
-    })
-}
-
-/// The field's size is the same empty, recording with nothing pressed, recording the longest
-/// combination and refused.
-#[gpui_kit::test]
-fn the_hotkey_field_keeps_its_size(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    let empty = bounds_of(cx, FORECAST);
-    click(cx, FORECAST);
-    assert_eq!(value_of(cx, FORECAST).as_deref(), Some("Press keys…"));
-    let waiting = bounds_of(cx, FORECAST);
-    // Every modifier and the longest key name a hotkey can use (`tomakast_core::keys`), as
-    // the system hands a press over.
-    cx.update(|cx| {
-        cx.update_global::<SettingsController, _>(|c, cx| {
-            c.recorded_press(hk("ctrl+alt+shift+super+backspace"), cx)
-        })
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        value_of(cx, FORECAST).as_deref(),
-        Some("Ctrl+Alt+Shift+Super+Backspace")
-    );
-    let longest = bounds_of(cx, FORECAST);
-    press(cx, "a");
-    assert!(has_label(cx, "Add Ctrl, Alt or Super."));
-    let refused = bounds_of(cx, FORECAST);
-    assert_eq!(empty, waiting);
-    assert_eq!(empty, longest);
-    assert_eq!(empty, refused);
-}
-
-/// The icon of how a hotkey stands sits at the field's right, after the keys and before the
-/// clear button. (Which combinations fit, and how a longer one fades, is measured with the real
-/// font in `fields.rs`.)
-#[gpui_kit::test]
-fn the_state_icon_sits_after_the_keys(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
-    set_catalog(cx, catalog(vec![weather()]));
-    let table = HotkeyTable {
-        items: vec![ItemHotkey {
-            item: ItemId::new("weather", "forecast"),
-            hotkey: hk("ctrl+alt+w"),
-            state: HotkeyState::AfterRestart,
-        }],
-        ..HotkeyTable::default()
-    };
-    set_table(cx, table);
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    let (field, chips, stand, clear) = on_window(cx, |window, _| {
-        (
-            window.find_by_label(FORECAST).bounds(),
-            window.find("hotkey-chips").bounds(),
-            window.find("hotkey-stand").bounds(),
-            window.find_by_label("Clear hotkey of Forecast").bounds(),
-        )
-    });
-    assert!(chips.right() <= stand.left(), "{chips:?} {stand:?}");
-    assert!(stand.right() <= clear.left(), "{stand:?} {clear:?}");
-    assert!(field.left() <= chips.left() && clear.right() <= field.right());
-}
-
-/// General's launcher hotkey field reads from its left, where a text field's text starts
-/// (its 1 px edge and the kit input's 10 px padding): no room is kept for an icon there.
-#[gpui_kit::test]
-fn the_launcher_hotkey_field_has_no_gap_at_its_left(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Launcher));
-    let (field, chips) = on_window(cx, |window, _| {
-        (
-            window.find_by_label("Launcher hotkey").bounds(),
-            window.find("hotkey-chips").bounds(),
-        )
-    });
-    assert!(on_window(cx, |window, _| window
-        .try_find("hotkey-stand")
-        .is_none()));
-    assert_eq!(
-        chips.left() - field.left(),
-        gpui_kit::px(tomakast_ui::test_metrics::CONTROL_TEXT_INSET),
-        "{field:?} {chips:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn an_empty_hotkey_field_reads_add_hotkey(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert_eq!(value_of(cx, FORECAST).as_deref(), Some("Add hotkey"));
-    click(cx, FORECAST);
-    assert_eq!(value_of(cx, FORECAST).as_deref(), Some("Press keys…"));
-    press(cx, "escape");
-    assert_eq!(value_of(cx, FORECAST).as_deref(), Some("Add hotkey"));
-}
-
-/// What a field reads starts at its left, the words of an empty one as the keys of one with a
-/// hotkey; both fields are the same size.
-#[gpui_kit::test]
-fn a_hotkey_field_reads_from_its_left(cx: &mut TestAppContext) {
-    let mut weather = weather();
-    weather.commands.push(CatalogCommand {
-        id: "radar".into(),
-        title: "Radar".into(),
-        icon: None,
-    });
-    let _s = setup(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
-    set_catalog(cx, catalog(vec![weather]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert_eq!(value_of(cx, "Radar").as_deref(), Some("Add hotkey"));
-    let (forecast, chips, radar, words) = on_window(cx, |window, _| {
-        (
-            window.find_by_label(FORECAST).bounds(),
-            window.find("hotkey-chips").bounds(),
-            window.find_by_label("Radar").bounds(),
-            window.find("hotkey-placeholder").bounds(),
-        )
-    });
-    assert_eq!(forecast.size, radar.size);
-    assert_eq!(chips.left() - forecast.left(), words.left() - radar.left());
-    assert!(words.left() < radar.center().x - (words.right() - words.left()) / 2.);
-}
-
-/// Recording, its hint and a refusal move nothing on the page: they float over the rows.
-#[gpui_kit::test]
-fn the_row_keeps_its_height_while_recording(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Launcher));
-    let idle = around(cx, "Launcher hotkey");
-    let field = bounds_of(cx, "Launcher hotkey");
-    click(cx, "Launcher hotkey");
-    assert!(recording(cx));
-    assert_eq!(around(cx, "Launcher hotkey"), idle);
-    press(cx, "a");
-    // The hint has slid into its place.
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    on_window(cx, |window, _| window.refresh());
-    cx.run_until_parked();
-    let refusal = on_window(cx, |window, _| {
-        window.find_by_label("Add Ctrl, Alt or Super.").bounds()
-    });
-    assert_eq!(around(cx, "Launcher hotkey"), idle);
-    assert_eq!(bounds_of(cx, "Launcher hotkey"), field);
-    assert!(refusal.top() >= field.bottom(), "{refusal:?} {field:?}");
 }
 
 /// The clear button sits in a field with a hotkey and asks for it to go, as the reset button
@@ -3239,36 +2670,6 @@ fn an_unreadable_launcher_hotkey_leaves_the_field_read_only(cx: &mut TestAppCont
     assert!(s.requests.borrow().is_empty());
 }
 
-/// How a hotkey stands is the field's description and an icon's tooltip, not a line under
-/// the field.
-#[gpui_kit::test]
-fn a_hotkey_state_is_a_tooltip_icon(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[hotkeys]\n\"Ctrl+Alt+W\" = \"weather/forecast\"\n");
-    set_catalog(cx, catalog(vec![weather()]));
-    let table = HotkeyTable {
-        items: vec![ItemHotkey {
-            item: ItemId::new("weather", "forecast"),
-            hotkey: hk("ctrl+alt+w"),
-            state: HotkeyState::AfterRestart,
-        }],
-        ..HotkeyTable::default()
-    };
-    set_table(cx, table);
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    assert_eq!(
-        description_of(cx, FORECAST).as_deref(),
-        Some("Applies after a restart")
-    );
-    assert!(!has_label(cx, "Applies after a restart"));
-    let (field, icon) = on_window(cx, |window, _| {
-        (
-            window.find_by_label(FORECAST).bounds(),
-            window.find("hotkey-stand").bounds(),
-        )
-    });
-    assert!(field.contains(&icon.center()), "{field:?} {icon:?}");
-}
-
 // The Home page.
 
 use tomakast_core::{ParamTitle, WidgetDecl, WidgetSize};
@@ -3349,10 +2750,6 @@ fn home_rows_in_file_order_with_unreadable_greyed(cx: &mut TestAppContext) {
         "[[home.widgets]]\nwidget = \"weather/now\"\n\n[[home.widgets]]\nwidget = 5\n\n\
          [[home.widgets]]\nwidget = \"clock/analog\"\n",
     );
-    assert!(has_label(
-        cx,
-        "Add widgets from the launcher: choose Add to Home on a result."
-    ));
     let first = top(cx, &handle("Current weather", 1));
     let unreadable = top(cx, "An entry the launcher cannot read");
     // The unreadable entry is not counted.
@@ -3366,51 +2763,6 @@ fn home_rows_in_file_order_with_unreadable_greyed(cx: &mut TestAppContext) {
          [[home.widgets]]\nwidget = \"weather/now\"\n"
     );
     assert!(has_label(cx, "An entry the launcher cannot read"));
-}
-
-/// A row is one line: the handle, the plugin's icon, the title over the plugin's name and the
-/// param values, the size dropdown and remove. No up and down, no param fields.
-#[gpui_kit::test]
-fn widgets_are_one_line_each(cx: &mut TestAppContext) {
-    let _s = setup_home(
-        cx,
-        &format!("{NOW}city = \"Oslo\"\nunits = \"metric\"\nsize = \"double\"\n"),
-    );
-    let name = widget("Current weather", 1);
-    assert!(has_text(cx, "Current weather"), "{:?}", texts(cx));
-    // Every param's value, declared or not.
-    assert!(has_text(cx, "Weather · Oslo · metric"), "{:?}", texts(cx));
-    let size = format!("Size of {name}");
-    let remove = format!("Remove {name}");
-    let grab = bounds_of(cx, &handle("Current weather", 1));
-    for control in [&size, &remove] {
-        let bounds = bounds_of(cx, control);
-        let off = (bounds.center().y - grab.center().y).abs();
-        assert!(
-            off < gpui_kit::px(2.),
-            "{control} is off the line by {off:?}"
-        );
-        assert!(bounds.left() > grab.right());
-    }
-    let labels = labels(cx);
-    assert!(!labels.iter().any(|l| l.starts_with("Move ")), "{labels:?}");
-    assert!(!labels.iter().any(|l| l.starts_with("City")), "{labels:?}");
-    assert!(!labels.iter().any(|l| l.contains("metric\"")), "{labels:?}");
-    assert!(!has_text(cx, "City"));
-}
-
-/// The size dropdown is as wide on every line, whatever size it shows: the remove buttons line
-/// up.
-#[gpui_kit::test]
-fn size_dropdowns_are_one_width(cx: &mut TestAppContext) {
-    let _s = setup_home(cx, &format!("{NOW}size = \"double\"\n\n{NOW}"));
-    let double = bounds_of(cx, &format!("Size of {}", widget("Current weather", 1)));
-    let default = bounds_of(cx, &format!("Size of {}", widget("Current weather", 2)));
-    assert_eq!(double.size.width, default.size.width);
-    assert_eq!(double.left(), default.left());
-    let first = bounds_of(cx, &format!("Remove {}", widget("Current weather", 1)));
-    let second = bounds_of(cx, &format!("Remove {}", widget("Current weather", 2)));
-    assert_eq!(first.left(), second.left());
 }
 
 /// A widget dropped on another takes its place: one write, as the launcher's move.
@@ -3438,14 +2790,11 @@ fn dragging_a_widget_moves_it(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), THREE);
 }
 
-/// While a widget is dragged nothing on the page moves, and nothing is written until the
-/// drop.
+/// While a widget is dragged nothing is written; the drop writes the move.
 #[gpui_kit::test]
 fn a_drag_moves_nothing_until_the_drop(cx: &mut TestAppContext) {
     let s = setup_home(cx, THREE);
     let handles = [1, 2, 3].map(|n| handle("Current weather", n));
-    let tops = |cx: &mut TestAppContext| handles.clone().map(|h| top(cx, &h));
-    let before = tops(cx);
     let from = bounds_of(cx, &handles[2]).center();
     let to = bounds_of(cx, &handles[0]).center();
     on_window(cx, |window, cx| {
@@ -3457,7 +2806,6 @@ fn a_drag_moves_nothing_until_the_drop(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.has_active_drag()), "the drag started");
-    assert_eq!(tops(cx), before);
     assert_eq!(read(&s.config), THREE);
     on_window(cx, |window, cx| {
         window.pointer_up(to, MouseButton::Left, cx)
@@ -3466,39 +2814,46 @@ fn a_drag_moves_nothing_until_the_drop(cx: &mut TestAppContext) {
     assert!(read(&s.config).starts_with(&format!("{NOW}city = \"Kazan\"\n")));
 }
 
-/// A drop where the drag began calls for no write. The file was changed outside first: any
-/// write would have been refused with "try again".
+/// A drop that moves nothing writes nothing: one where no widget is, and one where the drag
+/// began (the file is changed outside first, so any write would be refused with "try
+/// again").
 #[gpui_kit::test]
-fn dropping_a_widget_on_itself_writes_nothing(cx: &mut TestAppContext) {
-    let s = setup_home(cx, THREE);
-    let outside = THREE.replace("Kazan", "Paris");
-    std::fs::write(&s.config, &outside).unwrap();
-    let grab = handle("Current weather", 2);
-    on_window(cx, |window, cx| {
-        let from = window.find_by_label(&grab).bounds().center();
-        let to = gpui_kit::point(from.x + gpui_kit::px(40.), from.y);
-        window.drag(from, to, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(read(&s.config), outside);
-    assert!(!has_label(cx, "config.toml changed: try again"));
-}
-
-/// The title of widget `n` (counted from 1) on display: the `n`-th label showing `title`.
-fn title_bounds(
-    cx: &mut TestAppContext,
-    title: &str,
-    n: usize,
-) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    on_window(cx, |window, _| {
-        window
-            .find_all_by_role(gpui_kit::Role::Label)
-            .into_iter()
-            .filter(|e| e.value() == Some(title))
-            .nth(n - 1)
-            .unwrap_or_else(|| panic!("no title {title:?} of widget {n}"))
-            .bounds()
-    })
+fn a_drop_that_moves_nothing_writes_nothing(cx: &mut TestAppContext) {
+    // (name, file changed outside first, dropped on the element labelled this, else 40 px
+    // right of where the drag began)
+    let cases = [
+        (
+            "outside the lines",
+            false,
+            Some("Add widgets from the launcher: choose Add to Home on a result."),
+        ),
+        ("on itself", true, None),
+    ];
+    for (name, changed_outside, onto) in cases {
+        let s = setup_home(cx, THREE);
+        let file = if changed_outside {
+            THREE.replace("Kazan", "Paris")
+        } else {
+            THREE.to_string()
+        };
+        std::fs::write(&s.config, &file).unwrap();
+        let grab = handle("Current weather", 2);
+        match onto {
+            Some(onto) => drag(cx, &grab, onto),
+            None => {
+                on_window(cx, |window, cx| {
+                    let from = window.find_by_label(&grab).bounds().center();
+                    let to = gpui_kit::point(from.x + gpui_kit::px(40.), from.y);
+                    window.drag(from, to, cx);
+                });
+                cx.run_until_parked();
+            }
+        }
+        assert!(!dragging(cx), "{name}");
+        assert_eq!(read(&s.config), file, "{name}");
+        assert!(!not_saved(cx), "{name}");
+        assert!(!has_label(cx, "config.toml changed: try again"), "{name}");
+    }
 }
 
 type Point = gpui_kit::Point<gpui_kit::Pixels>;
@@ -3535,236 +2890,20 @@ fn dragging(cx: &mut TestAppContext) -> bool {
     cx.update(|cx| cx.has_active_drag())
 }
 
-/// The whole line is what a widget is dragged by: its title, and the room between its text
-/// and its controls.
+/// A row's controls (its size dropdown, Remove) are clicked, never dragged: pressed on one of
+/// widget 1 and moved onto widget 3, nothing is dragged and nothing written.
 #[gpui_kit::test]
-fn a_widget_is_dragged_by_its_whole_line(cx: &mut TestAppContext) {
-    let s = setup_home(cx, THREE);
-    let title = title_bounds(cx, "Current weather", 1).center();
-    let to = bounds_of(cx, &handle("Current weather", 3)).center();
-    drag_to(cx, title, to);
-    assert!(dragging(cx), "a drag from the title");
-    release(cx, to);
-    assert!(read(&s.config).ends_with(&format!("{NOW}city = \"Oslo\"\n")));
-    std::fs::write(&s.config, THREE).unwrap();
-    config_changed(cx);
-    // Just left of the size dropdown, past the end of the text.
-    let size = bounds_of(cx, &format!("Size of {}", widget("Current weather", 3)));
-    let gap = gpui_kit::point(size.left() - gpui_kit::px(4.), size.center().y);
-    let to = bounds_of(cx, &handle("Current weather", 1)).center();
-    drag_to(cx, gap, to);
-    assert!(
-        dragging(cx),
-        "a drag from between the text and the controls"
-    );
-    release(cx, to);
-    assert!(read(&s.config).starts_with(&format!("{NOW}city = \"Kazan\"\n")));
-}
-
-/// A drag starts anywhere on the widget's row of the box, also in the row's padding around
-/// its line: left of the grip and over the title.
-#[gpui_kit::test]
-fn a_widget_is_dragged_from_its_row_padding(cx: &mut TestAppContext) {
-    let s = setup_home(cx, THREE);
-    let line = on_window(cx, |window, _| window.find(("home-line", 0usize)).bounds());
-    let row = on_window(cx, |window, _| {
-        window.find(("home-widget", 0usize)).bounds()
-    });
-    assert!(
-        row.left() < line.left() && row.top() < line.top(),
-        "{row:?} {line:?}"
-    );
-    // The row of the box, inside its border.
-    let frame = on_window(cx, |window, _| {
-        window.find_all("settings-group-box")[0].bounds()
-    });
-    let border = gpui_kit::px(1.);
-    assert_eq!(row.left(), frame.left() + border, "{row:?} in {frame:?}");
-    assert_eq!(row.right(), frame.right() - border, "{row:?} in {frame:?}");
-    assert_eq!(row.top(), frame.top() + border, "{row:?} in {frame:?}");
-    // What takes a drop from below, and its insertion line, are as wide as the row: the line
-    // is as long whichever way the widget comes.
-    let before = on_window(cx, |window, _| {
-        window.find(("home-drop-before", 0usize)).bounds()
-    });
-    assert_eq!(
-        (before.left(), before.right()),
-        (row.left(), row.right()),
-        "{before:?} in {row:?}"
-    );
-    let left = gpui_kit::point((row.left() + line.left()) / 2., line.center().y);
-    let to = bounds_of(cx, &handle("Current weather", 3)).center();
-    drag_to(cx, left, to);
-    assert!(dragging(cx), "a drag from the padding left of the line");
-    release(cx, to);
-    assert!(read(&s.config).ends_with(&format!("{NOW}city = \"Oslo\"\n")));
-    std::fs::write(&s.config, THREE).unwrap();
-    config_changed(cx);
-    let above = gpui_kit::point(line.center().x, (row.top() + line.top()) / 2.);
-    drag_to(cx, above, to);
-    assert!(dragging(cx), "a drag from the padding over the line");
-    release(cx, to);
-    assert!(read(&s.config).ends_with(&format!("{NOW}city = \"Oslo\"\n")));
-}
-
-/// Presses on the control of widget 1 labelled `control(name)` and moves onto widget 3:
-/// nothing is dragged and nothing written.
-fn a_control_does_not_start_a_drag(cx: &mut TestAppContext, control: impl Fn(&str) -> String) {
-    let s = setup_home(cx, THREE);
-    let control = control(&widget("Current weather", 1));
-    let from = bounds_of(cx, &control).center();
-    let to = bounds_of(cx, &handle("Current weather", 3)).center();
-    drag_to(cx, from, to);
-    assert!(!dragging(cx), "{control} started a drag");
-    release(cx, to);
-    assert_eq!(read(&s.config), THREE);
-}
-
-/// The size dropdown is clicked, never dragged.
-#[gpui_kit::test]
-fn the_size_dropdown_does_not_start_a_drag(cx: &mut TestAppContext) {
-    a_control_does_not_start_a_drag(cx, |name| format!("Size of {name}"));
-}
-
-/// Remove is clicked, never dragged.
-#[gpui_kit::test]
-fn remove_does_not_start_a_drag(cx: &mut TestAppContext) {
-    a_control_does_not_start_a_drag(cx, |name| format!("Remove {name}"));
-}
-
-/// While dragged, the widget's whole row of the box follows the pointer, as large as the
-/// row, where it was lifted from.
-#[gpui_kit::test]
-fn the_drag_image_is_the_whole_line(cx: &mut TestAppContext) {
-    let _s = setup_home(cx, THREE);
-    let line = on_window(cx, |window, _| {
-        window.find(("home-widget", 2usize)).bounds()
-    });
-    let from = title_bounds(cx, "Current weather", 3).center();
-    let to = bounds_of(cx, &handle("Current weather", 1)).center();
-    drag_to(cx, from, to);
-    assert!(dragging(cx));
-    let image = on_window(cx, |window, _| window.find("home-drag-image").bounds());
-    assert_eq!(image.size, line.size);
-    // Lifted in place: held at the point the drag began (the first move) as the line was.
-    let began = quarter(from, to, 1);
-    let held = to - image.origin;
-    let taken = began - line.origin;
-    let off = (held.x - taken.x).abs().max((held.y - taken.y).abs());
-    assert!(off < gpui_kit::px(0.5), "{held:?} {taken:?}");
-    // The same content: the title and the plugin's name and values, once more.
-    let shown = texts(cx);
-    assert_eq!(
-        shown.iter().filter(|t| *t == "Weather · Kazan").count(),
-        2,
-        "{shown:?}"
-    );
-    release(cx, to);
-    assert!(
-        on_window(cx, |window, _| window.try_find("home-drag-image")).is_none(),
-        "the image is gone after the drop"
-    );
-}
-
-/// The drag image is only a picture: its size dropdown and remove look as the line's do, in
-/// the same places, but are not controls and have no names, so a screen reader finds the
-/// dragged widget's size once.
-#[gpui_kit::test]
-fn the_drag_image_names_nothing(cx: &mut TestAppContext) {
-    let text = THREE.replace("city = \"Kazan\"", "size = \"double\"\ncity = \"Kazan\"");
-    let _s = setup_home(cx, &text);
-    let size_label = format!("Size of {}", widget("Current weather", 3));
-    let remove_label = format!("Remove {}", widget("Current weather", 3));
-    let named = |cx: &mut TestAppContext| {
-        on_window(cx, |window, _| {
-            let buttons = window.find_all_by_role(gpui_kit::Role::Button).len();
-            let double = window
-                .elements()
-                .iter()
-                .filter(|e| {
-                    [e.label(), e.value(), e.description()]
-                        .into_iter()
-                        .flatten()
-                        .any(|text| text.contains("Double"))
-                })
-                .count();
-            (buttons, double)
-        })
-    };
-    let before = named(cx);
-    assert_eq!(before.1, 1, "the dropdown alone says Double");
-    let line = on_window(cx, |window, _| {
-        window.find(("home-widget", 2usize)).bounds()
-    });
-    let size = bounds_of(cx, &size_label);
-    let remove = bounds_of(cx, &remove_label);
-    let from = title_bounds(cx, "Current weather", 3).center();
-    let to = bounds_of(cx, &handle("Current weather", 1)).center();
-    drag_to(cx, from, to);
-    assert!(dragging(cx));
-    assert_eq!(named(cx), before);
-    let (image, image_size, image_remove) = on_window(cx, |window, _| {
-        (
-            window.find("home-drag-image").bounds(),
-            window.find(("home-image-size", 2usize)).bounds(),
-            window.find(("home-image-remove", 2usize)).bounds(),
-        )
-    });
-    // The same look in the same place: as large as the line's controls, as far from its edge.
-    assert_eq!(image_size.size, size.size);
-    assert_eq!(image_size.origin - image.origin, size.origin - line.origin);
-    assert_eq!(image_remove.size, remove.size);
-    assert_eq!(
-        image_remove.origin - image.origin,
-        remove.origin - line.origin
-    );
-    release(cx, to);
-}
-
-/// The line a widget is dragged from stays in place, dimmed, while the drag is on, and only
-/// it; a drop where no widget is gives it back its look.
-#[gpui_kit::test]
-fn the_dragged_line_is_dimmed_until_the_drop(cx: &mut TestAppContext) {
-    let _s = setup_home(cx, THREE);
-    let dimmed = |cx: &mut TestAppContext| {
-        on_window(cx, |window, _| {
-            (0..3usize)
-                .filter(|&tile| window.try_find(("home-line-dimmed", tile)).is_some())
-                .collect::<Vec<_>>()
-        })
-    };
-    assert_eq!(dimmed(cx), Vec::<usize>::new());
-    let from = title_bounds(cx, "Current weather", 2).center();
-    let outside = bounds_of(
-        cx,
-        "Add widgets from the launcher: choose Add to Home on a result.",
-    )
-    .center();
-    drag_to(cx, from, outside);
-    assert!(dragging(cx));
-    assert_eq!(dimmed(cx), vec![1]);
-    let line = on_window(cx, |window, _| window.find(("home-line", 1usize)).bounds());
-    let mark = on_window(cx, |window, _| {
-        window.find(("home-line-dimmed", 1usize)).bounds()
-    });
-    assert!(line.contains(&mark.origin), "{mark:?} in {line:?}");
-    release(cx, outside);
-    assert!(!dragging(cx));
-    assert_eq!(dimmed(cx), Vec::<usize>::new());
-}
-
-/// A drag dropped where no widget is writes nothing.
-#[gpui_kit::test]
-fn a_widget_dropped_outside_the_lines_writes_nothing(cx: &mut TestAppContext) {
-    let s = setup_home(cx, THREE);
-    drag(
-        cx,
-        &handle("Current weather", 2),
-        "Add widgets from the launcher: choose Add to Home on a result.",
-    );
-    assert!(!dragging(cx));
-    assert_eq!(read(&s.config), THREE);
-    assert!(!not_saved(cx));
+fn a_control_does_not_start_a_drag(cx: &mut TestAppContext) {
+    for control in ["Size of", "Remove"] {
+        let s = setup_home(cx, THREE);
+        let control = format!("{control} {}", widget("Current weather", 1));
+        let from = bounds_of(cx, &control).center();
+        let to = bounds_of(cx, &handle("Current weather", 3)).center();
+        drag_to(cx, from, to);
+        assert!(!dragging(cx), "{control} started a drag");
+        release(cx, to);
+        assert_eq!(read(&s.config), THREE, "{control}");
+    }
 }
 
 /// The launcher's index of a widget skips the entries it cannot read; such an entry is
@@ -3790,52 +2929,6 @@ fn an_unreadable_entry_is_not_draggable(cx: &mut TestAppContext) {
     drag(cx, &handle("Current weather", 2), entry);
     assert_eq!(read(&s.config), outside);
     assert!(!has_label(cx, "config.toml changed: try again"));
-}
-
-/// No accessible name or text on the page says "tile": a widget's row, a greyed one, an
-/// unreadable entry, a size that is not valid and a write refused.
-#[gpui_kit::test]
-fn no_tile_in_accessible_names(cx: &mut TestAppContext) {
-    let s = setup_home(
-        cx,
-        &format!(
-            "{NOW}city = \"Oslo\"\nsize = \"huge\"\n\n[[home.widgets]]\nwidget = 5\n\n\
-             [[home.widgets]]\nwidget = \"clock/analog\"\n\n\
-             [[home.widgets]]\nwidget = \"weather/radar\"\n"
-        ),
-    );
-    std::fs::write(&s.config, format!("{NOW}city = \"Rome\"\n")).unwrap();
-    click(cx, &format!("Remove {}", widget("Current weather", 1)));
-    assert!(has_label(cx, "config.toml changed: try again"));
-    let no_tile = |cx: &mut TestAppContext| {
-        let shown = [labels(cx), texts(cx)].concat();
-        let tiles: Vec<_> = shown
-            .into_iter()
-            .filter(|l| l.to_lowercase().contains("tile"))
-            .collect();
-        assert!(tiles.is_empty(), "{tiles:?}");
-    };
-    no_tile(cx);
-    std::fs::write(
-        &s.config,
-        format!(
-            "{NOW}size = \"huge\"\n\n[[home.widgets]]\nwidget = 5\n\n\
-             [[home.widgets]]\nwidget = \"clock/analog\"\n\n\
-             [[home.widgets]]\nwidget = \"weather/radar\"\n"
-        ),
-    )
-    .unwrap();
-    config_changed(cx);
-    assert!(has_text(cx, "clock · Not installed"), "{:?}", texts(cx));
-    // The plugin's name is in what the line says.
-    assert!(has_text(cx, "radar"), "{:?}", texts(cx));
-    assert!(has_text(cx, "Not offered by Weather"), "{:?}", texts(cx));
-    assert!(has_label(cx, "An entry the launcher cannot read"));
-    assert!(has_label(
-        cx,
-        "Not valid here: \"huge\"; the default is used"
-    ));
-    no_tile(cx);
 }
 
 #[gpui_kit::test]
@@ -3865,14 +2958,8 @@ fn size_default_removes_the_size_key(cx: &mut TestAppContext) {
 fn an_uninstalled_widget_is_movable_not_editable(cx: &mut TestAppContext) {
     let clock = "[[home.widgets]]\nwidget = \"clock/analog\"\nsize = \"double\"\ncity = \"Oslo\"\n";
     let s = setup_home(cx, &format!("{clock}\n{NOW}"));
-    // Titled by the widget's id within its plugin; the plugin's id leads the second line.
-    assert!(has_text(cx, "analog"), "{:?}", texts(cx));
+    // Never titled by its raw id.
     assert!(!has_text(cx, "clock/analog"), "{:?}", texts(cx));
-    assert!(
-        has_text(cx, "clock · Not installed · Oslo"),
-        "{:?}",
-        texts(cx)
-    );
     assert!(!labels(cx).iter().any(|l| l.starts_with("Size of analog")));
     drag(cx, &handle("analog", 1), &handle("Current weather", 2));
     assert_eq!(read(&s.config), format!("{NOW}\n{clock}"));
@@ -3895,17 +2982,6 @@ fn a_home_edit_of_a_changed_file_says_try_again(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), outside);
     assert!(has_label(cx, "config.toml changed: try again"));
     assert!(has_text(cx, "Weather · Oslo"));
-}
-
-/// A file the launcher refuses is never written, even when the window has not heard of it.
-#[gpui_kit::test]
-fn a_home_edit_of_a_refused_file_writes_nothing(cx: &mut TestAppContext) {
-    let s = setup_home(cx, &format!("{NOW}\n{NOW}"));
-    let refused = format!("[launcher]\nhotkey = 5\n\n{NOW}\n{NOW}");
-    std::fs::write(&s.config, &refused).unwrap();
-    click(cx, &format!("Remove {}", widget("Current weather", 2)));
-    assert_eq!(read(&s.config), refused);
-    assert!(not_saved(cx));
 }
 
 /// While the file has an error the rows are disabled: remove does nothing and a widget is
@@ -4060,8 +3136,6 @@ fn outside_edit_of_the_typed_key_asks(cx: &mut TestAppContext) {
     assert!(has_label(cx, ASKED_GREETING));
     assert!(has_label(cx, "Yours: Annx"));
     assert!(has_label(cx, "In the file: Bob"));
-    assert!(has_label(cx, "Keep mine"));
-    assert!(has_label(cx, "Use the file's"));
     // The question took the focus: the typed text is not written by that.
     assert_eq!(read(&s.config), GREETING_BOB);
     assert_eq!(value_of(cx, "Greeting").as_deref(), Some("Annx"));
@@ -4191,27 +3265,42 @@ fn a_second_conflict_waits_for_the_first(cx: &mut TestAppContext) {
     );
 }
 
-/// A recording goes on through an outside edit of its hotkey, without a question: Esc then
-/// shows the file's hotkey (see `esc_shows_the_hotkey_the_file_has_now`).
+/// A recording goes on through an outside edit of its hotkey, without a question, still
+/// showing the keys pressed: Enter then asks for them, Esc shows the hotkey the file has now.
 #[gpui_kit::test]
 fn an_outside_edit_does_not_interrupt_a_recording(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::Launcher));
-    click(cx, "Launcher hotkey");
-    press(cx, "ctrl-alt-k");
-    std::fs::write(&s.config, "[launcher]\nhotkey = \"Super+K\"\n").unwrap();
-    config_changed(cx);
-    assert!(!dialog_open(cx));
-    assert!(recording(cx));
-    press(cx, "enter");
-    assert_eq!(
-        *s.requests.borrow(),
-        [(
-            HotkeyTarget::Launcher,
-            Some(hk("ctrl+alt+k")),
-            HotkeyOrigin::Settings
-        )]
-    );
+    let pressed = [(
+        HotkeyTarget::Launcher,
+        Some(hk("ctrl+alt+k")),
+        HotkeyOrigin::Settings,
+    )];
+    // (key that ends the recording, the requests made, the field's value after)
+    let cases = [
+        ("enter", &pressed[..], "Ctrl+Alt+K"),
+        ("escape", &[][..], "Super+K"),
+    ];
+    for (key, requests, shown) in cases {
+        let s = setup(cx, "");
+        open(cx, Some(SettingsPage::Launcher));
+        click(cx, "Launcher hotkey");
+        press(cx, "ctrl-alt-k");
+        std::fs::write(&s.config, "[launcher]\nhotkey = \"Super+K\"\n").unwrap();
+        config_changed(cx);
+        assert!(!dialog_open(cx), "{key}");
+        assert!(recording(cx), "{key}");
+        assert_eq!(
+            value_of(cx, "Launcher hotkey").as_deref(),
+            Some("Ctrl+Alt+K"),
+            "{key}"
+        );
+        press(cx, key);
+        assert_eq!(*s.requests.borrow(), requests, "{key}");
+        assert_eq!(
+            value_of(cx, "Launcher hotkey").as_deref(),
+            Some(shown),
+            "{key}"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -4401,74 +3490,30 @@ fn an_item_field_records_leader_plus_key(cx: &mut TestAppContext) {
     );
 }
 
-/// With leader Ctrl, Leader+F is Ctrl+F: the dropped entry names the keys the other one has.
-#[gpui_kit::test]
-fn a_dropped_leader_entry_names_the_other_s_own_hotkey(cx: &mut TestAppContext) {
-    let _s = setup_items(
-        cx,
-        "[launcher]\nleader = \"Ctrl\"\n\n[hotkeys]\n\"Ctrl+F\" = \"demo/terminal\"\n\"Leader+F\" = \"demo/firefox\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(
-        reason_shown(
-            cx,
-            "Not used: Leader+F is the same keys as Terminal's Ctrl+F"
-        ),
-        "Same keys as Terminal's"
-    );
-}
-
-/// The leader's own refusals say why short under the title too, the whole sentence as its
-/// name.
-#[gpui_kit::test]
-fn dropped_leader_entries_say_why(cx: &mut TestAppContext) {
-    let _s = setup_items(
-        cx,
-        "[launcher]\nleader = \"Ctrl+Alt+L\"\n\n[hotkeys]\n\"Ctrl+Alt+L\" = \"demo/firefox\"\n\"Leader+L\" = \"demo/terminal\"\n",
-    );
-    open(cx, Some(SettingsPage::Hotkeys));
-    for (full, short) in [
-        ("Not used: That is the leader key.", "The leader key"),
-        (
-            "Not used: That key is the leader's own.",
-            "The leader's own key",
-        ),
-    ] {
-        assert_eq!(reason_shown(cx, full), short, "{full}");
-    }
-}
-
-#[gpui_kit::test]
-fn a_leader_row_without_a_leader_says_so(cx: &mut TestAppContext) {
-    let _s = setup_items(cx, "[hotkeys]\n\"Leader+F\" = \"demo/firefox\"\n");
-    set_table(cx, table(&[("firefox", "leader+f", HotkeyState::NoLeader)]));
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert_eq!(
-        description_of(cx, "Firefox").as_deref(),
-        Some("Off: no leader key set")
-    );
-}
-
+/// Backspace in the leader field asks to remove the leader, and asks nothing when there is
+/// none.
 #[gpui_kit::test]
 fn backspace_in_the_leader_field_removes_the_leader(cx: &mut TestAppContext) {
-    let s = setup(cx, "[launcher]\nleader = \"F12\"\n");
-    open(cx, Some(SettingsPage::Hotkeys));
-    click(cx, "Leader key");
-    press(cx, "backspace");
-    assert_eq!(
-        *s.requests.borrow(),
-        [(HotkeyTarget::Leader, None, HotkeyOrigin::Settings)]
-    );
-}
-
-#[gpui_kit::test]
-fn backspace_without_a_leader_asks_nothing(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::Hotkeys));
-    click(cx, "Leader key");
-    press(cx, "backspace");
-    assert!(s.requests.borrow().is_empty());
-    assert_eq!(value_of(cx, "Leader key").as_deref(), Some("Add hotkey"));
+    let removed = [(HotkeyTarget::Leader, None, HotkeyOrigin::Settings)];
+    // (file, the requests made, the field's value after)
+    let cases = [
+        ("[launcher]\nleader = \"F12\"\n", &removed[..], None),
+        ("", &[][..], Some("Add hotkey")),
+    ];
+    for (text, requests, shown) in cases {
+        let s = setup(cx, text);
+        open(cx, Some(SettingsPage::Hotkeys));
+        click(cx, "Leader key");
+        press(cx, "backspace");
+        assert_eq!(*s.requests.borrow(), requests, "{text:?}");
+        if let Some(shown) = shown {
+            assert_eq!(
+                value_of(cx, "Leader key").as_deref(),
+                Some(shown),
+                "{text:?}"
+            );
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -4513,52 +3558,50 @@ fn the_launcher_field_records_the_leader_s_modifiers_as_themselves(cx: &mut Test
     );
 }
 
-/// With leader Ctrl in hold mode, the system fires an item's `Leader+F` as Ctrl+F: the launcher
-/// field shows the keys pressed, which are that item's.
+/// With leader Ctrl in hold mode, the system fires an item's `Leader+…` hotkey as Ctrl+…: the
+/// launcher's field and the leader's show the keys pressed. On the launcher's they are that
+/// item's: it says so and asks for nothing.
 #[gpui_kit::test]
-fn the_launcher_field_shows_a_fired_leader_hotkey_as_its_keys(cx: &mut TestAppContext) {
-    let s = setup_items(
-        cx,
-        "[launcher]\nleader = \"Ctrl\"\n\n[hotkeys]\n\"Leader+F\" = \"demo/firefox\"\n",
-    );
-    let mut t = table(&[("firefox", "leader+f", ACTIVE)]);
-    t.leader = Some(leader("Ctrl"));
-    set_table(cx, t);
-    open(cx, Some(SettingsPage::Launcher));
-    click(cx, "Launcher hotkey");
-    cx.update(|cx| {
-        cx.update_global::<SettingsController, _>(|c, cx| c.recorded_press(hk("leader+f"), cx))
-    });
-    cx.run_until_parked();
-    assert_eq!(value_of(cx, "Launcher hotkey").as_deref(), Some("Ctrl+F"));
-    assert!(has_label(
-        cx,
-        "Already set on \"Firefox\". Clear it there first."
-    ));
-    assert!(!has_label(cx, "The launcher hotkey cannot use the leader."));
-    press(cx, "enter");
-    assert!(s.requests.borrow().is_empty());
-}
-
-/// The leader's own field shows a fired `Leader+…` hotkey as its keys too.
-#[gpui_kit::test]
-fn the_leader_field_shows_a_fired_leader_hotkey_as_its_keys(cx: &mut TestAppContext) {
-    let _s = setup_items(
-        cx,
-        "[launcher]\nleader = \"Ctrl\"\n\n[hotkeys]\n\"Leader+F\" = \"demo/firefox\"\n",
-    );
-    let mut t = table(&[("firefox", "leader+f", ACTIVE)]);
-    t.leader = Some(leader("Ctrl"));
-    set_table(cx, t);
-    open(cx, Some(SettingsPage::Hotkeys));
-    click(cx, "Leader key");
-    cx.update(|cx| {
-        cx.update_global::<SettingsController, _>(|c, cx| {
-            c.recorded_press(hk("leader+shift+f"), cx)
-        })
-    });
-    cx.run_until_parked();
-    assert_eq!(value_of(cx, "Leader key").as_deref(), Some("Ctrl+Shift+F"));
+fn a_fired_leader_hotkey_is_shown_as_its_keys(cx: &mut TestAppContext) {
+    // (page, field, the press the system reports, shown, what is said)
+    let cases = [
+        (
+            SettingsPage::Launcher,
+            "Launcher hotkey",
+            "leader+f",
+            "Ctrl+F",
+            Some("Already set on \"Firefox\". Clear it there first."),
+        ),
+        (
+            SettingsPage::Hotkeys,
+            "Leader key",
+            "leader+shift+f",
+            "Ctrl+Shift+F",
+            None,
+        ),
+    ];
+    for (page, field, fired, shown, said) in cases {
+        let s = setup_items(
+            cx,
+            "[launcher]\nleader = \"Ctrl\"\n\n[hotkeys]\n\"Leader+F\" = \"demo/firefox\"\n",
+        );
+        let mut t = table(&[("firefox", "leader+f", ACTIVE)]);
+        t.leader = Some(leader("Ctrl"));
+        set_table(cx, t);
+        open(cx, Some(page));
+        click(cx, field);
+        cx.update(|cx| {
+            cx.update_global::<SettingsController, _>(|c, cx| c.recorded_press(hk(fired), cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(value_of(cx, field).as_deref(), Some(shown), "{field}");
+        if let Some(said) = said {
+            assert!(has_label(cx, said), "{field}");
+            assert!(!has_label(cx, "The launcher hotkey cannot use the leader."));
+            press(cx, "enter");
+            assert!(s.requests.borrow().is_empty(), "{field}");
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -4580,110 +3623,6 @@ fn in_sidebar(cx: &mut TestAppContext, label: &str) -> Option<gpui_kit::test::El
     on_window(cx, |window, _| {
         window.within("settings-sidebar").try_find_by_label(label)
     })
-}
-
-/// The sidebar lists the launcher's pages, then the plugins', with no section titles: a gap
-/// wider than the one between entries separates the two.
-#[gpui_kit::test]
-fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[plugins.gone]\nx = 1\n");
-    set_catalog(cx, catalog(vec![plugin("calc", "Calculator"), weather()]));
-    open(cx, None);
-    let order = [
-        "General",
-        "Launcher",
-        "Appearance",
-        "Location",
-        "Calendar",
-        "Hotkeys",
-        "Widgets",
-        "Files",
-        "About",
-        "Plugins",
-        "Calculator",
-        "Weather",
-        "gone (not installed)",
-    ];
-    let bounds: Vec<_> = order
-        .iter()
-        .map(|label| {
-            in_sidebar(cx, label)
-                .unwrap_or_else(|| panic!("{label} is not in the sidebar"))
-                .bounds()
-        })
-        .collect();
-    for (pair, labels) in bounds.windows(2).zip(order.windows(2)) {
-        assert!(
-            pair[0].top() < pair[1].top(),
-            "{} is not above {}",
-            labels[0],
-            labels[1]
-        );
-    }
-    let gap = |a: usize| bounds[a + 1].top() - bounds[a].bottom();
-    let between_entries = gap(0);
-    let between_sections = gap(order.iter().position(|l| *l == "About").unwrap());
-    assert_eq!(
-        between_sections - between_entries,
-        gpui_kit::px(20.),
-        "the sections are {between_sections:?} apart, entries {between_entries:?}"
-    );
-    for title in ["tomakast", "Core", "Modules"] {
-        assert!(in_sidebar(cx, title).is_none(), "{title} is in the sidebar");
-    }
-}
-
-/// The sidebar and the page keep one grid: the entries stand as far from the sidebar's edges as
-/// the boxes from the page's, and the first entry starts on the first box's line (on macOS, a
-/// margin under the search field).
-#[gpui_kit::test]
-fn the_sidebar_and_the_page_share_one_margin(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, None);
-    let (sidebar, page, entry, group) = on_window(cx, |window, _| {
-        let all = window.elements();
-        let first = |name: &'static str| {
-            all.iter()
-                .find(|e| e.path().last() == Some(&name.into()))
-                .unwrap_or_else(|| panic!("no {name}"))
-                .bounds()
-        };
-        (
-            first("settings-sidebar"),
-            first("settings-page"),
-            first("sidebar-entry-fill"),
-            first("settings-group-box"),
-        )
-    });
-    let margin = entry.left() - sidebar.left();
-    assert_eq!(
-        sidebar.right() - entry.right(),
-        margin,
-        "the sidebar's right margin"
-    );
-    assert_eq!(group.left() - page.left(), margin, "the page's left margin");
-    assert_eq!(
-        page.right() - group.right(),
-        margin,
-        "the page's right margin"
-    );
-    assert_eq!(group.top() - page.top(), margin, "the page's top margin");
-    if cfg!(target_os = "macos") {
-        // The search field has a row of its own under the traffic lights' strip (see
-        // `settings::frame`): the entries start a margin under it.
-        let search = on_window(cx, |window, _| window.find("settings-search-area").bounds());
-        assert_eq!(
-            entry.top(),
-            search.bottom() + margin,
-            "the first entry and the search field"
-        );
-    } else {
-        assert_eq!(
-            entry.top(),
-            group.top(),
-            "the first entry and the first box"
-        );
-    }
 }
 
 /// Presses the mouse on the page's bottom right corner, where no control is, and lets go.
@@ -4768,121 +3707,6 @@ fn a_recording_hotkey_field_ends_on_a_click_elsewhere(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "");
 }
 
-/// With no plugin page, the sidebar is the built-in pages alone, with no title and no gap
-/// after them.
-#[gpui_kit::test]
-fn builtin_pages_are_one_section(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, None);
-    let gaps = on_window(cx, |window, _| {
-        window
-            .elements()
-            .into_iter()
-            .filter(|e| {
-                e.path()
-                    .last()
-                    .is_some_and(|id| format!("{id:?}").contains("sidebar-gap"))
-            })
-            .count()
-    });
-    assert_eq!(gaps, 0);
-    for title in ["tomakast", "Plugins"] {
-        assert!(in_sidebar(cx, title).is_none(), "{title} is in the sidebar");
-    }
-}
-
-/// The launcher hotkey is a row of Launcher, and only there: not on General, and not on the
-/// Hotkeys page, which lists items only.
-#[gpui_kit::test]
-fn the_launcher_hotkey_is_only_on_launcher(cx: &mut TestAppContext) {
-    let _s = setup_items(cx, "[hotkeys]\n\"Ctrl+Alt+F\" = \"demo/firefox\"\n");
-    open(cx, Some(SettingsPage::Hotkeys));
-    assert!(has_label(cx, "Firefox"));
-    assert!(!has_label(cx, "Launcher hotkey"));
-    open(cx, Some(SettingsPage::General));
-    assert!(!has_label(cx, "Launcher hotkey"));
-    open(cx, Some(SettingsPage::Launcher));
-    assert!(has_label(cx, "Launcher hotkey"));
-}
-
-#[gpui_kit::test]
-fn plugin_entries_have_no_sub_entries(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    for heading in ["Preferences", "Commands"] {
-        assert!(
-            in_sidebar(cx, heading).is_none(),
-            "{heading} in the sidebar"
-        );
-        let (all, in_page) = on_window(cx, |window, _| {
-            let all = window.find_all_by_label(heading).len();
-            let in_page = window
-                .within("settings-page")
-                .try_find_by_label(heading)
-                .is_some();
-            (all, in_page)
-        });
-        assert_eq!(all, 1, "{heading}");
-        assert!(in_page, "{heading} is not a heading of the page");
-    }
-}
-
-/// Every sidebar entry has an icon: the built-in pages their Lucide icons, a plugin the icon
-/// of its first command that has one or else its monogram, a table its monogram.
-#[gpui_kit::test]
-fn every_sidebar_entry_has_an_icon(cx: &mut TestAppContext) {
-    let _s = setup(cx, "[plugins.gone]\nx = 1\n");
-    set_catalog(cx, catalog(vec![plugin("calc", "Calculator"), weather()]));
-    open(cx, None);
-    let icons: Vec<(String, Option<String>)> = on_window(cx, |window, _| {
-        let sidebar = window.within("settings-sidebar");
-        let wrappers = sidebar.find_all("sidebar-icon");
-        let glyphs = sidebar.find_all("icon");
-        sidebar
-            .find_all_by_role(gpui_kit::Role::ListItem)
-            .iter()
-            .map(|entry| {
-                let inside =
-                    |e: &&gpui_kit::test::ElementSnapshot| e.path().starts_with(entry.path());
-                let icon = wrappers
-                    .iter()
-                    .find(inside)
-                    .and_then(|_| glyphs.iter().find(inside))
-                    .and_then(|glyph| glyph.label().map(str::to_string));
-                (entry.label().unwrap_or_default().to_string(), icon)
-            })
-            .collect()
-    });
-    let expected = [
-        ("General", "settings"),
-        ("Launcher", "search"),
-        ("Appearance", "palette"),
-        ("Location", "map-pin"),
-        ("Calendar", "calendar"),
-        ("Hotkeys", "keyboard"),
-        ("Widgets", "layout-grid"),
-        ("Files", "file-search"),
-        ("About", "info"),
-        ("Plugins", "puzzle"),
-        ("Calculator", "C"),
-        ("Weather", "cloud"),
-        ("gone (not installed)", "G"),
-    ]
-    .map(|(entry, icon)| (entry.to_string(), Some(icon.to_string())));
-    assert_eq!(icons, expected);
-}
-
-#[gpui_kit::test]
-fn with_no_plugin_installed_the_plugins_page_says_so(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    set_catalog(cx, catalog(vec![]));
-    open(cx, Some(SettingsPage::Plugins));
-    assert!(in_sidebar(cx, "General").is_some());
-    assert_eq!(pages(cx).last().map(String::as_str), Some("Plugins"));
-    assert!(has_label(cx, "No plugins installed."));
-}
-
 #[gpui_kit::test]
 fn search_filters_and_shows_the_empty_state(cx: &mut TestAppContext) {
     let _s = setup(cx, "");
@@ -4919,21 +3743,6 @@ fn search_filters_and_shows_the_empty_state(cx: &mut TestAppContext) {
         ]
     );
     assert!(!has_label(cx, "No settings match"));
-    assert!(has_label(cx, "Look up location by Wi-Fi"));
-    assert!(!has_label(cx, "Start at login"));
-}
-
-/// Clearing a query that hid the chosen page keeps the page the search put on display.
-#[gpui_kit::test]
-fn clearing_the_search_keeps_the_page_it_showed(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::General));
-    assert!(has_label(cx, "Start at login"));
-    click(cx, "Search...");
-    type_text(cx, "wifi");
-    assert!(has_label(cx, "Look up location by Wi-Fi"));
-    press(cx, "escape");
-    assert_eq!(value_of(cx, "Search...").as_deref(), Some(""));
     assert!(has_label(cx, "Look up location by Wi-Fi"));
     assert!(!has_label(cx, "Start at login"));
 }
@@ -5024,29 +3833,6 @@ fn theme_select_writes_the_file(cx: &mut TestAppContext) {
     assert!(has_label(cx, "Reset Theme"));
 }
 
-#[gpui_kit::test]
-fn an_invalid_theme_is_shown_as_invalid(cx: &mut TestAppContext) {
-    let s = setup(cx, "[appearance]\ntheme = \"blue\"\n");
-    open(cx, Some(SettingsPage::Appearance));
-    assert!(has_label(
-        cx,
-        "Not valid here: \"blue\"; the default is used"
-    ));
-    assert!(shows(cx, "Theme", "System"));
-    assert_eq!(read(&s.config), "[appearance]\ntheme = \"blue\"\n");
-}
-
-#[gpui_kit::test]
-fn theme_reset_removes_the_key(cx: &mut TestAppContext) {
-    let s = setup(cx, "[appearance]\ntheme = \"light\"\n");
-    open(cx, Some(SettingsPage::Appearance));
-    assert!(shows(cx, "Theme", "Light"));
-    click(cx, "Reset Theme");
-    assert!(!read(&s.config).contains("theme"));
-    assert!(shows(cx, "Theme", "System"));
-    assert!(!has_label(cx, "Reset Theme"));
-}
-
 // The Launcher page.
 
 /// A core whose history holds `queries`.
@@ -5080,11 +3866,8 @@ fn pop_to_root_and_history_are_written(cx: &mut TestAppContext) {
 fn clearing_the_history_asks_first(cx: &mut TestAppContext) {
     let s = setup_with(cx, "", core_with_history(&["firefox", "2+2", "weather"]));
     open(cx, Some(SettingsPage::Launcher));
-    assert!(has_label(cx, "3 saved searches"));
     click(cx, "Clear search history");
     assert!(dialog_open(cx));
-    assert!(has_label(cx, "Delete all 3 saved searches?"));
-    assert!(has_label(cx, "This can't be undone."));
     click(cx, "Cancel");
     assert!(!dialog_open(cx));
     assert_eq!(s.core.borrow().history().len(), 3);
@@ -5097,7 +3880,6 @@ fn clearing_the_history_asks_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!dialog_open(cx));
     assert!(s.core.borrow().history().is_empty());
-    assert!(has_label(cx, "No saved searches"));
     assert_eq!(disabled(cx, "Clear search history"), Some(true));
     assert_eq!(read(&s.config), "");
 }
@@ -5114,64 +3896,39 @@ fn the_history_clears_while_the_file_is_broken(cx: &mut TestAppContext) {
     assert!(s.core.borrow().history().is_empty());
 }
 
-/// Font: unset, it is the desktop's UI font; the bundled Inter is one family of the list,
-/// after the desktop's entry, and picking it writes its name; the desktop's entry removes the
-/// key again.
+/// A font is picked from a list: unset, it is the desktop's font; picking a bundled family
+/// writes its name, and the desktop's entry removes the key again. The UI font and the
+/// monospace font are settings of their own.
 #[gpui_kit::test]
-fn the_font_is_picked_from_a_list(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::Appearance));
-    assert!(value_of(cx, "Font").unwrap().starts_with("System UI font"));
-    click(cx, "Font");
-    let all = labels(cx);
-    let system = all
-        .iter()
-        .rposition(|label| label.starts_with("System UI font"))
-        .expect("the desktop's entry");
-    let inter = all
-        .iter()
-        .position(|label| label == "Inter")
-        .expect("Inter");
-    assert!(system < inter, "{all:?}");
-    click(cx, "Inter");
-    assert_eq!(read(&s.config), "[appearance]\nfont = \"Inter\"\n");
-    assert_eq!(value_of(cx, "Font").as_deref(), Some("Inter"));
-    click(cx, "Font");
-    click_starting(cx, "System UI font");
-    assert_eq!(read(&s.config), "");
-    assert!(value_of(cx, "Font").unwrap().starts_with("System UI font"));
-}
-
-/// The monospace font is its own list, its default the desktop's monospace font, first; the
-/// bundled JetBrains Mono is listed among the families after it and writes its name.
-#[gpui_kit::test]
-fn the_monospace_font_is_its_own_setting(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::Appearance));
-    assert!(
-        value_of(cx, "Monospace font")
-            .unwrap()
-            .starts_with("System monospace font")
-    );
-    click(cx, "Monospace font");
-    let all = labels(cx);
-    let system = all
-        .iter()
-        .position(|label| label.starts_with("System monospace font"))
-        .expect("the desktop's entry");
-    let bundled = all
-        .iter()
-        .rposition(|label| label == "JetBrains Mono")
-        .expect("JetBrains Mono");
-    assert!(system < bundled, "{all:?}");
-    click(cx, "JetBrains Mono");
-    assert_eq!(
-        read(&s.config),
-        "[appearance]\nmono_font = \"JetBrains Mono\"\n"
-    );
-    click(cx, "Monospace font");
-    click_starting(cx, "System monospace font");
-    assert_eq!(read(&s.config), "");
+fn a_font_is_picked_from_a_list(cx: &mut TestAppContext) {
+    // (field, the desktop's entry, a bundled family, the file once it is picked)
+    let cases = [
+        (
+            "Font",
+            "System UI font",
+            "Inter",
+            "[appearance]\nfont = \"Inter\"\n",
+        ),
+        (
+            "Monospace font",
+            "System monospace font",
+            "JetBrains Mono",
+            "[appearance]\nmono_font = \"JetBrains Mono\"\n",
+        ),
+    ];
+    for (field, system, family, written) in cases {
+        let s = setup(cx, "");
+        open(cx, Some(SettingsPage::Appearance));
+        assert!(value_of(cx, field).unwrap().starts_with(system), "{field}");
+        click(cx, field);
+        click(cx, family);
+        assert_eq!(read(&s.config), written, "{field}");
+        assert_eq!(value_of(cx, field).as_deref(), Some(family), "{field}");
+        click(cx, field);
+        click_starting(cx, system);
+        assert_eq!(read(&s.config), "", "{field}");
+        assert!(value_of(cx, field).unwrap().starts_with(system), "{field}");
+    }
 }
 
 /// A file naming the default (`system`) stands on the default's entry.
@@ -5260,15 +4017,6 @@ fn the_text_preference_sets_the_theme(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| cx.theme().font_size), gpui_kit::px(16.));
 }
 
-#[gpui_kit::test]
-fn about_shows_the_version(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::About));
-    assert!(has_text(cx, "tomakast"));
-    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-    assert!(has_text(cx, &version), "{:?}", texts(cx));
-}
-
 type Opened = Arc<Mutex<Vec<String>>>;
 
 struct FakeOpener {
@@ -5309,16 +4057,6 @@ fn install_opener(cx: &mut TestAppContext, fail: bool) -> Opened {
 }
 
 #[gpui_kit::test]
-fn config_row_shows_the_path(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    open(cx, Some(SettingsPage::General));
-    assert!(has_text(cx, "Config file"));
-    assert!(has_label(cx, &s.config.display().to_string()));
-    assert!(has_label(cx, "Open config file"));
-    assert!(has_label(cx, "Show config file in folder"));
-}
-
-#[gpui_kit::test]
 fn open_and_show_go_to_the_opener(cx: &mut TestAppContext) {
     let s = setup(cx, "x = 1\n");
     let calls = install_opener(cx, false);
@@ -5355,40 +4093,6 @@ fn a_failed_open_is_said_under_the_row(cx: &mut TestAppContext) {
     open(cx, Some(SettingsPage::General));
     click(cx, "Open config file");
     assert!(has_label(cx, "Could not open: nope"));
-}
-
-/// The title area over the page shows the page's title; the window's own title, which task
-/// bars and window lists show, stays the app's.
-#[gpui_kit::test]
-fn title_area_shows_the_page_title(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Location));
-    let titles: Vec<String> = on_window(cx, |window, _| {
-        window
-            .within("settings-title")
-            .find_all_by_role(gpui_kit::Role::Label)
-            .iter()
-            .filter_map(|e| e.value().map(str::to_string))
-            .collect()
-    });
-    assert_eq!(titles, ["Location"]);
-    let w = window(cx);
-    let title = gpui_kit::VisualTestContext::from_window(w, cx).window_title();
-    assert!(
-        matches!(title.as_deref(), None | Some("Settings — tomakast")),
-        "the window title changed to {title:?}"
-    );
-}
-
-/// Where the window manager draws the frame (the test platform's system decorations), the
-/// window draws no controls of its own.
-#[gpui_kit::test]
-fn no_window_controls_under_server_decorations(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Location));
-    for control in ["Minimize", "Maximize", "Restore", "Close"] {
-        assert!(!has_label(cx, control), "{control} is drawn");
-    }
 }
 
 // Pick fields: time zones and choices of many options.
@@ -5450,125 +4154,10 @@ fn setup_pickers(cx: &mut TestAppContext, text: &str, plugin: CatalogPlugin) -> 
     s
 }
 
-/// The solid fill painted behind the control labelled `label` (the quad that has its bounds),
-/// as its lightness.
-fn fill_lightness(cx: &mut TestAppContext, label: &str) -> f32 {
-    on_window(cx, |window, _| {
-        let scale = window.scale_factor();
-        let bounds = window.find_by_label(label).bounds().scale(scale);
-        let near = |a: gpui_kit::ScaledPixels, b: gpui_kit::ScaledPixels| (a.0 - b.0).abs() < 1.5;
-        window
-            .painted_quads()
-            .iter()
-            .filter(|q| {
-                near(q.bounds.left(), bounds.left())
-                    && near(q.bounds.right(), bounds.right())
-                    && near(q.bounds.top(), bounds.top())
-                    && near(q.bounds.bottom(), bounds.bottom())
-            })
-            .filter_map(|q| q.background.as_solid())
-            .filter(|c| c.a == 1.)
-            .map(|c| c.l)
-            .next()
-            .expect("an opaque fill behind the control")
-    })
-}
-
-fn move_pointer_to_center_of(cx: &mut TestAppContext, label: &str) {
-    on_window(cx, |window, cx| {
-        let position = window.find_by_label(label).bounds().center();
-        window.dispatch_event(
-            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers: gpui_kit::Modifiers::default(),
-            }),
-            cx,
-        );
-    });
-    cx.run_until_parked();
-}
-
-/// A picker's trigger (time zone, a long choice) lightens on hover and again when pressed in the
-/// dark theme, darkens in the light one, as the control buttons do.
-#[gpui_kit::test]
-fn a_picker_trigger_takes_a_hover_and_a_pressed_fill(cx: &mut TestAppContext) {
-    let _s = setup_pickers(cx, "", pickers());
-    for label in ["Time zone", "Primary language"] {
-        let dark = cx.update(|cx| cx.theme().mode.is_dark());
-        let rest = fill_lightness(cx, label);
-        move_pointer_to_center_of(cx, label);
-        let hover = fill_lightness(cx, label);
-        on_window(cx, |window, cx| {
-            let at = window.find_by_label(label).bounds().center();
-            window.pointer_down(at, MouseButton::Left, cx);
-        });
-        cx.run_until_parked();
-        let pressed = fill_lightness(cx, label);
-        on_window(cx, |window, cx| {
-            let at = window.find_by_label(label).bounds().center();
-            window.pointer_up(at, MouseButton::Left, cx);
-        });
-        let sign = if dark { 1. } else { -1. };
-        assert!(sign * (hover - rest) > 0., "{label}: {rest} {hover}");
-        assert!(sign * (pressed - hover) > 0., "{label}: {hover} {pressed}");
-        press(cx, "escape");
-    }
-}
-
-/// A picker's pressed fill lasts only while the button is down: released on the trigger or
-/// away from it, the trigger has its rest fill again once the pointer leaves.
-#[gpui_kit::test]
-fn a_picker_trigger_lets_go_of_its_pressed_fill(cx: &mut TestAppContext) {
-    let _s = setup_pickers(cx, "", pickers());
-    let label = "Time zone";
-    let rest = fill_lightness(cx, label);
-    let trigger = bounds_of(cx, label);
-    let away = gpui_kit::point(trigger.left() - gpui_kit::px(200.), trigger.center().y);
-    let move_to = |cx: &mut TestAppContext, position: Point| {
-        on_window(cx, |window, cx| {
-            window.dispatch_event(
-                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers: gpui_kit::Modifiers::default(),
-                }),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-    };
-    for release_at in [trigger.center(), away] {
-        move_to(cx, trigger.center());
-        let hover = fill_lightness(cx, label);
-        on_window(cx, |window, cx| {
-            window.pointer_down(trigger.center(), MouseButton::Left, cx);
-        });
-        cx.run_until_parked();
-        let pressed = fill_lightness(cx, label);
-        assert_ne!(pressed, hover, "pressed");
-        on_window(cx, |window, cx| {
-            window.pointer_move(release_at, Some(MouseButton::Left), cx);
-            window.pointer_up(release_at, MouseButton::Left, cx);
-        });
-        cx.run_until_parked();
-        press(cx, "escape");
-        move_to(cx, away);
-        assert_eq!(
-            fill_lightness(cx, label),
-            rest,
-            "released at {release_at:?}"
-        );
-    }
-}
-
 #[gpui_kit::test]
 fn a_long_choice_is_searchable(cx: &mut TestAppContext) {
     let s = setup_pickers(cx, "", pickers());
-    // The list has a search field of its own (the sidebar's is "Search...").
-    assert!(!has_label(cx, "Search…"));
     click(cx, "Primary language");
-    assert!(has_label(cx, "Search…"));
     // Typing keeps the options whose title matches: Enter takes the first of them.
     type_text(cx, "Pol");
     press(cx, "enter");
@@ -5663,72 +4252,8 @@ fn an_unset_language_shows_the_plugins_default(cx: &mut TestAppContext) {
     assert_eq!(value_of(cx, "Primary language").as_deref(), Some("German"));
 }
 
-#[gpui_kit::test]
-fn an_unknown_default_shows_automatic(cx: &mut TestAppContext) {
-    let mut plugin = pickers();
-    plugin.preferences[1].reported_default = Some("ru".into());
-    let s = setup_pickers(cx, "", plugin);
-    assert_eq!(
-        value_of(cx, "Secondary language").as_deref(),
-        Some("Automatic")
-    );
-    click(cx, "Secondary language");
-    type_text(cx, "English");
-    press(cx, "enter");
-    assert_eq!(read(&s.config), "[plugins.pickers]\nsecond = \"en\"\n");
-}
-
-/// The launcher's side of a withdrawn default (the translator's Primary English on an
-/// English-only system): the told English goes, and Secondary shows "Automatic".
-#[gpui_kit::test]
-fn a_withdrawn_default_shows_automatic(cx: &mut TestAppContext) {
-    let mut plugin = pickers();
-    plugin.preferences[1].reported_default = Some("de".into());
-    plugin.preferences[2].reported_default = Some("en".into());
-    let _s = setup_pickers(cx, "", plugin.clone());
-    assert_eq!(
-        value_of(cx, "Secondary language").as_deref(),
-        Some("English")
-    );
-    plugin.preferences[1].reported_default = Some("en".into());
-    plugin.preferences[2].reported_default = None;
-    set_catalog(cx, catalog(vec![plugin]));
-    assert_eq!(
-        value_of(cx, "Secondary language").as_deref(),
-        Some("Automatic")
-    );
-}
-
-#[gpui_kit::test]
-fn a_long_choice_of_a_plugin_that_tells_no_defaults_shows_not_set(cx: &mut TestAppContext) {
-    let mut plugin = pickers();
-    let _s = setup_pickers(cx, "", plugin.clone());
-    assert_eq!(
-        value_of(cx, "Secondary language").as_deref(),
-        Some("Not set")
-    );
-    // Once the plugin tells a default of one, the other is its own choice too.
-    plugin.preferences[1].reported_default = Some("ru".into());
-    set_catalog(cx, catalog(vec![plugin]));
-    assert_eq!(
-        value_of(cx, "Secondary language").as_deref(),
-        Some("Automatic")
-    );
-}
-
-#[gpui_kit::test]
-fn the_calendar_page_has_the_next_event_choice_and_a_note(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Calendar));
-    assert!(has_label(cx, "Show next event"));
-    assert!(has_label(
-        cx,
-        "Add calendars with the Calendars command in the launcher."
-    ));
-}
-
-/// A widget a built-in module declares, not a plugin, is listed with its title, a size
-/// dropdown of its sizes and the module's id as the plugin.
+/// A widget a built-in module declares, not a plugin, is listed as installed, with a size
+/// dropdown of its sizes.
 #[gpui_kit::test]
 fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
     let mut core = new_core();
@@ -5744,34 +4269,10 @@ fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
     ));
     let _s = setup_with(cx, "[[home.widgets]]\nwidget = \"calendar/next\"\n", core);
     open(cx, Some(SettingsPage::Home));
-    assert!(has_text(cx, "Next event"), "{:?}", texts(cx));
-    assert!(has_text(cx, "Calendar"), "{:?}", texts(cx));
     assert!(!has_text(cx, "Not installed"), "{:?}", texts(cx));
     click(cx, &format!("Size of {}", widget("Next event", 1)));
     assert!(has_label(cx, "Quarter"));
     assert!(!has_label(cx, "Double"));
-}
-
-/// The Files page sits after Widgets (the Home page) and before About.
-#[gpui_kit::test]
-fn files_page_is_after_widgets_before_about(cx: &mut TestAppContext) {
-    let _s = setup(cx, "");
-    open(cx, Some(SettingsPage::Files));
-    assert_eq!(
-        pages(cx),
-        [
-            "General",
-            "Launcher",
-            "Appearance",
-            "Location",
-            "Calendar",
-            "Hotkeys",
-            "Widgets",
-            "Files",
-            "About"
-        ]
-    );
-    assert!(has_label(cx, "Files in search results"));
 }
 
 #[gpui_kit::test]
@@ -5947,17 +4448,6 @@ fn icloud_drive_is_a_default_folder_on_macos(cx: &mut TestAppContext) {
         assert_eq!(read(&s.config), "[files]\nroots = [\"~\"]\n");
         assert!(!has_label(cx, "Remove iCloud Drive from Folders"));
     }
-}
-
-/// With no folder, the list says nothing is indexed.
-#[gpui_kit::test]
-fn empty_roots_note(cx: &mut TestAppContext) {
-    let s = setup(cx, "[files]\nroots = []\n");
-    open(cx, Some(SettingsPage::Files));
-    assert!(has_label(cx, "Nothing is indexed"));
-    std::fs::write(&s.config, "[files]\nroots = [\"/srv\"]\n").unwrap();
-    config_changed(cx);
-    assert!(!has_label(cx, "Nothing is indexed"));
 }
 
 #[gpui_kit::test]

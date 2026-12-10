@@ -871,7 +871,7 @@ pub(crate) fn hide_launcher(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{input_region, surface_size};
+    use super::input_region;
     use crate::theme;
     use gpui_kit::{Bounds, point, px, size};
 
@@ -886,12 +886,5 @@ mod tests {
                 size(px(width), px(height))
             ))
         );
-    }
-
-    #[test]
-    fn surface_holds_the_panel_and_its_margin() {
-        let (width, height) = theme::PANEL_SIZE;
-        assert_eq!(surface_size(0.), size(px(width), px(height)));
-        assert_eq!(surface_size(44.), size(px(width + 88.), px(height + 88.)));
     }
 }

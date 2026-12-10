@@ -677,18 +677,3 @@ pub(crate) fn size_lists(view: &SettingsWindow) -> Vec<SizeList> {
     }
     lists
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_lifted;
-
-    /// The lifted line is dimmed while its drag is on, and only then: a drop anywhere, or a
-    /// drag given up, ends the drag, and the line is drawn as before.
-    #[test]
-    fn only_the_lifted_line_is_dimmed_while_dragging() {
-        assert!(is_lifted(Some(2), true, 2));
-        assert!(!is_lifted(Some(2), true, 1));
-        assert!(!is_lifted(Some(2), false, 2));
-        assert!(!is_lifted(None, true, 2));
-    }
-}

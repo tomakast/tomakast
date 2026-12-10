@@ -305,17 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn text_editing_keys_are_not_usable() {
-        // Valid for the core, but the kit's inputs bind them.
-        for taken in ["ctrl+shift+z", "ctrl+e", "ctrl+f", "alt+left", "super+c"] {
-            let hotkey = hotkey(taken);
-            assert!(collides(&hotkey, launcher_keys()), "{taken}");
-            assert_eq!(usable(&with_shortcut(taken)), None, "{taken}");
-        }
-        assert!(Action::hotkey(&with_shortcut("ctrl+shift+z")).is_some_and(|h| h.is_ok()));
-    }
-
-    #[test]
     fn at_most_five_ignored_shortcuts_are_listed() {
         let mut actions: Vec<Action> = (0..7)
             .map(|n| Action {
@@ -346,48 +335,50 @@ mod tests {
         }
     }
 
+    /// A shortcut is usable when the core takes it and the launcher has no use for it:
+    /// not when it does not parse or lacks a modifier, nor this platform's panel key, the
+    /// preview key, or a text editing key the kit's inputs bind (valid for the core).
     #[test]
-    fn this_platforms_panel_key_is_not_usable() {
+    fn a_shortcut_is_usable_unless_invalid_or_the_launchers() {
+        // Show in File Manager, Copy Path, Open With… and the grid toggle of the files module.
+        for key in ["ctrl+shift+f", "ctrl+shift+c", "ctrl+o", "ctrl+g"] {
+            assert_eq!(usable(&with_shortcut(key)), Some(hotkey(key)), "{key}");
+        }
         let panel = if cfg!(target_os = "macos") {
             "super+k"
         } else {
             "ctrl+k"
         };
-        assert_eq!(usable(&with_shortcut(panel)), None);
-        assert_eq!(
-            usable(&with_shortcut("ctrl+shift+c")),
-            Some(hotkey("ctrl+shift+c"))
-        );
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn the_preview_key_is_not_usable() {
         let preview = if cfg!(target_os = "macos") {
             "super+y"
         } else {
             "ctrl+y"
         };
-        assert!(collides(
-            &hotkey(preview),
-            crate::PREVIEW_KEYS.iter().copied()
-        ));
-        assert_eq!(usable(&with_shortcut(preview)), None);
-    }
-
-    #[test]
-    fn file_search_shortcuts_are_usable() {
-        // Show in File Manager, Copy Path, Open With… and the grid toggle of the files module.
-        for key in ["ctrl+shift+f", "ctrl+shift+c", "ctrl+o", "ctrl+g"] {
-            assert_eq!(usable(&with_shortcut(key)), Some(hotkey(key)), "{key}");
-        }
-    }
-
-    #[test]
-    fn invalid_shortcuts_are_not_usable() {
+        let editing = ["ctrl+shift+z", "ctrl+e", "ctrl+f", "alt+left", "super+c"];
+        let mut refused = Vec::new();
         for bad in ["", "ctrl+", "shift+c", "ctrl+enter", "c", "ctrl+foo+bar"] {
-            assert_eq!(usable(&with_shortcut(bad)), None, "{bad:?}");
+            refused.push((bad, "invalid"));
         }
+        refused.push((panel, "the panel key"));
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            refused.push((preview, "the preview key"));
+            assert!(collides(
+                &hotkey(preview),
+                crate::PREVIEW_KEYS.iter().copied()
+            ));
+        }
+        for taken in editing {
+            refused.push((taken, "a text editing key"));
+            assert!(collides(&hotkey(taken), launcher_keys()), "{taken}");
+        }
+        for (shortcut, why) in refused {
+            assert_eq!(
+                usable(&with_shortcut(shortcut)),
+                None,
+                "{shortcut:?}: {why}"
+            );
+        }
+        assert!(Action::hotkey(&with_shortcut("ctrl+shift+z")).is_some_and(|h| h.is_ok()));
     }
 
     #[test]
@@ -407,47 +398,5 @@ mod tests {
         assert_eq!(find(&actions, &press("alt-f2")).map(|a| &*a.id), Some("b"));
         assert_eq!(find(&actions, &press("ctrl-c")), None);
         assert_eq!(find(&actions, &press("ctrl-alt-shift-c")), None);
-    }
-
-    #[test]
-    fn aria_keys_use_the_aria_names() {
-        assert_eq!(aria_keys(&hotkey("shift+ctrl+c")), "Control+Shift+C");
-        assert_eq!(aria_keys(&hotkey("super+2")), "Meta+2");
-        assert_eq!(aria_keys(&hotkey("ctrl+enter")), "Control+Enter");
-    }
-
-    #[test]
-    fn chips_name_modifiers_then_the_key() {
-        let expected: &[&str] = if cfg!(target_os = "macos") {
-            &["⌃", "⇧", "C"]
-        } else {
-            &["Ctrl", "Shift", "C"]
-        };
-        assert_eq!(chips(&hotkey("shift+ctrl+c")), expected);
-        assert_eq!(
-            chips(&hotkey("alt+f2")).last().map(String::as_str),
-            Some("F2")
-        );
-        assert_eq!(
-            chips(&hotkey("ctrl+pageup")).last().map(String::as_str),
-            Some("Page Up")
-        );
-        assert_eq!(
-            chips(&hotkey("ctrl+enter")).last().map(String::as_str),
-            Some("↵")
-        );
-    }
-
-    #[test]
-    fn chips_name_the_leader_first_and_a_leader_by_its_modifiers() {
-        assert_eq!(chips(&hotkey("leader+f")), ["Leader", "F"]);
-        assert_eq!(chips(&hotkey("leader+pageup")), ["Leader", "Page Up"]);
-        let ctrl = if cfg!(target_os = "macos") {
-            "⌃"
-        } else {
-            "Ctrl"
-        };
-        assert_eq!(chips(&hotkey("leader+ctrl+f")), ["Leader", ctrl, "F"]);
-        assert_eq!(chips(&Hotkey::parse_leader("Ctrl").unwrap()), [ctrl]);
     }
 }

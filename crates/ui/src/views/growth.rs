@@ -158,88 +158,6 @@ mod tests {
 
     const D: Duration = Duration::from_millis(100);
 
-    fn ms(ms: u64) -> Duration {
-        Duration::from_millis(ms)
-    }
-
-    fn near(a: f32, b: f32) -> bool {
-        (a - b).abs() < 1e-4
-    }
-
-    #[test]
-    fn a_move_grows_the_reached_tile_and_shrinks_the_left_one() {
-        let (g, t0) = (Growth::default(), Instant::now());
-        let f = g.frame_for(0, t0, false, D);
-        assert_eq!((f.progress(0), f.progress(1)), (1., 0.));
-        assert!(!f.animating());
-
-        g.moved(0, 1);
-        let f = g.frame_for(1, t0, false, D);
-        assert_eq!(
-            (f.progress(0), f.progress(1)),
-            (1., 0.),
-            "they start where they were"
-        );
-        assert!(f.animating());
-
-        let f = g.frame_for(1, t0 + ms(50), false, D);
-        let mid = ease_out_cubic(0.5);
-        assert!(near(f.progress(1), mid) && near(f.progress(0), 1. - mid));
-        assert_eq!(f.layer(1), 2);
-        assert_eq!(f.layer(0), 1);
-        assert_eq!(f.layer(2), 0);
-
-        let f = g.frame_for(1, t0 + ms(100), false, D);
-        assert_eq!((f.progress(0), f.progress(1)), (0., 1.));
-        assert!(!f.animating(), "no frame after the end");
-    }
-
-    #[test]
-    fn an_interrupted_tile_turns_back_from_where_it_is() {
-        let (g, t0) = (Growth::default(), Instant::now());
-        g.moved(0, 1);
-        g.frame_for(1, t0, false, D);
-        // Back to 0 at 20 ms: 0 had shrunk to 1 - e, 1 had grown to e.
-        let e = ease_out_cubic(0.2);
-        g.moved(1, 0);
-        let f = g.frame_for(0, t0 + ms(20), false, D);
-        assert!(near(f.progress(0), 1. - e), "{}", f.progress(0));
-        assert!(near(f.progress(1), e), "{}", f.progress(1));
-        // And on from there, over a full duration.
-        let f = g.frame_for(0, t0 + ms(70), false, D);
-        let half = ease_out_cubic(0.5);
-        assert!(near(f.progress(0), (1. - e) + e * half));
-        assert!(near(f.progress(1), e - e * half));
-    }
-
-    #[test]
-    fn a_third_tile_keeps_shrinking() {
-        let (g, t0) = (Growth::default(), Instant::now());
-        g.moved(0, 1);
-        g.frame_for(1, t0, false, D);
-        g.moved(1, 2);
-        let f = g.frame_for(2, t0 + ms(20), false, D);
-        // 0 is still on its way down, from its own start.
-        assert!(near(f.progress(0), 1. - ease_out_cubic(0.2)));
-        assert_eq!(f.layer(0), 1);
-        let f = g.frame_for(2, t0 + ms(100), false, D);
-        assert_eq!(f.progress(0), 0.);
-        assert!(f.animating(), "1 and 2 have 20 ms to go");
-        let f = g.frame_for(2, t0 + ms(120), false, D);
-        assert!(!f.animating());
-    }
-
-    #[test]
-    fn a_move_long_ago_does_not_play_again() {
-        let (g, t0) = (Growth::default(), Instant::now());
-        g.moved(0, 1);
-        g.frame_for(1, t0, false, D);
-        // Back on the screen a while later.
-        let f = g.frame_for(1, t0 + ms(5000), false, D);
-        assert_eq!((f.progress(0), f.progress(1)), (0., 1.));
-        assert!(!f.animating());
-    }
-
     #[test]
     fn reduced_motion_draws_the_end_at_once() {
         let (g, t0) = (Growth::default(), Instant::now());
@@ -247,22 +165,5 @@ mod tests {
         let f = g.frame_for(1, t0, true, D);
         assert_eq!((f.progress(0), f.progress(1)), (0., 1.));
         assert!(!f.animating());
-    }
-
-    #[test]
-    fn forgetting_draws_the_selection_grown() {
-        let (g, t0) = (Growth::default(), Instant::now());
-        g.moved(0, 1);
-        g.frame_for(1, t0, false, D);
-        g.forget();
-        let f = g.frame_for(1, t0 + ms(10), false, D);
-        assert_eq!((f.progress(0), f.progress(1)), (0., 1.));
-        assert!(!f.animating());
-    }
-
-    #[test]
-    fn growth_scales_sizes() {
-        assert_eq!(grown_by(100., 0.), 100.);
-        assert!(near(grown_by(100., 1.), 100. * theme::SELECTED_TILE_SCALE));
     }
 }

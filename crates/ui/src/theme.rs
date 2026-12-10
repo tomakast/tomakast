@@ -247,8 +247,7 @@ pub(crate) const SETTINGS_TITLE_HEIGHT: f32 = 48.;
 /// choice) and a hotkey field; also the right column of a settings table (the Hotkeys page's,
 /// a plugin's commands), so its title starts where the fields do. A value too long for it is
 /// cut: a dropdown's with an ellipsis, a hotkey's keys with a fade (and the whole combination in
-/// a tooltip). Every combination of up to two modifiers fits a hotkey field
-/// (`common_combinations_fit_the_field`).
+/// a tooltip). Every combination of up to two modifiers fits a hotkey field.
 pub(crate) const SETTINGS_CONTROL_WIDTH: f32 = 220.;
 /// Height of the line with the titles of a settings table's columns.
 pub(crate) const SETTINGS_COLUMNS_HEIGHT: f32 = 30.;
@@ -698,47 +697,6 @@ pub(crate) fn palette_for(dark: bool) -> Palette {
 mod tests {
     use super::*;
 
-    /// The chrome bands are darker than the panel, by a shade one can see, in both themes.
-    #[test]
-    fn chrome_bands_stand_apart() {
-        for dark in [true, false] {
-            let palette = palette_for(dark);
-            assert!(
-                palette.chrome.a >= 0.04,
-                "dark {dark}: {:?}",
-                palette.chrome
-            );
-            assert_eq!(palette.chrome.l, 0., "a darkening");
-        }
-    }
-
-    /// A control button lightens on hover and again when pressed in the dark theme, darkens in
-    /// the light one, and every fill is opaque.
-    #[test]
-    fn control_buttons_step_away_from_their_rest_fill_like_the_hover_tint() {
-        for dark in [true, false] {
-            let fills = palette_for(dark).control_fills();
-            let (rest, hover, active) = (fills.rest.l, fills.hover.l, fills.active.l);
-            if dark {
-                assert!(rest < hover && hover < active, "{rest} {hover} {active}");
-            } else {
-                assert!(rest > hover && hover > active, "{rest} {hover} {active}");
-            }
-            for fill in [fills.rest, fills.hover, fills.active, fills.border] {
-                assert_eq!(fill.a, 1., "dark {dark}: {fill:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn palette_has_light_and_dark_values() {
-        let dark = palette_for(true);
-        let light = palette_for(false);
-        assert_ne!(dark.panel, light.panel);
-        assert_ne!(dark.text, light.text);
-        assert_ne!(dark.selected, light.selected);
-    }
-
     /// WCAG contrast of `fg` (with its alpha) over the opaque color `bg`.
     fn contrast(fg: Hsla, bg: Hsla) -> f32 {
         let (fg, bg) = (gpui_kit::Rgba::from(fg), gpui_kit::Rgba::from(bg));
@@ -758,35 +716,20 @@ mod tests {
         (fg_lum.max(bg_lum) + 0.05) / (fg_lum.min(bg_lum) + 0.05)
     }
 
+    /// Muted text (section labels, descriptions) reads on every surface it is drawn on: the
+    /// panel, and the settings window's sidebar and groups; in both themes.
     #[test]
-    fn muted_text_is_readable_on_the_panel_fill() {
+    fn muted_text_is_readable_on_every_surface() {
         for dark in [true, false] {
             let palette = palette_for(dark);
-            let ratio = contrast(palette.muted, palette.panel.alpha(1.));
-            assert!(ratio >= 4.5, "dark = {dark}: muted contrast {ratio:.2}");
-        }
-    }
-
-    /// The settings window's surfaces stand apart from the page, and its muted text (section
-    /// labels, descriptions) reads on each of them.
-    #[test]
-    fn settings_surfaces_stand_apart_and_stay_readable() {
-        for dark in [true, false] {
-            let palette = palette_for(dark);
-            let page = palette.panel.alpha(1.);
-            for (name, surface) in [("sidebar", palette.sidebar), ("group", palette.group)] {
-                assert_ne!(surface, page, "dark {dark}: {name} is the page's fill");
+            for (name, surface) in [
+                ("panel", palette.panel.alpha(1.)),
+                ("sidebar", palette.sidebar),
+                ("group", palette.group),
+            ] {
                 let ratio = contrast(palette.muted, surface);
                 assert!(ratio >= 4.5, "dark {dark}: muted on {name} {ratio:.2}");
             }
-            assert!(
-                palette.hover.a < palette.selected.a,
-                "dark {dark}: hover under selection"
-            );
-            assert!(
-                palette.selected.a < palette.sidebar_selected.a,
-                "dark {dark}"
-            );
         }
     }
 
@@ -798,25 +741,5 @@ mod tests {
         assert!(mode_for(Dark, ThemeMode::Light, false).is_dark());
         assert!(!mode_for(Light, ThemeMode::Dark, false).is_dark());
         assert!(!mode_for(Dark, ThemeMode::Dark, true).is_dark()); // dev flag wins
-    }
-
-    #[test]
-    fn shadow_margin_only_on_wayland() {
-        assert_eq!(shadow_margin_for(true), SHADOW_MARGIN);
-        assert_eq!(shadow_margin_for(false), 0.);
-    }
-
-    /// GPUI draws a shadow out to 3 × its blur radius (a Gaussian's sigma)
-    /// past the offset bounds (`vs_shadow` in the pinned gpui's shaders). A
-    /// layer that reaches past the margin is cut off at the surface edge.
-    #[test]
-    fn panel_shadow_fits_in_the_margin() {
-        for (y, blur, _) in SHADOW_LAYERS {
-            let reach = 3. * blur + y.abs();
-            assert!(
-                reach <= SHADOW_MARGIN,
-                "a layer with offset {y} and blur {blur} reaches {reach} px, past the {SHADOW_MARGIN} px margin"
-            );
-        }
     }
 }

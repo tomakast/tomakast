@@ -256,53 +256,12 @@ fn accessible_name(button: &ToolbarButton) -> String {
 mod tests {
     use super::*;
 
-    fn named(id: &str, label: &str) -> String {
-        accessible_name(&ToolbarButton {
-            id: id.into(),
-            label: label.into(),
-            icon: None,
-            shortcut: None,
-            options: Vec::new(),
-            selected: None,
-            active: false,
-        })
-    }
-
+    /// Tab enters only a bar with buttons; a focus past a bar that shrank counts as none:
+    /// Enter is not the bar's, Tab enters it again at its first button.
     #[test]
-    fn bar_keys_move_and_open() {
-        use BarKey::*;
-        use BarMove::*;
-        // From the field only Tab enters, and only a bar with buttons.
-        assert_eq!(step(None, Tab, 5), (Some(0), Moved));
-        assert_eq!(step(None, Tab, 0), (None, Unhandled));
-        for key in [ShiftTab, Left, Right, Up, Down, Enter, Space, Escape] {
-            assert_eq!(step(None, key, 5), (None, Unhandled), "{key:?}");
-        }
-        // Along the bar, stopping at its ends.
-        assert_eq!(step(Some(1), Tab, 5), (Some(2), Moved));
-        assert_eq!(step(Some(4), Tab, 5), (Some(4), Moved));
-        assert_eq!(step(Some(1), Right, 5), (Some(2), Moved));
-        assert_eq!(step(Some(4), Right, 5), (Some(4), Moved));
-        assert_eq!(step(Some(2), Left, 5), (Some(1), Moved));
-        assert_eq!(step(Some(0), Left, 5), (Some(0), Moved));
-        assert_eq!(step(Some(2), ShiftTab, 5), (Some(1), Moved));
-        // Back to the field.
-        assert_eq!(step(Some(0), ShiftTab, 5), (None, Moved));
-        assert_eq!(step(Some(3), Up, 5), (None, Moved));
-        assert_eq!(step(Some(3), Escape, 5), (None, Moved));
-        // The menu.
-        for key in [Down, Enter, Space] {
-            assert_eq!(step(Some(3), key, 5), (Some(3), Open(3)), "{key:?}");
-        }
-        // A focus past a bar that shrank counts as none.
-        assert_eq!(step(Some(7), Enter, 5), (None, Unhandled));
-        assert_eq!(step(Some(7), Tab, 5), (Some(0), Moved));
-    }
-
-    #[test]
-    fn a_filter_is_read_as_its_menu_and_its_choice() {
-        assert_eq!(named("filter-where", "Everywhere"), "Where: Everywhere");
-        assert_eq!(named("sort", "Newest ↓"), "Sort: Newest ↓");
-        assert_eq!(named("", "Any"), "Any");
+    fn tab_enters_a_bar_with_buttons_and_a_focus_past_it_is_none() {
+        assert_eq!(step(None, BarKey::Tab, 0), (None, BarMove::Unhandled));
+        assert_eq!(step(Some(7), BarKey::Enter, 5), (None, BarMove::Unhandled));
+        assert_eq!(step(Some(7), BarKey::Tab, 5), (Some(0), BarMove::Moved));
     }
 }

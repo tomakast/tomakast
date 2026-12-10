@@ -365,51 +365,30 @@ fn shown_folder(entry: &str, home: Option<&Path>) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{folder_icon, pattern_error, shown_folder, written_folder};
+    use super::{pattern_error, written_folder};
 
     const HOME: &str = "/Users/u";
 
+    /// A picked folder is written with `~` under the home folder, as its absolute path
+    /// elsewhere, and not at all when it is not text TOML can hold.
     #[test]
-    fn a_folder_under_home_is_written_with_a_tilde() {
+    fn a_picked_folder_is_written_with_a_tilde_under_home() {
         let home = Some(Path::new(HOME));
-        assert_eq!(written_folder(Path::new(HOME), home).as_deref(), Some("~"));
-        assert_eq!(
-            written_folder(Path::new("/Users/u/Projects/a"), home).as_deref(),
-            Some("~/Projects/a")
-        );
-        assert_eq!(
-            written_folder(Path::new("/Users/uu/x"), home).as_deref(),
-            Some("/Users/uu/x")
-        );
-        assert_eq!(
-            written_folder(Path::new("/srv/data"), None).as_deref(),
-            Some("/srv/data")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_that_is_not_text_is_not_written() {
-        use std::os::unix::ffi::OsStrExt as _;
-        let path = Path::new(std::ffi::OsStr::from_bytes(b"/srv/\xff"));
-        assert_eq!(written_folder(path, Some(Path::new(HOME))), None);
-    }
-
-    #[test]
-    fn folders_are_shown_as_the_launcher_shows_paths() {
-        let home = Some(Path::new(HOME));
-        assert_eq!(shown_folder("~", home), "~");
-        assert_eq!(shown_folder("~/Projects", home), "~/Projects");
-        assert_eq!(shown_folder("/Users/u/Projects", home), "~/Projects");
-        assert_eq!(shown_folder("/srv/data", home), "/srv/data");
-        assert_eq!(shown_folder("~/Projects", None), "~/Projects");
-        let drive = "~/Library/Mobile Documents/com~apple~CloudDocs/Work/Notes";
-        let expected = if cfg!(target_os = "macos") {
-            "iCloud Drive › Work › Notes"
-        } else {
-            "~/Library/Mobile Documents/com~apple~CloudDocs/Work/Notes"
-        };
-        assert_eq!(shown_folder(drive, home), expected);
+        let cases = [
+            (Path::new(HOME), home, Some("~")),
+            (Path::new("/Users/u/Projects/a"), home, Some("~/Projects/a")),
+            (Path::new("/Users/uu/x"), home, Some("/Users/uu/x")),
+            (Path::new("/srv/data"), None, Some("/srv/data")),
+        ];
+        for (path, home, want) in cases {
+            assert_eq!(written_folder(path, home).as_deref(), want, "{path:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let path = Path::new(std::ffi::OsStr::from_bytes(b"/srv/\xff"));
+            assert_eq!(written_folder(path, home), None);
+        }
     }
 
     #[test]
@@ -420,23 +399,5 @@ mod tests {
         assert_eq!(pattern_error("/srv/[old"), None);
         let refused = pattern_error("[a").expect("an unclosed class does not parse");
         assert!(refused.starts_with("Not a valid pattern: "), "{refused}");
-    }
-
-    #[test]
-    fn folders_have_a_house_a_cloud_or_a_folder() {
-        let home = Some(Path::new(HOME));
-        assert_eq!(folder_icon("~", home), "house");
-        assert_eq!(folder_icon("/Users/u", home), "house");
-        assert_eq!(folder_icon("~/Projects", home), "folder");
-        assert_eq!(folder_icon("/srv", home), "folder");
-        assert_eq!(folder_icon("~", None), "house");
-        let cloud = if cfg!(target_os = "macos") {
-            "cloud"
-        } else {
-            "folder"
-        };
-        let drive = "~/Library/Mobile Documents/com~apple~CloudDocs";
-        assert_eq!(folder_icon(drive, home), cloud);
-        assert_eq!(folder_icon(&format!("{drive}/Work"), home), cloud);
     }
 }

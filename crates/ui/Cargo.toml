@@ -48,7 +48,6 @@ tempfile.workspace = true
 # Reading the bundled fonts in tests, with no system font; the versions GPUI's text system
 # already brings.
 fontdb = { version = "0.23", default-features = false }
-ttf-parser = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW and O_NONBLOCK for plugin image files.
