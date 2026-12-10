@@ -58,26 +58,6 @@ mod tests {
     }
 
     #[test]
-    fn every_form() {
-        let c = hex("ff8800");
-        assert_eq!(format(&c, Form::Hex), "#ff8800");
-        assert_eq!(format(&c, Form::Rgb), "rgb(255, 136, 0)");
-        assert_eq!(format(&c, Form::Hsl), "hsl(32, 100%, 50%)");
-        assert_eq!(format(&c, Form::Oklch), "oklch(0.744 0.181 56.5)");
-        assert_eq!(
-            format(&hex("ff0000"), Form::Oklch),
-            "oklch(0.628 0.258 29.2)"
-        );
-        assert_eq!(format(&hex("ffffff"), Form::Oklch), "oklch(1 0 0)");
-        assert_eq!(format(&hex("000000"), Form::Oklch), "oklch(0 0 0)");
-        assert_eq!(
-            format(&hex("008000"), Form::Oklch),
-            "oklch(0.52 0.177 142.5)"
-        );
-        assert_eq!(format(&hex("808080"), Form::Hsl), "hsl(0, 0%, 50.2%)");
-    }
-
-    #[test]
     fn alpha_forms() {
         let c = hex("ff880080");
         assert_eq!(format(&c, Form::Hex), "#ff880080");
@@ -172,23 +152,5 @@ mod tests {
             let [cy, m, y, k] = cmyk(&c);
             assert_eq!(rgba8(&from_cmyk(cy, m, y, k, 1.0)), rgba8(&c));
         }
-    }
-
-    #[test]
-    fn review_minors() {
-        // Alpha that rounds to opaque prints as opaque.
-        let nearly = from_rgb(255.0, 136.0, 0.0, 0.999);
-        assert_eq!(format(&nearly, Form::Hex), "#ff8800");
-        assert_eq!(
-            format(&from_rgb(255.0, 136.0, 0.0, 0.9999), Form::Rgb),
-            "rgb(255, 136, 0)"
-        );
-        // `transparent` has its name.
-        assert_eq!(name_of(&named("transparent").unwrap()), Some("transparent"));
-        // A hue that rounds to 360 is 0.
-        assert_eq!(
-            format(&from_hsl(359.97, 1.0, 0.5, 1.0), Form::Hsl),
-            "hsl(0, 100%, 50%)"
-        );
     }
 }

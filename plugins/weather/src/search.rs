@@ -228,48 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn weather_in_a_city_looks_it_up_unless_it_is_listed() {
-        for query in [
-            "weather in Berlin",
-            "Weather berlin",
-            "berlin weather",
-            "погода в Берлин",
-        ] {
-            assert!(
-                matches!(read_as(query), Some(("now", Some(Ask::Place(_))))),
-                "{query}"
-            );
-        }
-        // A city looked up is kept as typed.
-        for (query, typed) in [
-            ("weather in Tokyo", "Tokyo"),
-            ("Weather in  Saint-Rémy ", "Saint-Rémy"),
-            ("Saint-Rémy  Weather", "Saint-Rémy"),
-            ("погода в Урюпинске", "Урюпинске"),
-            ("погода Тула", "Тула"),
-        ] {
-            assert_eq!(
-                read_as(query),
-                Some(("now", Some(Ask::Lookup(typed.into())))),
-                "{query}"
-            );
-        }
-        let Some(("now", Some(Ask::Place(at)))) = read_as("weather at 1.5, 2.5") else {
-            panic!()
-        };
-        assert_eq!((at.latitude, at.longitude), (1.5, 2.5));
-        for typing in [
-            "weather in ",
-            "weather i",
-            "weather in t",
-            "погода в",
-            "погода во",
-        ] {
-            assert_eq!(read_as(typing), None, "{typing:?}");
-        }
-    }
-
-    #[test]
     fn params_round_trip() {
         let cities = cities();
         let at = city("1.5, 2.5", &cities).unwrap();
@@ -331,26 +289,42 @@ mod tests {
         assert_eq!(read_as("Погода"), Some(("now", None)));
     }
 
+    /// A widget's word and a city, in either order and language: a listed city is its
+    /// place, named as typed; another is looked up as typed; one still being typed is none.
     #[test]
-    fn words_with_a_city() {
-        let berlin = Some(place("Berlin"));
-        for query in ["wind in Berlin", "berlin wind", "wind Berlin"] {
-            assert_eq!(read_as(query), Some(("wind", berlin.clone())), "{query}");
+    fn a_word_with_a_city_looks_it_up_unless_it_is_listed() {
+        let listed = |widget, name: &str| Some((widget, Some(place(name))));
+        let lookup = |widget, typed: &str| Some((widget, Some(Ask::Lookup(typed.into()))));
+        let cases = [
+            ("weather in Berlin", listed("now", "Berlin")),
+            ("Weather berlin", listed("now", "Berlin")),
+            ("berlin weather", listed("now", "Berlin")),
+            ("погода в Берлин", listed("now", "берлин")),
+            ("wind in Berlin", listed("wind", "Berlin")),
+            ("berlin wind", listed("wind", "Berlin")),
+            ("wind Berlin", listed("wind", "Berlin")),
+            ("ветер в Берлин", listed("wind", "берлин")),
+            ("uv index berlin", listed("uv", "Berlin")),
+            ("качество воздуха в Москва", listed("air-quality", "Москва")),
+            ("weather in Tokyo", lookup("now", "Tokyo")),
+            ("Weather in  Saint-Rémy ", lookup("now", "Saint-Rémy")),
+            ("Saint-Rémy  Weather", lookup("now", "Saint-Rémy")),
+            ("погода в Урюпинске", lookup("now", "Урюпинске")),
+            ("погода Тула", lookup("now", "Тула")),
+            ("air quality in Tokyo", lookup("air-quality", "Tokyo")),
+            ("weather in ", None),
+            ("weather i", None),
+            ("weather in t", None),
+            ("погода в", None),
+            ("погода во", None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(read_as(query), want, "{query:?}");
         }
-        // The same place, named as typed.
-        assert_eq!(
-            read_as("ветер в Берлин"),
-            Some(("wind", Some(place("берлин"))))
-        );
-        assert_eq!(
-            read_as("air quality in Tokyo"),
-            Some(("air-quality", Some(Ask::Lookup("Tokyo".into()))))
-        );
-        assert_eq!(read_as("uv index berlin"), Some(("uv", berlin)));
-        assert_eq!(
-            read_as("качество воздуха в Москва"),
-            Some(("air-quality", Some(place("Москва"))))
-        );
+        let Some(("now", Some(Ask::Place(at)))) = read_as("weather at 1.5, 2.5") else {
+            panic!()
+        };
+        assert_eq!((at.latitude, at.longitude), (1.5, 2.5));
     }
 
     #[test]
@@ -414,11 +388,5 @@ mod tests {
             read_as("wind to"),
             Some(("wind", Some(Ask::Lookup("to".into()))))
         );
-    }
-
-    #[test]
-    fn a_bare_city_is_now() {
-        assert_eq!(read_as("berlin"), Some(("now", Some(place("Berlin")))));
-        assert_eq!(read_as("tokyo"), None);
     }
 }

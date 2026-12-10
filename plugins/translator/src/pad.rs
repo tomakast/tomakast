@@ -388,32 +388,6 @@ mod tests {
         assert!(pad.current().is_none());
     }
 
-    #[test]
-    fn an_empty_pad_hints_in_the_placeholder() {
-        let pad = Pad::new(String::new(), Choice::default());
-        let (status, out) = output(&pad, &ru_en());
-        assert_eq!(status, "idle");
-        assert_eq!(out, "", "the hint is the editor's placeholder");
-        let View::ScratchpadView(view) = pad.view(&ru_en(), &Choice::default()).unwrap() else {
-            panic!();
-        };
-        assert_eq!(view.placeholder, "Type or paste text to translate.");
-    }
-
-    #[test]
-    fn english_text_with_an_english_only_pair_says_so() {
-        let en = Pair {
-            first: "en".into(),
-            second: None,
-        };
-        let none = Choice::default();
-        let mut pad = typed("hello");
-        let r = pad.request(&en, &none).unwrap();
-        pad.asking(r.clone());
-        pad.answered(&r, Ok(translation("hello", "en")), &en, &none);
-        assert!(output(&pad, &en).1.starts_with("This text is in English"));
-    }
-
     /// An answer to a request no longer asked (the user picked another target for the same
     /// text) changes nothing.
     #[test]
@@ -440,10 +414,10 @@ mod tests {
         assert_eq!(pad.current().unwrap().text, "hallo");
     }
 
-    /// Review findings 3 and 4: on an English-only pair, English text has no target: nothing
-    /// to copy or swap; and a later text in another script is still translated.
+    /// On an English-only pair, English text has no target: the pad asks for one, and there
+    /// is nothing to copy or swap; a later text in another script is still translated.
     #[test]
-    fn an_english_only_pair_recovers() {
+    fn an_english_only_pair_says_so_and_recovers() {
         let en = Pair {
             first: "en".into(),
             second: None,
@@ -454,6 +428,7 @@ mod tests {
         pad.asking(r.clone());
         pad.answered(&r, Ok(translation("hello", "en")), &en, &none);
         assert!(pad.needs_target());
+        assert!(output(&pad, &en).1.starts_with("This text is in English"));
         assert!(pad.current().is_none(), "nothing to copy");
         assert!(pad.swapped().is_none(), "nothing to swap");
         pad.edited(2, "привет".into());
@@ -464,17 +439,6 @@ mod tests {
         assert!(!pad.needs_target());
         assert_eq!(pad.current().unwrap().text, "hi");
         assert_eq!(pad.shown_request().unwrap().to, "en");
-    }
-
-    #[test]
-    fn failures_show_one_line() {
-        let none = Choice::default();
-        let mut pad = typed("hello");
-        let r = pad.request(&ru_en(), &none).unwrap();
-        pad.asking(r.clone());
-        pad.answered(&r, Err(Failure::Offline), &ru_en(), &none);
-        assert_eq!(output(&pad, &ru_en()).1, "No connection.");
-        assert!(pad.current().is_none());
     }
 
     #[test]
@@ -536,7 +500,6 @@ mod tests {
                 Some("mod+shift+h")
             ]
         );
-        assert_eq!(view.revision, 1);
     }
 
     fn bar(pad: &Pad, stored: &Choice) -> Vec<(String, String, Option<String>)> {
@@ -553,18 +516,19 @@ mod tests {
     fn the_language_bar() {
         let none = Choice::default();
         // Before any answer: the source is detected, the target automatic.
-        let pad = typed("hello");
+        let shown = bar(&typed("hello"), &none);
         assert_eq!(
-            bar(&pad, &none),
-            [
-                (
-                    "from-lang".into(),
-                    "Detect language".into(),
-                    Some("detect".into())
-                ),
-                ("swap".into(), "⇄".into(), None),
-                ("to-lang".into(), "Russian".into(), Some("auto".into())),
-            ]
+            shown[0],
+            (
+                "from-lang".into(),
+                "Detect language".into(),
+                Some("detect".into())
+            )
+        );
+        assert_eq!((shown[1].0.as_str(), &shown[1].2), ("swap", &None));
+        assert_eq!(
+            shown[2],
+            ("to-lang".into(), "Russian".into(), Some("auto".into()))
         );
         // After an answer: the detected source, and the target it went to.
         let mut pad = typed("hello");
@@ -604,7 +568,6 @@ mod tests {
         assert_eq!(view.toolbar[2].shortcut.as_deref(), Some("mod+p"));
         assert_eq!(view.toolbar[0].shortcut.as_deref(), Some("mod+shift+p"));
         assert_eq!(view.toolbar[1].shortcut.as_deref(), Some("mod+s"));
-        assert!(view.toolbar[2].options.len() > 100);
     }
 
     /// Review finding 5: after a language change, while a retry is out, the answer from

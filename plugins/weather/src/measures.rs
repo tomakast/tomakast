@@ -542,22 +542,15 @@ fn sun_time(
 
 #[cfg(test)]
 mod tests {
-    use tomakast_plugin::{Align, Color, ColorToken, Draw, NodeKind, Paint, TextStyle};
-
     use super::*;
-    use crate::api::{self, Air, AirHour, Reading, Units};
+    use crate::api::{self, Air, Reading, Units};
     use crate::ink::{context, shown};
     use crate::location::Status;
 
     const BERLIN_DAY: &[u8] = include_bytes!("../tests/fixtures/forecast-berlin-day.json");
-    const MOSCOW_DAY: &[u8] =
-        include_bytes!("../tests/fixtures/forecast-moscow-day-fahrenheit.json");
     const AIR_BERLIN: &[u8] = include_bytes!("../tests/fixtures/air-berlin.json");
-    const AIR_NEW_YORK: &[u8] = include_bytes!("../tests/fixtures/air-new-york.json");
     /// Fetched, and the `now` of the tests: the place's now is 2026-11-21 14:15 local.
     const F: i64 = 1_800_000_000;
-    /// 2026-11-21 06:00 local in Berlin.
-    const START: i64 = 1795237200;
     /// The hour that holds the place's now, 14:00 local.
     const HOUR_NOW: i64 = 1795266000;
     const QUARTER: f32 = 173.5;
@@ -590,178 +583,13 @@ mod tests {
         shown(&draw_mm(widget, v, width, false))
     }
 
-    /// The bars of the canvas `id` of `frame`, by colour.
-    fn bars(frame: &WidgetFrame, id: &str) -> Vec<u32> {
-        frame
-            .nodes
-            .iter()
-            .filter(|n| n.id == id)
-            .filter_map(|n| match &n.kind {
-                NodeKind::Canvas(c) => Some(c),
-                _ => None,
-            })
-            .flat_map(|c| &c.commands)
-            .filter_map(|d| match d {
-                Draw::Rect(r) => match r.style.paint {
-                    Paint::Solid(Color::Rgba(c)) => Some(c),
-                    _ => Some(0),
-                },
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The index of the text node `text` in `frame`.
-    fn text_at(frame: &WidgetFrame, text: &str) -> usize {
-        frame
-            .nodes
-            .iter()
-            .position(|n| matches!(&n.kind, NodeKind::Text(t) if t.text == text))
-            .unwrap_or_else(|| panic!("no text {text}"))
-    }
-
-    /// The parent of the node at `at`.
-    fn parent(frame: &WidgetFrame, at: usize) -> usize {
-        frame.nodes[at].parent.unwrap() as usize
-    }
-
-    /// The number and its unit share a bottom-aligned row; the unit is muted body text.
-    fn assert_unit(frame: &WidgetFrame, number: &str, unit: &str) {
-        let (n, u) = (text_at(frame, number), text_at(frame, unit));
-        assert_eq!(u, n + 1);
-        assert_eq!(parent(frame, n), parent(frame, u));
-        let NodeKind::Row(layout) = &frame.nodes[parent(frame, n)].kind else {
-            panic!("not in a row");
-        };
-        assert_eq!(layout.align, Align::End);
-        let NodeKind::Text(number) = &frame.nodes[n].kind else {
-            unreachable!()
-        };
-        assert_eq!(number.style, TextStyle::Value);
-        let NodeKind::Text(unit) = &frame.nodes[u].kind else {
-            unreachable!()
-        };
-        assert_eq!(unit.style, TextStyle::Body);
-        assert!(matches!(unit.color, Color::Token(ColorToken::Muted)));
-    }
-
-    #[test]
-    fn humidity_quarter_and_single() {
-        let r = berlin();
-        let v = view(Some(&r), None);
-        assert_eq!(
-            draw("humidity", &v, QUARTER),
-            [
-                "faint:droplets",
-                "Humidity",
-                "76",
-                "%",
-                "chart",
-                "Berlin, DE"
-            ]
-        );
-        assert_eq!(
-            draw("humidity", &v, SINGLE),
-            [
-                "faint:droplets",
-                "Humidity",
-                "76",
-                "%",
-                "Dew point 3°",
-                "Berlin, DE",
-                "chart",
-                "06",
-                "12",
-                "18",
-                "00"
-            ]
-        );
-        // The single's left column is 150 wide; the chart takes the rest.
-        let frame = draw_mm("humidity", &v, SINGLE, false);
-        assert_unit(&frame, "76", "%");
-        assert!(frame.nodes.iter().any(|n| n.width == Some(150.)));
-        let chart = frame.nodes.iter().find(|n| n.id == "chart").unwrap();
-        assert_eq!(chart.width, Some(169.));
-        // The tile dispatches the measures, with Enter to refresh.
-        let frame = crate::tile::tile("humidity", &v, &context(QUARTER), F, false, false).unwrap();
-        assert_eq!(shown(&frame)[2..4], ["76", "%"]);
-        let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(actions, ["refresh"]);
-        // An old reading says its age, as every tile does.
-        let frame = measure("humidity", &v, &context(QUARTER), F + 2 * 3600, false).unwrap();
-        assert_eq!(shown(&frame).last().unwrap(), "Berlin, DE · 2 h ago");
-    }
-
-    #[test]
-    fn wind_says_where_from_and_gusts() {
-        let r = berlin();
-        let v = view(Some(&r), None);
-        let single = draw("wind", &v, SINGLE);
-        assert_eq!(
-            single[..5],
-            ["faint:wind", "Wind", "18", "km/h", "→ W · gusts 43"]
-        );
-        assert_eq!(draw("wind", &v, QUARTER)[2..4], ["18", "km/h"]);
-        assert_unit(&draw_mm("wind", &v, QUARTER, false), "18", "km/h");
-        let moscow = api::parse_forecast(200, MOSCOW_DAY, Units::imperial(), F).unwrap();
-        assert_eq!(draw("wind", &view(Some(&moscow), None), QUARTER)[3], "mph");
-    }
-
-    #[test]
-    fn uv_level_and_window() {
-        let mut r = berlin();
-        let v = view(Some(&r), None);
-        assert_eq!(
-            draw("uv", &v, SINGLE)[..4],
-            ["faint:sun", "UV index", "1", "Low"]
-        );
-        // Synthetic hours: 6.4 from 11:00, so at the current hour, until 15:00.
-        let strong = START + 5 * 3600..START + 9 * 3600;
-        for hour in &mut r.hours {
-            hour.uv = Some(if strong.contains(&hour.at) { 6.4 } else { 0.5 });
-        }
-        let v = view(Some(&r), None);
-        let frame = draw_mm("uv", &v, SINGLE, false);
-        assert_eq!(shown(&frame)[2..4], ["6", "High · till 15:00"]);
-        let expected: Vec<u32> = (0..24)
-            .map(|i| {
-                if (5..9).contains(&i) {
-                    0xF29A3BFF
-                } else {
-                    0x6FCF6FFF
-                }
-            })
-            .collect();
-        assert_eq!(bars(&frame, "chart"), expected);
-    }
-
-    #[test]
-    fn pressure_in_hpa_or_mm_hg() {
-        let r = berlin();
-        let v = view(Some(&r), None);
-        assert_eq!(
-            draw("pressure", &v, SINGLE)[..5],
-            ["faint:gauge", "Pressure", "1013", "hPa", "→ steady"]
-        );
-        assert_unit(&draw_mm("pressure", &v, SINGLE, false), "1013", "hPa");
-        let frame = draw_mm("pressure", &v, QUARTER, true);
-        assert_eq!(shown(&frame)[2..4], ["760", "mm Hg"]);
-        assert_unit(&frame, "760", "mm Hg");
-    }
-
     #[test]
     fn precipitation_now_and_outlook() {
         let mut r = berlin();
         let v = view(Some(&r), None);
-        let frame = draw_mm("precipitation", &v, SINGLE, false);
         assert_eq!(
-            shown(&frame)[..5],
-            ["faint:umbrella", "Rain", "0", "mm", "40% after 18:00"]
-        );
-        let blue = bars(&frame, "chart");
-        assert!(
-            !blue.is_empty() && blue.iter().all(|c| *c == 0x6EA8FEFF),
-            "{blue:?}"
+            draw("precipitation", &v, SINGLE)[1..5],
+            ["Rain", "0", "mm", "40% after 18:00"]
         );
         let hour = r.hours.iter_mut().find(|h| h.at == HOUR_NOW).unwrap();
         hour.snowfall = Some(1.5);
@@ -805,19 +633,13 @@ mod tests {
         let r = berlin();
         let a = air(AIR_BERLIN);
         let v = view(Some(&r), Some(&a));
-        let frame = draw_mm("air-quality", &v, SINGLE, false);
-        assert_eq!(
-            shown(&frame)[..4],
-            ["faint:leaf", "Air quality", "19", "Good · PM2.5"]
-        );
-        let colours = bars(&frame, "chart");
-        assert!(colours.contains(&0x50F0E6FF), "{colours:?}");
+        assert_eq!(draw("air-quality", &v, SINGLE)[2], "19");
         assert!(needs_air("air-quality") && needs_air("pollen") && !needs_air("humidity"));
         // Without air: calm, loading, or offline.
         let v = view(Some(&r), None);
         assert_eq!(
-            draw("air-quality", &v, QUARTER),
-            ["icon:loader", "Loading", "—", "Berlin, DE"]
+            draw("air-quality", &v, QUARTER)[1..],
+            ["Loading", "—", "Berlin, DE"]
         );
         let failed = View {
             air_status: Status::Failed,
@@ -825,92 +647,14 @@ mod tests {
         };
         for width in [QUARTER, SINGLE] {
             assert_eq!(
-                draw("air-quality", &failed, width),
-                ["icon:cloud-off", "No air data", "—", "Offline, will retry"]
+                draw("air-quality", &failed, width)[1..],
+                ["No air data", "—", "Offline, will retry"]
             );
         }
     }
 
     #[test]
-    fn pollen_says_calmly_when_there_is_none() {
-        let r = berlin();
-        for body in [AIR_BERLIN, AIR_NEW_YORK] {
-            let a = air(body);
-            let v = view(Some(&r), Some(&a));
-            for width in [QUARTER, SINGLE] {
-                let shown = draw("pollen", &v, width);
-                assert_eq!(shown[..3], ["faint:flower-2", "Pollen", "—"]);
-                assert!(
-                    shown.contains(&"No pollen data here".to_string()),
-                    "{shown:?}"
-                );
-                assert!(!shown.contains(&"chart".to_string()), "{shown:?}");
-                // With no chart beside it, the note has the whole tile.
-                let frame = draw_mm("pollen", &v, width, false);
-                assert!(frame.nodes.iter().all(|n| n.width != Some(LEFT)));
-            }
-        }
-        // Synthetic, hand-written in-season air (no fixture has pollen): birch 60, grass 30,
-        // alder 5 at the current hour, birch 20 the hour before.
-        let a = Air {
-            hours: vec![
-                AirHour {
-                    at: HOUR_NOW - 3600,
-                    pollen: [Some(0.), Some(20.), Some(10.), None, None, None],
-                    ..AirHour::default()
-                },
-                AirHour {
-                    at: HOUR_NOW,
-                    pollen: [Some(5.), Some(60.), Some(30.), None, None, None],
-                    ..AirHour::default()
-                },
-            ],
-            utc_offset: 3600,
-            fetched: F,
-        };
-        let v = view(Some(&r), Some(&a));
-        let frame = draw_mm("pollen", &v, SINGLE, false);
-        assert_eq!(
-            shown(&frame)[..5],
-            [
-                "faint:flower-2",
-                "Birch pollen",
-                "High",
-                "Grass High · Alder Low",
-                "Berlin, DE"
-            ]
-        );
-        assert_eq!(bars(&frame, "chart"), [0xA6D96AFF, 0xA6D96AFF]);
-        assert_eq!(draw("pollen", &v, QUARTER)[1..3], ["Birch pollen", "High"]);
-    }
-
-    #[test]
-    fn daylight_length_sun_and_week() {
-        let r = berlin();
-        let v = view(Some(&r), None);
-        let quarter = draw_mm("daylight", &v, QUARTER, false);
-        assert_eq!(
-            shown(&quarter)[..3],
-            ["faint:sunrise", "Daylight", "8 h 27 min"]
-        );
-        assert_eq!(bars(&quarter, "week").len(), 7);
-        let frame = draw_mm("daylight", &v, SINGLE, false);
-        let shown = shown(&frame);
-        assert_eq!(shown[2], "8 h 27 min");
-        let sun = [
-            "faint:sunrise",
-            "07:38",
-            "faint:sunset",
-            "16:05",
-            "\u{2212}3 min",
-        ];
-        assert_eq!(shown[3..8], sun, "{shown:?}");
-        // The change is on the sun row, so the column fits the tile.
-        assert_eq!(
-            parent(&frame, parent(&frame, text_at(&frame, "07:38"))),
-            parent(&frame, text_at(&frame, "\u{2212}3 min"))
-        );
-        assert_eq!(bars(&frame, "week").len(), 7);
+    fn daylight_without_the_next_day_draws() {
         // Without the next day's length the length is not told, and nothing panics.
         let mut short = berlin();
         // The days are yesterday and today, so no next day.

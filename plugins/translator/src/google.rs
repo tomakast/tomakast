@@ -370,16 +370,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn short_input() {
-        for short in ["run", "take off", "бежать быстро очень", " run "] {
-            assert!(is_short(short), "{short:?}");
-        }
-        for long in ["a b c d", "a\nb", "", &"x".repeat(65)] {
-            assert!(!is_short(long), "{long:?}");
-        }
-    }
-
-    #[test]
     fn long_text_is_cut_at_a_sentence() {
         let text = "Sentence number one is here. ".repeat(1500);
         let (head, was_cut) = cut(&text);

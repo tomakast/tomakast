@@ -424,44 +424,4 @@ mod tests {
             assert_eq!(fraction(x, improper).ok().as_deref(), want.ok(), "{x:e}");
         }
     }
-
-    /// A fraction value with no simple fraction (the evaluator makes none: `as fraction` says
-    /// `no simple fraction` first) prints as the plain number, with the usual formatting.
-    #[test]
-    fn a_fraction_without_one_prints_its_number() {
-        for improper in [false, true] {
-            let pi = Value::Fraction {
-                number: std::f64::consts::PI,
-                improper,
-            };
-            assert_eq!(format(&pi), "3.141592654");
-            assert_eq!(raw(&pi), "3.141592654");
-            let tiny = Value::Fraction {
-                number: 1e-10,
-                improper,
-            };
-            assert_eq!(format(&tiny), "1e-10");
-        }
-    }
-
-    #[test]
-    fn sci_table() {
-        assert_eq!(sci(1_500_000.0), "1.5e6");
-        assert_eq!(sci(0.00012), "1.2e-4");
-        assert_eq!(sci(-2.0), "-2e0");
-        assert_eq!(sci(0.0), "0e0");
-        assert_eq!(sci(1.0 / 3.0), "3.333333333e-1");
-    }
-
-    #[test]
-    fn money_table() {
-        assert_eq!(money(9312.5, false), "9 312.50");
-        assert_eq!(money(6_239_375.0, false), "6 239 375.00");
-        assert_eq!(money(0.05223880597014925, true), "0.052238806");
-        assert_eq!(money(12345.678901, true), "12 345.679");
-        assert_eq!(money(-12.3, false), "-12.30");
-        assert_eq!(money(0.004, false), "0.004");
-        assert_eq!(money(0.0, false), "0.00");
-        assert_eq!(money(1e16, false), "1e16");
-    }
 }

@@ -596,10 +596,15 @@ mod tests {
         });
         let due = || rates::with(|feeds| feeds.due_at(now, false));
         assert!(!due().crypto);
-        sheet_pad("0", "2 + 2").unwrap();
-        assert!(!due().crypto);
-        sheet_pad("0", "1 btc in usd").unwrap();
-        assert!(due().crypto);
+        // In order: neither plain math nor a fiat conversion makes crypto wanted.
+        for (sheet, crypto_due) in [
+            ("2 + 2", false),
+            ("100 usd in rub", false),
+            ("1 btc in usd", true),
+        ] {
+            sheet_pad("0", sheet).unwrap();
+            assert_eq!(due().crypto, crypto_due, "after {sheet:?}");
+        }
     }
 
     /// Copying a route's tile before its answer came copies nothing, and says so.

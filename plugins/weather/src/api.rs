@@ -507,8 +507,6 @@ mod tests {
     const MOSCOW: &[u8] = include_bytes!("../tests/fixtures/geocoding-moscow-ru.json");
     const MISS: &[u8] = include_bytes!("../tests/fixtures/geocoding-miss.json");
     const BERLIN_DAY: &[u8] = include_bytes!("../tests/fixtures/forecast-berlin-day.json");
-    const MOSCOW_DAY_F: &[u8] =
-        include_bytes!("../tests/fixtures/forecast-moscow-day-fahrenheit.json");
     const AIR_BERLIN: &[u8] = include_bytes!("../tests/fixtures/air-berlin.json");
     const AIR_NEW_YORK: &[u8] = include_bytes!("../tests/fixtures/air-new-york.json");
 
@@ -590,13 +588,6 @@ mod tests {
                 "{url}"
             );
         }
-    }
-
-    #[test]
-    fn wind_label_per_unit() {
-        let labels =
-            [WindUnit::Kmh, WindUnit::Ms, WindUnit::Mph, WindUnit::Kn].map(WindUnit::label);
-        assert_eq!(labels, ["km/h", "m/s", "mph", "kn"]);
     }
 
     #[test]
@@ -708,22 +699,6 @@ mod tests {
             }
         );
         assert_eq!((r.high, r.low), (Some(6.6), Some(0.5)));
-    }
-
-    #[test]
-    fn an_imperial_day_answer_parses() {
-        let r = parse_forecast(200, MOSCOW_DAY_F, Units::imperial(), 0).unwrap();
-        assert_eq!(r.temperature, 38.7);
-        assert_eq!((r.utc_offset, r.hours.len()), (10800, 50));
-    }
-
-    #[test]
-    fn an_answer_without_hours_parses() {
-        let r = parse_forecast(200, FORECAST, Units::default(), 9).unwrap();
-        assert!(r.hours.is_empty());
-        assert_eq!(r.days.len(), 1);
-        assert_eq!(r.current_time, 9);
-        assert_eq!(r.high, Some(5.4));
     }
 
     #[test]

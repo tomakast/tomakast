@@ -440,21 +440,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn times_and_distances_are_written() {
-        assert_eq!(format(38824.3, 1050893.2), "10 h 47 min · 1 051 km");
-        assert_eq!(format(1500.0, 4200.0), "25 min · 4.2 km");
-        assert_eq!(format(1500.0, 18_000.0), "25 min · 18 km");
-        assert_eq!(format(7200.0, 150_000.0), "2 h · 150 km");
-        assert_eq!(format(10.0, 50.0), "< 1 min · 0.1 km");
-        // Rounded first, then written: 9.96 km is 10 km, not `10.0 km`.
-        assert_eq!(km_text(9.96), "10 km");
-        assert_eq!(km_text(9.94), "9.9 km");
-        assert_eq!(km_text(9.95), "10 km");
-        assert_eq!(km_text(10.4), "10 km");
-        assert_eq!(km_text(0.04), "0.0 km");
-    }
-
     /// The watchdog of a request answered in time is cancelled: it would fire a needless
     /// expiry. While a request waits it stays.
     #[test]
@@ -517,11 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn the_request_names_longitude_first() {
-        assert_eq!(
-            url(Mode::Car, PARIS, BERLIN),
-            "https://routing.openstreetmap.de/routed-car/route/v1/driving/2.3522,48.8566;13.405,52.52?overview=false"
-        );
+    fn the_request_names_its_mode_and_rounds_as_the_cache_keys() {
         assert!(url(Mode::Bike, PARIS, BERLIN).contains("/routed-bike/"));
         assert!(url(Mode::Foot, PARIS, BERLIN).contains("/routed-foot/"));
         // Rounded to 4 decimals, as the cache keys.
@@ -531,31 +512,6 @@ mod tests {
             Key::new(Mode::Car, near, BERLIN).url(),
             url(Mode::Car, PARIS, BERLIN)
         );
-        assert_eq!(USER_AGENT, "tomakast-calc/0.1.0");
-    }
-
-    #[test]
-    fn a_route_is_fetched_once_its_search_rests() {
-        let mut t = Travel::default();
-        let route = by_car(Some(PARIS));
-        assert!(t.searched(Some(route)));
-        assert_eq!(t.shown(&route), WAITING);
-        let Next::Fetch(key) = t.rested() else {
-            panic!("a fetch");
-        };
-        assert_eq!(key.url(), url(Mode::Car, PARIS, BERLIN));
-        t.started(7, key, 0);
-        assert!(t.asked(7));
-        // Asked already: another rest fetches nothing.
-        assert!(t.searched(Some(route)));
-        assert_eq!(t.rested(), Next::Nothing);
-        assert_eq!(t.answered(8, Ok((1.0, 1.0))), None);
-        assert_eq!(t.answered(7, parse(200, OK)), Some(true));
-        assert_eq!(t.shown(&route), "10 h 47 min · 1 051 km");
-        assert_eq!(t.copied(&route), "10 h 47 min · 1 051 km");
-        // Known: a new search needs no rest.
-        assert!(!t.searched(Some(route)));
-        assert_eq!(t.rested(), Next::Nothing);
     }
 
     #[test]

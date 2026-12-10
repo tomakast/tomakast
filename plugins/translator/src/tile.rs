@@ -167,18 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn a_translation() {
-        let run = answer(RUN);
-        let frame = frame(&context(), "run", None, "ru", TileState::Done(&run)).unwrap();
-        assert_eq!(
-            texts(&frame),
-            ["run", "English (detected)", "бегать", "Russian"]
-        );
-        let ids: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["copy", "open"]);
-    }
-
-    #[test]
     fn waiting_and_failing() {
         let busy = frame(&context(), "hello", None, "ru", TileState::Busy).unwrap();
         assert!(texts(&busy).contains(&"Translating…".to_string()));

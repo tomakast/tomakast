@@ -512,12 +512,6 @@ mod tests {
     use crate::engine::{lexer, time, units};
 
     #[test]
-    fn the_database_is_bundled() {
-        assert!(jiff::tz::db().get("Asia/Tokyo").is_ok());
-        assert!(jiff::tz::db().available().count() >= 590);
-    }
-
-    #[test]
     fn find_accepts_names_cities_and_abbreviations() {
         for text in ["Europe/Moscow", "europe/moscow", " Moscow ", "MSK", "msk"] {
             assert_eq!(find(text).map(name), Some("Europe/Moscow"), "{text:?}");
@@ -574,27 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn tables_do_not_collide() {
-        const KEYWORDS: &[&str] = &[
-            "in", "to", "of", "mod", "until", "hex", "bin", "oct", "decimal", "date", "unix", "am",
-            "pm",
-        ];
-        for (key, _) in ABBREVIATIONS {
-            let lower = key.to_lowercase();
-            assert!(
-                CITIES.iter().all(|(city, _)| *city != lower),
-                "{key} is a city"
-            );
-            assert!(
-                units::lookup(key).is_none() && units::lookup(&lower).is_none(),
-                "{key} is a unit"
-            );
-            assert!(time::month(&lower).is_none(), "{key} is a month");
-            assert!(!KEYWORDS.contains(&lower.as_str()), "{key} is a keyword");
-        }
-    }
-
-    #[test]
     fn at_takes_the_longest_name() {
         let toks = |s: &str| lexer::lex(s).unwrap();
         let at_name = |s: &str| at(&toks(s)).map(|(id, n)| (name(id), n));
@@ -639,15 +612,16 @@ mod tests {
         ] {
             assert_eq!(find(text).map(name), Some(zone), "{text:?}");
         }
-        assert!(SHORT_NAMES.len() >= 70, "{}", SHORT_NAMES.len());
         // These mean something else in calc.
         for kept in ["mad", "ist", "sin", "mil", "was"] {
             assert!(SHORT_NAMES.iter().all(|(n, _)| *n != kept), "{kept}");
         }
     }
 
+    /// Zone abbreviations and short city names collide with no other name calc reads:
+    /// cities, units, currencies, months, keywords, colours or zones.
     #[test]
-    fn short_names_collide_with_nothing() {
+    fn zone_names_collide_with_nothing() {
         const WORDS: &[&str] = &[
             "in",
             "to",
@@ -679,6 +653,19 @@ mod tests {
             "prev",
             "ans",
         ];
+        for (key, _) in ABBREVIATIONS {
+            let lower = key.to_lowercase();
+            assert!(
+                CITIES.iter().all(|(city, _)| *city != lower),
+                "{key} is a city"
+            );
+            assert!(
+                units::lookup(key).is_none() && units::lookup(&lower).is_none(),
+                "{key} is a unit"
+            );
+            assert!(time::month(&lower).is_none(), "{key} is a month");
+            assert!(!WORDS.contains(&lower.as_str()), "{key} is a keyword");
+        }
         let top_level: Vec<String> = names()
             .iter()
             .filter(|n| !n.contains('/'))

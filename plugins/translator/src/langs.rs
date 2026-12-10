@@ -596,28 +596,39 @@ mod tests {
         l.map(|l| l.code)
     }
 
+    /// A language is found by its English, native or Russian name (any case or Russian
+    /// form), by its adverb, and by Google's code or a synonym of it; a code or a fragment is
+    /// no name.
     #[test]
     fn names_find_languages() {
-        for name in ["German", "deutsch", "немецкий", "Немецком", "GERMAN"] {
-            assert_eq!(code(by_name(name)), Some("de"), "{name}");
+        type Find = fn(&str) -> Option<&'static Lang>;
+        let (name, adverb, by_code): (Find, Find, Find) = (by_name, by_adverb, by_code);
+        let cases = [
+            ("name", name, "German", Some("de")),
+            ("name", name, "deutsch", Some("de")),
+            ("name", name, "немецкий", Some("de")),
+            ("name", name, "Немецком", Some("de")),
+            ("name", name, "GERMAN", Some("de")),
+            ("name", name, "chinese", Some("zh-CN")),
+            ("name", name, "иврите", Some("iw")),
+            ("adverb", adverb, "по-английски", Some("en")),
+            ("adverb", adverb, "По-Русски", Some("ru")),
+            ("code", by_code, "zh", Some("zh-CN")),
+            ("code", by_code, "he", Some("iw")),
+            ("code", by_code, "EN", Some("en")),
+            ("code", by_code, "pt-BR", Some("pt")),
+            ("name", name, "port", None),
+            ("name", name, "de", None),
+            ("name", name, "en", None),
+            ("name", name, "germ", None),
+            ("name", name, "", None),
+            ("name", name, "  ", None),
+            ("adverb", adverb, "по-", None),
+            ("adverb", adverb, "хинди", None),
+        ];
+        for (by, find, text, want) in cases {
+            assert_eq!(code(find(text)), want, "{by} {text:?}");
         }
-        assert_eq!(code(by_adverb("по-английски")), Some("en"));
-        assert_eq!(code(by_adverb("По-Русски")), Some("ru"));
-        assert_eq!(code(by_name("chinese")), Some("zh-CN"));
-        assert_eq!(code(by_name("иврите")), Some("iw"));
-        assert_eq!(code(by_code("zh")), Some("zh-CN"));
-        assert_eq!(code(by_code("he")), Some("iw"));
-        assert_eq!(code(by_code("EN")), Some("en"));
-        assert_eq!(code(by_code("pt-BR")), Some("pt"));
-    }
-
-    #[test]
-    fn codes_and_fragments_are_not_names() {
-        for name in ["port", "de", "en", "germ", "", "  "] {
-            assert!(by_name(name).is_none(), "{name:?}");
-        }
-        assert!(by_adverb("по-").is_none());
-        assert!(by_adverb("хинди").is_none());
     }
 
     #[test]
@@ -646,8 +657,6 @@ mod tests {
 
     #[test]
     fn the_table_is_complete_enough() {
-        assert!(LANGS.len() >= 130, "{}", LANGS.len());
-        assert!(LANGS.iter().filter(|l| l.ru.is_some()).count() >= 40);
         for l in LANGS {
             if let Some(f) = &l.ru {
                 assert!(

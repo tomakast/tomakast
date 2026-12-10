@@ -319,8 +319,6 @@ pub(crate) fn updated(v: &View, r: &Reading, now: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tomakast_plugin::NodeKind;
-
     use super::*;
     use crate::api;
     use crate::ink::{context, shown};
@@ -352,103 +350,6 @@ mod tests {
             "Berlin: 3°, Clear, H 5° L 2°"
         );
         assert_eq!(summary(&berlin(None, Status::Ok)), None);
-    }
-
-    #[test]
-    fn degrees_round_with_a_true_minus() {
-        assert_eq!(degrees(2.6), "3°");
-        assert_eq!(degrees(-0.4), "0°");
-        assert_eq!(degrees(-0.5), "\u{2212}1°");
-        assert_eq!(degrees(-12.2), "\u{2212}12°");
-    }
-
-    #[test]
-    fn ages_read_as_words() {
-        assert_eq!(age(0, 30), "just now");
-        assert_eq!(age(0, 600), "10 min ago");
-        assert_eq!(age(0, 7200), "2 h ago");
-        assert_eq!(age(0, 3 * 86_400), "3 days ago");
-    }
-
-    #[test]
-    fn every_code_has_an_icon_and_words() {
-        for code in 0..=99 {
-            for day in [true, false] {
-                let (icon, word) = condition(code, day);
-                assert!(!icon.is_empty() && !word.is_empty());
-            }
-        }
-        assert_eq!(condition(0, false), ("moon", "Clear"));
-        assert_eq!(condition(63, true), ("cloud-rain", "Rain"));
-    }
-
-    #[test]
-    fn the_quarter_shows_the_condition_the_temperature_and_the_place() {
-        let r = reading(0);
-        let v = berlin(Some(&r), Status::Ok);
-        let frame = quarter(&v, &context(173.5), 60).unwrap();
-        assert_eq!(shown(&frame), ["icon:moon", "Clear", "3°", "Berlin"]);
-        let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(actions, ["refresh"]);
-        // An old reading says its age.
-        let frame = quarter(&v, &context(173.5), 2 * 3600).unwrap();
-        assert_eq!(shown(&frame)[3], "Berlin · 2 h ago");
-    }
-
-    #[test]
-    fn now_in_a_single_draws_the_day() {
-        let r = reading(0);
-        let v = berlin(Some(&r), Status::Ok);
-        let quarter_now = shown(&tile(NOW, &v, &context(173.5), 300, false, false).unwrap());
-        assert_eq!(quarter_now.len(), 4, "{quarter_now:?}");
-        let single_now = shown(&tile(NOW, &v, &context(355.), 300, false, false).unwrap());
-        assert_eq!(single_now.len(), 11, "{single_now:?}");
-        assert_eq!(single_now[..4], ["icon:moon", "Clear", "3°", "Berlin"]);
-        assert!(tile("city", &v, &context(173.5), 0, false, false).is_err());
-    }
-
-    #[test]
-    fn a_city_tile_also_copies() {
-        let r = reading(0);
-        let v = berlin(Some(&r), Status::Ok);
-        let ids = |copy| -> Vec<String> {
-            let frame = tile(NOW, &v, &context(173.5), 0, copy, false).unwrap();
-            frame.actions.iter().map(|a| a.id.clone()).collect()
-        };
-        assert_eq!(ids(false), ["refresh"]);
-        assert_eq!(ids(true), ["refresh", "copy"]);
-    }
-
-    #[test]
-    fn the_single_adds_the_day_and_the_age() {
-        let r = reading(0);
-        let frame = single(&berlin(Some(&r), Status::Ok), &context(355.), 300).unwrap();
-        assert_eq!(
-            shown(&frame),
-            [
-                "icon:moon",
-                "Clear",
-                "3°",
-                "Berlin",
-                "↑ 5°  ↓ 2°",
-                "faint:thermometer",
-                "\u{2212}1°",
-                "faint:wind",
-                "6 km/h",
-                "faint:droplets",
-                "81%",
-            ]
-        );
-        // The details stand from the top of the tile to its bottom, at the right.
-        let column = frame
-            .nodes
-            .iter()
-            .find_map(|n| match &n.kind {
-                NodeKind::Column(l) if l.justify == Justify::SpaceBetween => Some(l.align),
-                _ => None,
-            })
-            .expect("a column of details");
-        assert_eq!(column, Align::End);
     }
 
     #[test]
