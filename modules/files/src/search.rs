@@ -1235,9 +1235,23 @@ mod tests {
         let raw = tmp
             .path()
             .join(std::ffi::OsStr::from_bytes(b"caf\xe9\xff report.txt"));
-        touch(&raw);
-        touch(&tmp.path().join("other.txt"));
-        let idx = index_of(tmp.path());
+        let other = tmp.path().join("other.txt");
+        touch(&other);
+        #[cfg(not(target_os = "macos"))]
+        let idx = {
+            touch(&raw);
+            index_of(tmp.path())
+        };
+        // APFS refuses a name that is not UTF-8 (EILSEQ), so no walk finds one there: the
+        // entry goes into the index as a walk of another disk (one formatted otherwise,
+        // a network share) would add it.
+        #[cfg(target_os = "macos")]
+        let idx = {
+            let mut idx = index_of(tmp.path());
+            let meta = crate::index::Meta::of(&fs::metadata(&other).unwrap());
+            idx.insert_found(&[(raw.clone(), meta)]);
+            idx
+        };
         let sig = Sig::new(tmp.path());
         // Found through its lossy text, opened by its real bytes.
         assert_eq!(top(&idx, "caf report", &sig), raw);
