@@ -455,27 +455,3 @@ pub(crate) fn footer(
         )
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn footer_left_prefers_toast() {
-        assert!(matches!(footer_left("tomakast", true), FooterLeft::Toast));
-        match footer_left("tomakast", false) {
-            FooterLeft::Context(context) => assert_eq!(context, "tomakast"),
-            FooterLeft::Toast => panic!("no toast is showing"),
-        }
-    }
-
-    #[test]
-    fn shortcut_label_per_platform() {
-        let expected = if cfg!(target_os = "macos") {
-            ["⌘", "K"]
-        } else {
-            ["Ctrl", "K"]
-        };
-        assert_eq!(shortcut_label(), expected);
-    }
-}

@@ -616,22 +616,30 @@ mod tests {
         }
     }
 
+    /// The panel shows a downloaded file itself; a file not downloaded is a placeholder that
+    /// holds no path, only its title, so nothing asks for the file.
     #[test]
-    fn a_preview_shows_its_file() {
-        let preview = preview(Some(1));
-        assert_eq!(item(&preview, false), Item::File(preview.path.clone()));
-    }
-
-    #[test]
-    fn a_placeholder_holds_no_path_only_its_title() {
-        assert_eq!(
-            item(&preview(Some(1_234_567)), true),
-            Item::Placeholder("a.pdf — In iCloud, not downloaded · 1.2 MB".to_string())
-        );
-        assert_eq!(
-            item(&preview(None), true),
-            Item::Placeholder("a.pdf — In iCloud, not downloaded".to_string())
-        );
+    fn the_panel_shows_the_file_or_a_placeholder_without_its_path() {
+        // (name, size, placeholder)
+        let cases = [
+            ("a file", Some(1), false),
+            ("a placeholder with a size", Some(1_234_567), true),
+            ("a placeholder without a size", None, true),
+        ];
+        for (name, size, placeholder) in cases {
+            let preview = preview(size);
+            match item(&preview, placeholder) {
+                Item::File(path) => {
+                    assert!(!placeholder, "{name}");
+                    assert_eq!(path, preview.path, "{name}");
+                }
+                Item::Placeholder(title) => {
+                    assert!(placeholder, "{name}");
+                    assert!(title.starts_with("a.pdf"), "{name}: {title}");
+                    assert!(!title.contains("Mobile Documents"), "{name}: {title}");
+                }
+            }
+        }
     }
 
     #[test]

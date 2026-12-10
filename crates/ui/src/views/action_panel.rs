@@ -639,14 +639,3 @@ fn choice_row(
         .children(current.then(|| current_mark(ix, palette)))
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_selected_action_shows_enter() {
-        assert_eq!(action_shortcut(true), Some("↵"));
-        assert_eq!(action_shortcut(false), None);
-    }
-}

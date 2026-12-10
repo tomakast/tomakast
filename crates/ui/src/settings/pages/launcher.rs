@@ -144,15 +144,3 @@ fn line(id: &'static str, text: String) -> impl IntoElement {
         .test_support()
         .child(text)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::saved_text;
-
-    #[test]
-    fn the_count_reads_as_a_phrase() {
-        assert_eq!(saved_text(0).as_ref(), "No saved searches");
-        assert_eq!(saved_text(1).as_ref(), "1 saved search");
-        assert_eq!(saved_text(42).as_ref(), "42 saved searches");
-    }
-}

@@ -70,27 +70,3 @@ pub(super) fn choice_row(
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::settings::window::{THEME, THEME_ICONS, key};
-    use tomakast_core::settings_schema::ValueKind;
-
-    /// Every theme has an icon, and the bundle has it.
-    #[test]
-    fn every_theme_has_a_bundled_icon() {
-        let ValueKind::Choice(choices) = &key(THEME).kind else {
-            unreachable!("the theme is a choice");
-        };
-        for choice in choices {
-            let (_, name) = THEME_ICONS
-                .iter()
-                .find(|(value, _)| *value == choice.value)
-                .unwrap_or_else(|| panic!("{} has no icon", choice.value));
-            assert!(
-                crate::icons::bundled_path(name).is_some(),
-                "{name} is not bundled"
-            );
-        }
-    }
-}

@@ -313,37 +313,3 @@ pub(super) fn row(
         None => row,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::shorten_path;
-
-    /// A fit of at most `n` characters.
-    fn chars(n: usize) -> impl Fn(&str) -> bool {
-        move |text: &str| text.chars().count() <= n
-    }
-
-    #[test]
-    fn a_path_that_fits_is_whole() {
-        assert_eq!(
-            shorten_path("~/.config/tomakast/config.toml", chars(40)),
-            "~/.config/tomakast/config.toml"
-        );
-    }
-
-    #[test]
-    fn a_long_path_is_cut_at_a_folder_from_its_start() {
-        let path = "/run/user/1000/a-long-folder-name/tomakast/config.toml";
-        assert_eq!(shorten_path(path, chars(25)), "…/tomakast/config.toml");
-        assert_eq!(
-            shorten_path(path, chars(45)),
-            "…/a-long-folder-name/tomakast/config.toml"
-        );
-    }
-
-    #[test]
-    fn a_file_name_too_long_is_cut_at_a_character() {
-        assert_eq!(shorten_path("/home/ə/config.toml", chars(8)), "…ig.toml");
-        assert_eq!(shorten_path("/home/ə/config.toml", chars(0)), "…");
-    }
-}

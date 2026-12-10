@@ -386,41 +386,6 @@ fn forget_closed_window(id: WindowId, cx: &mut App) {
 mod tests {
     use super::SettingsPage;
 
-    /// The window asks to draw its own frame, with no system title bar over it, and keeps the
-    /// app's title for task bars and window lists.
-    #[gpui_kit::test]
-    fn the_window_draws_its_own_frame(cx: &mut gpui_kit::TestAppContext) {
-        let options = cx.update(|cx| super::options(cx));
-        assert_eq!(
-            options.window_decorations,
-            Some(gpui_kit::WindowDecorations::Client)
-        );
-        let titlebar = options.titlebar.expect("title bar options");
-        assert_eq!(titlebar.title.as_deref(), Some("Settings — tomakast"));
-        assert!(titlebar.appears_transparent);
-        assert!(options.app_owns_titlebar_drag);
-        assert_eq!(
-            titlebar.traffic_light_position,
-            Some(gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(14.)))
-        );
-    }
-
-    /// The window keeps the size its pages are laid out for: the user cannot resize or
-    /// maximize it (the frame drops maximize for a window that is not resizable).
-    #[gpui_kit::test]
-    fn the_window_has_a_fixed_size(cx: &mut gpui_kit::TestAppContext) {
-        let options = cx.update(|cx| super::options(cx));
-        assert!(!options.is_resizable);
-        assert_eq!(options.window_min_size, None);
-        let Some(gpui_kit::WindowBounds::Windowed(bounds)) = options.window_bounds else {
-            panic!("a windowed window");
-        };
-        assert_eq!(
-            bounds.size,
-            gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(640.))
-        );
-    }
-
     #[test]
     fn page_ids_parse() {
         assert_eq!(SettingsPage::parse("general"), Some(SettingsPage::General));

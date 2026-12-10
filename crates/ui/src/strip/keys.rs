@@ -380,183 +380,167 @@ mod tests {
         }
     }
 
+    /// Where each key takes the focus among the field, the widget strip and the list. The
+    /// field leaves every key but Tab to the launcher, and Tab enters the strip (from the
+    /// list too, even below the first row where Up would not); arrows move between tiles and
+    /// stop at the ends, Up goes to the field, Down and Escape back to the list; Tab walks a
+    /// tile's parts then the next tile and Shift+Tab walks back; a selected tile takes only
+    /// Enter and Actions; a focused canvas takes every key but Tab and Escape; typing goes
+    /// back to the list, and so does a focus past a strip that shrank.
     #[test]
-    fn up_on_the_first_row_enters_the_strip_else_the_field() {
-        let tiles = [vec![], vec![]];
-        assert_eq!(
-            step(List, Up, &ctx(&tiles)),
-            (strip(0, None), Outcome::Handled)
-        );
-        // No tiles: the field.
-        assert_eq!(step(List, Up, &ctx(&[])), (Field, Outcome::Handled));
-        // A recalled query changes nothing on the list.
-        let recalled = KeyCtx {
-            recalled: true,
-            ..ctx(&tiles)
-        };
-        assert_eq!(
-            step(List, Up, &recalled),
-            (strip(0, None), Outcome::Handled)
-        );
-    }
-
-    #[test]
-    fn up_below_the_first_row_is_the_lists() {
-        let tiles = [vec![]];
-        let lower = KeyCtx {
-            on_first_row: false,
-            ..ctx(&tiles)
-        };
-        assert_eq!(step(List, Up, &lower), (List, Outcome::Unhandled));
-        assert_eq!(step(List, Down, &lower), (List, Outcome::Unhandled));
-    }
-
-    #[test]
-    fn up_in_the_field_is_the_launchers() {
-        // It recalls the history, or does nothing for a typed query.
-        for recalled in [false, true] {
-            let tiles = [vec![]];
-            let ctx = KeyCtx {
-                recalled,
-                ..ctx(&tiles)
-            };
-            assert_eq!(step(Field, Up, &ctx), (Field, Outcome::Unhandled));
-        }
-    }
-
-    #[test]
-    fn down_in_the_field_enters_the_strip_else_the_list() {
-        let tiles = [vec![Button], vec![]];
-        assert_eq!(
-            step(Field, Down, &ctx(&tiles)),
-            (strip(0, None), Outcome::Handled)
-        );
-        assert_eq!(step(Field, Down, &ctx(&[])), (List, Outcome::ToList));
-        // A recalled query: Down is the history's.
-        let recalled = KeyCtx {
-            recalled: true,
-            ..ctx(&tiles)
-        };
-        assert_eq!(step(Field, Down, &recalled), (Field, Outcome::Unhandled));
-    }
-
-    #[test]
-    fn the_field_leaves_other_keys_alone_but_tab() {
-        let tiles = [vec![]];
-        let ctx = ctx(&tiles);
+    fn keys_move_the_focus_between_the_field_the_strip_and_the_list() {
+        let one: &[Vec<Part>] = &[vec![]];
+        let none: &[Vec<Part>] = &[];
+        let two: &[Vec<Part>] = &[vec![], vec![]];
+        let button_then_two: &[Vec<Part>] = &[vec![Button], vec![], vec![]];
+        let parts: &[Vec<Part>] = &[vec![Button, Canvas], vec![], vec![Button]];
+        let canvas: &[Vec<Part>] = &[vec![Canvas], vec![]];
+        let button: &[Vec<Part>] = &[vec![Button]];
+        let handled = Outcome::Handled;
+        let unhandled = Outcome::Unhandled;
+        // (tiles, on the first row, focus, key, focus and outcome)
+        let mut cases = vec![
+            // Below the first row, Up and Down are the list's.
+            (one, false, List, Up, (List, unhandled)),
+            (one, false, List, Down, (List, unhandled)),
+            (one, true, Field, Tab, (strip(0, None), handled)),
+            (none, true, Field, Tab, (Field, unhandled)),
+            (one, false, List, Tab, (strip(0, None), handled)),
+            (none, true, List, Tab, (List, unhandled)),
+            (
+                two,
+                true,
+                TileSelected(1),
+                Enter,
+                (TileSelected(1), Outcome::RunPrimary(1)),
+            ),
+            (
+                two,
+                true,
+                TileSelected(1),
+                Actions,
+                (TileSelected(1), Outcome::OpenActions(1)),
+            ),
+            // Up goes on up the screen, to the field.
+            (two, true, TileSelected(1), Up, (Field, handled)),
+            (two, true, TileSelected(1), Tab, (strip(1, None), handled)),
+            (one, true, TileSelected(0), Down, (List, Outcome::ToList)),
+            (
+                button_then_two,
+                true,
+                strip(0, Some(0)),
+                Right,
+                (strip(1, None), handled),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(1, None),
+                Right,
+                (strip(2, None), handled),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(2, None),
+                Right,
+                (strip(2, None), handled),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(1, None),
+                Left,
+                (strip(0, None), handled),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(0, None),
+                Left,
+                (strip(0, None), handled),
+            ),
+            // Up goes to the field, from the tile or its button; Down and Escape go back to
+            // the list.
+            (button_then_two, true, strip(1, None), Up, (Field, handled)),
+            (
+                button_then_two,
+                true,
+                strip(0, Some(0)),
+                Up,
+                (Field, handled),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(1, None),
+                Down,
+                (List, Outcome::ToList),
+            ),
+            (
+                button_then_two,
+                true,
+                strip(0, Some(0)),
+                Escape,
+                (List, Outcome::ToList),
+            ),
+            // Tab and Shift+Tab stop at the ends.
+            (
+                parts,
+                true,
+                strip(2, Some(0)),
+                Tab,
+                (strip(2, Some(0)), handled),
+            ),
+            (
+                parts,
+                true,
+                strip(0, None),
+                ShiftTab,
+                (strip(0, None), handled),
+            ),
+            (
+                canvas,
+                true,
+                strip(0, Some(0)),
+                Escape,
+                (strip(0, None), handled),
+            ),
+            (
+                canvas,
+                true,
+                strip(0, Some(0)),
+                Tab,
+                (strip(1, None), handled),
+            ),
+            (
+                canvas,
+                true,
+                strip(0, Some(0)),
+                ShiftTab,
+                (strip(0, None), handled),
+            ),
+            (button, true, strip(0, None), Other, (List, unhandled)),
+            (button, true, strip(0, Some(0)), Other, (List, unhandled)),
+            // The strip shrank since the focus was set.
+            (one, true, strip(3, None), Left, (List, unhandled)),
+            (one, true, TileSelected(3), Enter, (List, unhandled)),
+        ];
         for key in [Left, Right, ShiftTab, Enter, Escape, Actions, Other] {
-            assert_eq!(
-                step(Field, key, &ctx),
-                (Field, Outcome::Unhandled),
-                "{key:?}"
-            );
+            cases.push((one, true, Field, key, (Field, unhandled)));
         }
-        assert_eq!(step(Field, Tab, &ctx), (strip(0, None), Outcome::Handled));
-        assert_eq!(
-            step(Field, Tab, &super::tests::ctx(&[])),
-            (Field, Outcome::Unhandled)
-        );
-    }
-
-    #[test]
-    fn tab_enters_the_strip_even_when_up_would_not() {
-        let tiles = [vec![]];
-        let lower = KeyCtx {
-            on_first_row: false,
-            ..ctx(&tiles)
-        };
-        assert_eq!(step(List, Tab, &lower), (strip(0, None), Outcome::Handled));
-        assert_eq!(step(List, Tab, &ctx(&[])), (List, Outcome::Unhandled));
         for key in [Down, Left, Right, ShiftTab, Enter, Escape, Actions, Other] {
-            assert_eq!(
-                step(List, key, &ctx(&tiles)),
-                (List, Outcome::Unhandled),
-                "{key:?}"
-            );
+            cases.push((one, true, List, key, (List, unhandled)));
         }
-    }
-
-    #[test]
-    fn selected_tile_takes_only_enter_and_actions() {
-        let tiles = [vec![], vec![]];
-        let ctx = ctx(&tiles);
-        let at = TileSelected(1);
-        assert_eq!(step(at, Enter, &ctx), (at, Outcome::RunPrimary(1)));
-        assert_eq!(step(at, Actions, &ctx), (at, Outcome::OpenActions(1)));
-        // Up goes on up the screen, to the field.
-        assert_eq!(step(at, Up, &ctx), (Field, Outcome::Handled));
         for key in [Left, Right, Escape, Other] {
-            assert_eq!(step(at, key, &ctx), (at, Outcome::Unhandled), "{key:?}");
+            cases.push((
+                two,
+                true,
+                TileSelected(1),
+                key,
+                (TileSelected(1), unhandled),
+            ));
         }
-        assert_eq!(step(at, Tab, &ctx), (strip(1, None), Outcome::Handled));
-    }
-
-    #[test]
-    fn down_leaves_the_selected_tile_for_the_list() {
-        let tiles = [vec![]];
-        assert_eq!(
-            step(TileSelected(0), Down, &ctx(&tiles)),
-            (List, Outcome::ToList)
-        );
-    }
-
-    #[test]
-    fn arrows_move_between_tiles_and_stop_at_the_ends() {
-        let tiles = [vec![Button], vec![], vec![]];
-        let ctx = ctx(&tiles);
-        assert_eq!(
-            step(strip(0, Some(0)), Right, &ctx),
-            (strip(1, None), Outcome::Handled)
-        );
-        assert_eq!(
-            step(strip(1, None), Right, &ctx),
-            (strip(2, None), Outcome::Handled)
-        );
-        assert_eq!(
-            step(strip(2, None), Right, &ctx),
-            (strip(2, None), Outcome::Handled)
-        );
-        assert_eq!(
-            step(strip(1, None), Left, &ctx),
-            (strip(0, None), Outcome::Handled)
-        );
-        assert_eq!(
-            step(strip(0, None), Left, &ctx),
-            (strip(0, None), Outcome::Handled)
-        );
-        // Up goes to the field, from the tile or its button; Down and
-        // Escape go back to the list.
-        assert_eq!(step(strip(1, None), Up, &ctx), (Field, Outcome::Handled));
-        assert_eq!(step(strip(0, Some(0)), Up, &ctx), (Field, Outcome::Handled));
-        assert_eq!(step(strip(1, None), Down, &ctx), (List, Outcome::ToList));
-        assert_eq!(
-            step(strip(0, Some(0)), Escape, &ctx),
-            (List, Outcome::ToList)
-        );
-    }
-
-    #[test]
-    fn enter_runs_the_tile_or_its_button_and_actions_open_its_panel() {
-        let tiles = [vec![Button, Button]];
-        let ctx = ctx(&tiles);
-        assert_eq!(
-            step(strip(0, None), Enter, &ctx),
-            (strip(0, None), Outcome::RunPrimary(0))
-        );
-        assert_eq!(
-            step(strip(0, Some(1)), Enter, &ctx),
-            (strip(0, Some(1)), Outcome::RunPart { tile: 0, part: 1 })
-        );
-        assert_eq!(
-            step(strip(0, Some(1)), Actions, &ctx),
-            (strip(0, Some(1)), Outcome::OpenActions(0))
-        );
-    }
-
-    #[test]
-    fn tab_walks_parts_then_the_next_tile_shift_tab_walks_back() {
-        let tiles = [vec![Button, Canvas], vec![], vec![Button]];
-        let ctx = ctx(&tiles);
         let walk = [
             strip(0, None),
             strip(0, Some(0)),
@@ -566,51 +550,29 @@ mod tests {
             strip(2, Some(0)),
         ];
         for pair in walk.windows(2) {
-            assert_eq!(step(pair[0], Tab, &ctx), (pair[1], Outcome::Handled));
-            assert_eq!(step(pair[1], ShiftTab, &ctx), (pair[0], Outcome::Handled));
+            cases.push((parts, true, pair[0], Tab, (pair[1], handled)));
+            cases.push((parts, true, pair[1], ShiftTab, (pair[0], handled)));
         }
-        // Both stop at the ends.
-        let last = strip(2, Some(0));
-        assert_eq!(step(last, Tab, &ctx), (last, Outcome::Handled));
-        let first = strip(0, None);
-        assert_eq!(step(first, ShiftTab, &ctx), (first, Outcome::Handled));
-    }
-
-    #[test]
-    fn a_focused_canvas_takes_every_key_but_tab_and_escape() {
-        let tiles = [vec![Canvas], vec![]];
-        let ctx = ctx(&tiles);
-        let at = strip(0, Some(0));
         for key in [Up, Down, Left, Right, Enter, Actions, Other] {
+            let to_canvas = Outcome::ToCanvas { tile: 0, part: 0 };
+            cases.push((
+                canvas,
+                true,
+                strip(0, Some(0)),
+                key,
+                (strip(0, Some(0)), to_canvas),
+            ));
+        }
+        for (tiles, on_first_row, at, key, want) in cases {
+            let ctx = KeyCtx {
+                on_first_row,
+                ..ctx(tiles)
+            };
             assert_eq!(
                 step(at, key, &ctx),
-                (at, Outcome::ToCanvas { tile: 0, part: 0 }),
-                "{key:?}"
+                want,
+                "{at:?} {key:?} over {tiles:?}, first row {on_first_row}"
             );
         }
-        assert_eq!(step(at, Escape, &ctx), (strip(0, None), Outcome::Handled));
-        assert_eq!(step(at, Tab, &ctx), (strip(1, None), Outcome::Handled));
-        assert_eq!(step(at, ShiftTab, &ctx), (strip(0, None), Outcome::Handled));
-    }
-
-    #[test]
-    fn typing_in_the_strip_returns_to_the_list() {
-        let tiles = [vec![Button]];
-        let ctx = ctx(&tiles);
-        for at in [strip(0, None), strip(0, Some(0))] {
-            assert_eq!(step(at, Other, &ctx), (List, Outcome::Unhandled));
-        }
-    }
-
-    #[test]
-    fn a_focus_past_the_strip_is_the_list() {
-        // The strip shrank since the focus was set.
-        let tiles = [vec![]];
-        let ctx = ctx(&tiles);
-        assert_eq!(step(strip(3, None), Left, &ctx), (List, Outcome::Unhandled));
-        assert_eq!(
-            step(TileSelected(3), Enter, &ctx),
-            (List, Outcome::Unhandled)
-        );
     }
 }

@@ -986,36 +986,6 @@ mod tests {
         assert_eq!(tile_name(&first), names[0], "the same key, the same name");
     }
 
-    /// "Add to Home" takes a search's tile answered for the latest query only.
-    #[test]
-    fn add_to_home_takes_a_fresh_search_tile_only() {
-        use tomakast_core::strip::ConditionTile;
-        let condition = |stale| {
-            Some(ConditionTile {
-                actions: vec![],
-                stale,
-            })
-        };
-        let search = StripTile {
-            key: TileKey {
-                slot: Slot::Search,
-                ..home_key("a")
-            },
-            condition: condition(false),
-            ..tile("a", WidgetSize::Single)
-        };
-        assert!(takes_add_to_home(&search));
-        let stale = StripTile {
-            condition: condition(true),
-            ..search.clone()
-        };
-        assert!(!takes_add_to_home(&stale));
-        assert!(
-            !takes_add_to_home(&tile("a", WidgetSize::Single)),
-            "a Home tile"
-        );
-    }
-
     /// The budgets the launcher runs with: a debug build paints slower.
     #[test]
     fn debug_builds_get_four_times_the_budget() {

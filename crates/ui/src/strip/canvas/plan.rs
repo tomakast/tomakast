@@ -845,71 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rect_without_rotation_is_a_quad_with_rotation_a_path() {
-        let ops = plan(&[rect(10., 10., 20., 20.)], canvas(100., 100.), &theme());
-        let [PaintOp::Quad { bounds, .. }] = ops.as_slice() else {
-            panic!("{ops:?}");
-        };
-        assert_bounds(*bounds, 10., 10., 20., 20.);
-
-        let ops = plan(
-            &[rotate(30.), rect(10., 10., 20., 20.), Draw::PopTransform],
-            canvas(100., 100.),
-            &theme(),
-        );
-        let [PaintOp::Path { points, fill, .. }] = ops.as_slice() else {
-            panic!("{ops:?}");
-        };
-        assert!(fill.is_some());
-        // Its first corner, (10, 10) turned 30° clockwise.
-        let (sin, cos) = 30f32.to_radians().sin_cos();
-        let Some(PathPoint::MoveTo(first)) = points.first() else {
-            panic!("{points:?}");
-        };
-        assert!(
-            near(*first, 10. * cos - 10. * sin, 10. * sin + 10. * cos),
-            "{first:?}"
-        );
-    }
-
-    #[test]
-    fn a_circle_is_a_rounded_quad() {
-        let circle = Draw::Ellipse(EllipseCmd {
-            cx: 10.,
-            cy: 10.,
-            rx: 5.,
-            ry: 5.,
-            style: solid(0xff0000ff),
-        });
-        let ops = plan(&[circle], canvas(100., 100.), &theme());
-        let [PaintOp::Quad { bounds, radius, .. }] = ops.as_slice() else {
-            panic!("{ops:?}");
-        };
-        assert_bounds(*bounds, 5., 5., 10., 10.);
-        assert_eq!(*radius, px(5.));
-    }
-
-    #[test]
-    fn an_ellipse_is_four_cubics() {
-        let ellipse = Draw::Ellipse(EllipseCmd {
-            cx: 50.,
-            cy: 50.,
-            rx: 20.,
-            ry: 10.,
-            style: solid(0xff0000ff),
-        });
-        let ops = plan(&[ellipse], canvas(100., 100.), &theme());
-        let [PaintOp::Path { points, .. }] = ops.as_slice() else {
-            panic!("{ops:?}");
-        };
-        let cubics = points
-            .iter()
-            .filter(|p| matches!(p, PathPoint::CubicTo { .. }))
-            .count();
-        assert_eq!(cubics, 4, "{points:?}");
-    }
-
-    #[test]
     fn clip_under_rotation_is_its_bounding_box() {
         let ops = plan(
             &[
@@ -1043,23 +978,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scaled_text_is_at_most_the_largest_text_size() {
-        let ops = plan(
-            &[
-                transform((0., 0.), (100., 100.), 0.),
-                text(0., 0., "huge", 200.),
-                Draw::PopTransform,
-            ],
-            canvas(100., 50.),
-            &theme(),
-        );
-        let [PaintOp::Text { size, .. }] = ops.as_slice() else {
-            panic!("{ops:?}");
-        };
-        assert_eq!(*size, px(MAX_TEXT_SIZE));
-    }
-
-    #[test]
     fn overflowing_transforms_draw_nothing_and_keep_clips_balanced() {
         // 32 nested scales of 100: 10^64 overflows f32.
         let mut commands: Vec<Draw> = (0..32)
@@ -1175,29 +1093,106 @@ mod tests {
         assert!(bounds.size.width < px(400.), "{bounds:?}");
     }
 
+    /// A shape is a quad when a quad draws it right (an unturned rect; a circle, rounded by
+    /// its radius) and a path otherwise: a turned rect, turned point by point; an ellipse,
+    /// four cubics; a gradient stroke, with its width and the gradient's angle.
     #[test]
-    fn a_gradient_stroke_takes_the_path_route() {
+    fn a_shape_is_a_quad_when_one_draws_it_else_a_path() {
+        let circle = Draw::Ellipse(EllipseCmd {
+            cx: 10.,
+            cy: 10.,
+            rx: 5.,
+            ry: 5.,
+            style: solid(0xff0000ff),
+        });
+        // (name, shape, bounds, radius)
+        let quads = [
+            (
+                "a rect",
+                rect(10., 10., 20., 20.),
+                [10., 10., 20., 20.],
+                None,
+            ),
+            ("a circle", circle, [5., 5., 10., 10.], Some(px(5.))),
+        ];
+        for (name, shape, [x, y, width, height], want_radius) in quads {
+            let ops = plan(&[shape], canvas(100., 100.), &theme());
+            let [PaintOp::Quad { bounds, radius, .. }] = ops.as_slice() else {
+                panic!("{name}: {ops:?}");
+            };
+            assert_bounds(*bounds, x, y, width, height);
+            if let Some(want) = want_radius {
+                assert_eq!(*radius, want, "{name}");
+            }
+        }
+
+        let ellipse = Draw::Ellipse(EllipseCmd {
+            cx: 50.,
+            cy: 50.,
+            rx: 20.,
+            ry: 10.,
+            style: solid(0xff0000ff),
+        });
         let stroked = ShapeStyle {
             stroke: Some(2.),
             ..gradient(0.)
         };
-        let ops = plan(
-            &[styled_rect(10., 10., 20., 20., stroked)],
-            canvas(100., 50.),
-            &theme(),
-        );
-        let [
-            PaintOp::Path {
-                stroke: Some((width, paint)),
-                fill: None,
-                ..
-            },
-        ] = ops.as_slice()
-        else {
-            panic!("{ops:?}");
-        };
-        assert_eq!(*width, px(2.));
-        assert!(same_angle(gradient_angle(paint), 0.));
+        // (name, commands, canvas)
+        let paths = [
+            (
+                "a turned rect",
+                vec![rotate(30.), rect(10., 10., 20., 20.), Draw::PopTransform],
+                canvas(100., 100.),
+            ),
+            ("an ellipse", vec![ellipse], canvas(100., 100.)),
+            (
+                "a gradient stroke",
+                vec![styled_rect(10., 10., 20., 20., stroked)],
+                canvas(100., 50.),
+            ),
+        ];
+        for (name, commands, canvas) in paths {
+            let ops = plan(&commands, canvas, &theme());
+            let [
+                PaintOp::Path {
+                    points,
+                    fill,
+                    stroke,
+                },
+            ] = ops.as_slice()
+            else {
+                panic!("{name}: {ops:?}");
+            };
+            match name {
+                "a turned rect" => {
+                    assert!(fill.is_some());
+                    // Its first corner, (10, 10) turned 30° clockwise.
+                    let (sin, cos) = 30f32.to_radians().sin_cos();
+                    let Some(PathPoint::MoveTo(first)) = points.first() else {
+                        panic!("{points:?}");
+                    };
+                    assert!(
+                        near(*first, 10. * cos - 10. * sin, 10. * sin + 10. * cos),
+                        "{first:?}"
+                    );
+                }
+                "an ellipse" => {
+                    let cubics = points
+                        .iter()
+                        .filter(|p| matches!(p, PathPoint::CubicTo { .. }))
+                        .count();
+                    assert_eq!(cubics, 4, "{points:?}");
+                }
+                _ => {
+                    assert!(fill.is_none(), "{name}");
+                    let Some((width, paint)) = stroke else {
+                        panic!("{name}: no stroke");
+                    };
+                    assert_eq!(*width, px(2.));
+                    assert!(same_angle(gradient_angle(paint), 0.));
+                }
+            }
+        }
     }
 
     #[test]

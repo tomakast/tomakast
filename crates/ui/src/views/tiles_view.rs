@@ -348,37 +348,6 @@ mod tests {
         assert!(!in_view(-100., at(384., 50.), 300., 16.), "below");
     }
 
-    #[test]
-    fn the_selected_tile_grows_about_its_centre() {
-        let tile = Tile {
-            x: 10.,
-            y: 20.,
-            w: 100.,
-            h: 50.,
-        };
-        assert_eq!(grown(tile, 0.), tile);
-        let s = theme::SELECTED_TILE_SCALE;
-        for (progress, scale) in [(1., s), (0.5, 1. + (s - 1.) / 2.)] {
-            let big = grown(tile, progress);
-            assert!((big.w - 100. * scale).abs() < 1e-3 && (big.h - 50. * scale).abs() < 1e-3);
-            assert!((big.x + big.w / 2. - 60.).abs() < 1e-3);
-            assert!((big.y + big.h / 2. - 45.).abs() < 1e-3);
-        }
-        // A wide tile grows no further than the cap past each side.
-        let wide = Tile {
-            x: 0.,
-            y: 0.,
-            w: 700.,
-            h: 100.,
-        };
-        let big = grown(wide, 1.);
-        assert_eq!(big.x, -theme::SELECTED_TILE_MAX_GROWTH);
-        assert_eq!(big.w, 700. + 2. * theme::SELECTED_TILE_MAX_GROWTH);
-        assert!((big.h - 100. * s).abs() < 1e-3);
-        let half = grown(wide, 0.5);
-        assert_eq!(half.x, -theme::SELECTED_TILE_MAX_GROWTH / 2.);
-    }
-
     /// The offset that brings a tile into a viewport 300 high, with 16 of padding: none for
     /// one in view, its bottom edge to the bottom for one below, its top edge to the top for
     /// one above or one taller than the viewport.

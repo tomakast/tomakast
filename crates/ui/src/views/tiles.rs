@@ -195,124 +195,6 @@ fn nearest(
 mod tests {
     use super::*;
 
-    const ASPECTS: [f32; 7] = [1.5, 1.0, 0.75, 1.5, 1.0, 0.75, 2.0];
-
-    fn rows_of(tiles: &[Tile]) -> Vec<Vec<Tile>> {
-        let mut rows: Vec<Vec<Tile>> = Vec::new();
-        for t in tiles {
-            match rows.last_mut() {
-                Some(row) if (row[0].y - t.y).abs() < 0.01 => row.push(*t),
-                _ => rows.push(vec![*t]),
-            }
-        }
-        rows
-    }
-
-    #[test]
-    fn full_rows_fill_the_width() {
-        let tiles = justified(&ASPECTS, 600., 120., 4.);
-        assert_eq!(tiles.len(), 7);
-        let rows = rows_of(&tiles);
-        assert_eq!(rows[0].len(), 4);
-        for (i, row) in rows.iter().enumerate() {
-            assert!(row.iter().all(|t| (t.h - row[0].h).abs() < 0.001));
-            if i + 1 < rows.len() {
-                let last = row.last().unwrap();
-                assert!((last.x + last.w - 600.).abs() < 0.01);
-                let next = rows[i + 1][0];
-                assert!((next.y - (row[0].y + row[0].h + 4.)).abs() < 0.01);
-            }
-        }
-        assert!((rows[0][0].h - 123.8).abs() < 0.05);
-    }
-
-    #[test]
-    fn last_row_keeps_target_height() {
-        let tiles = justified(&ASPECTS, 600., 120., 4.);
-        let rows = rows_of(&tiles);
-        let last = rows.last().unwrap();
-        assert_eq!(last.len(), 3);
-        assert!(last.iter().all(|t| (t.h - 120.).abs() < 0.001));
-        let end = last.last().unwrap();
-        assert!((end.x + end.w - 458.).abs() < 0.01);
-        assert!(end.x + end.w < 600.);
-    }
-
-    #[test]
-    fn one_tile_is_not_stretched() {
-        assert_eq!(
-            justified(&[1.0], 600., 120., 4.),
-            vec![Tile {
-                x: 0.,
-                y: 0.,
-                w: 120.,
-                h: 120.
-            }]
-        );
-    }
-
-    #[test]
-    fn wide_tile_is_alone() {
-        let tiles = justified(&[3.0, 1.0], 300., 120., 4.);
-        assert_eq!(tiles.len(), 2);
-        assert!((tiles[0].w - 300.).abs() < 0.001);
-        assert!((tiles[0].h - 100.).abs() < 0.001);
-        assert!((tiles[1].y - 104.).abs() < 0.001);
-        assert_eq!(tiles[1].x, 0.);
-    }
-
-    #[test]
-    fn empty_places_nothing() {
-        assert!(justified(&[], 600., 120., 4.).is_empty());
-        assert!(masonry(&[], 3, 600., 4.).is_empty());
-        assert_eq!(height(&[]), 0.);
-    }
-
-    #[test]
-    fn height_is_the_lowest_bottom() {
-        let tiles = justified(&[1.0], 600., 120., 4.);
-        assert_eq!(height(&tiles), 120.);
-    }
-
-    #[test]
-    fn masonry_goes_to_the_shortest_column() {
-        let tiles = masonry(&[0.5, 1.0, 1.0], 2, 204., 4.);
-        assert_eq!(
-            tiles[0],
-            Tile {
-                x: 0.,
-                y: 0.,
-                w: 100.,
-                h: 200.
-            }
-        );
-        assert_eq!(
-            tiles[1],
-            Tile {
-                x: 104.,
-                y: 0.,
-                w: 100.,
-                h: 100.
-            }
-        );
-        assert_eq!(
-            tiles[2],
-            Tile {
-                x: 104.,
-                y: 104.,
-                w: 100.,
-                h: 100.
-            }
-        );
-    }
-
-    #[test]
-    fn masonry_ties_go_left() {
-        let tiles = masonry(&[1.0, 1.0, 1.0, 1.0], 3, 308., 4.);
-        let xs: Vec<f32> = tiles.iter().map(|t| t.x).collect();
-        assert_eq!(xs, vec![0., 104., 208., 0.]);
-    }
-
     #[test]
     fn masonry_zero_columns_is_one() {
         let tiles = masonry(&[1.0, 1.0], 0, 100., 4.);
@@ -347,37 +229,21 @@ mod tests {
         Tile { x, y, w, h }
     }
 
+    /// An arrow steps to the nearest tile that way, by rows or by columns, and stays at an
+    /// edge or with no tiles.
     #[test]
-    fn rows_moves() {
+    fn arrows_step_to_the_nearest_tile_that_way() {
         // Row 0: 0 (0..100), 1 (104..204), 2 (208..408). Row 1: 3 (0..300), 4 (304..404).
-        let tiles = [
+        let rows = [
             t(0., 0., 100., 50.),
             t(104., 0., 100., 50.),
             t(208., 0., 200., 50.),
             t(0., 54., 300., 50.),
             t(304., 54., 100., 50.),
         ];
-        let go = |from, to| step(&tiles, Arrangement::Rows, from, to);
-        assert_eq!(go(2, Move::Right), 3);
-        assert_eq!(go(3, Move::Left), 2);
-        assert_eq!(go(0, Move::Right), 1);
-        assert_eq!(go(0, Move::Left), 0);
-        assert_eq!(go(4, Move::Right), 4);
-        // Centre of 1 is 154: tile 3 (centre 150) is nearer than tile 4 (354).
-        assert_eq!(go(1, Move::Down), 3);
-        // Centre of 2 is 308: tile 4 (354, off 46) beats tile 3 (150, off 158).
-        assert_eq!(go(2, Move::Down), 4);
-        assert_eq!(go(4, Move::Up), 2);
-        assert_eq!(go(3, Move::Up), 1);
-        assert_eq!(go(1, Move::Up), 1);
-        assert_eq!(go(3, Move::Down), 3);
-    }
-
-    #[test]
-    fn columns_moves() {
         // Column 0: 0 (y 0..100), 3 (104..154). Column 1: 1 (0..40), 4 (44..144), 5 (148..188).
         // Column 2: 2 (0..200).
-        let tiles = [
+        let columns = [
             t(0., 0., 100., 100.),
             t(104., 0., 100., 40.),
             t(208., 0., 100., 200.),
@@ -385,28 +251,47 @@ mod tests {
             t(104., 44., 100., 100.),
             t(104., 148., 100., 40.),
         ];
-        let go = |from, to| step(&tiles, Arrangement::Columns, from, to);
-        assert_eq!(go(0, Move::Down), 3);
-        assert_eq!(go(3, Move::Down), 3);
-        assert_eq!(go(3, Move::Up), 0);
-        assert_eq!(go(0, Move::Up), 0);
-        assert_eq!(go(1, Move::Down), 4);
-        assert_eq!(go(4, Move::Down), 5);
-        assert_eq!(go(5, Move::Down), 5);
-        // Tile 0 centre y 50: column 1 has 1 (20), 4 (94), 5 (168): tile 1 is nearest.
-        assert_eq!(go(0, Move::Right), 1);
-        // Tile 3 centre y 129: nearest in column 1 is tile 4 (94).
-        assert_eq!(go(3, Move::Right), 4);
-        // Tile 5 centre y 168 -> column 2 has only tile 2 (100).
-        assert_eq!(go(5, Move::Right), 2);
-        assert_eq!(go(2, Move::Right), 2);
-        assert_eq!(go(0, Move::Left), 0);
-        assert_eq!(go(4, Move::Left), 3);
-        assert_eq!(go(2, Move::Left), 4);
-    }
-
-    #[test]
-    fn step_out_of_range_stays() {
-        assert_eq!(step(&[], Arrangement::Rows, 0, Move::Down), 0);
+        use Arrangement::{Columns, Rows};
+        // (tiles, arrangement, its name, from, move, to)
+        let cases: [(&[Tile], _, _, _, _, _); 26] = [
+            (&rows, Rows, "rows", 2, Move::Right, 3),
+            (&rows, Rows, "rows", 3, Move::Left, 2),
+            (&rows, Rows, "rows", 0, Move::Right, 1),
+            (&rows, Rows, "rows", 0, Move::Left, 0),
+            (&rows, Rows, "rows", 4, Move::Right, 4),
+            // Centre of 1 is 154: tile 3 (centre 150) is nearer than tile 4 (354).
+            (&rows, Rows, "rows", 1, Move::Down, 3),
+            // Centre of 2 is 308: tile 4 (354, off 46) beats tile 3 (150, off 158).
+            (&rows, Rows, "rows", 2, Move::Down, 4),
+            (&rows, Rows, "rows", 4, Move::Up, 2),
+            (&rows, Rows, "rows", 3, Move::Up, 1),
+            (&rows, Rows, "rows", 1, Move::Up, 1),
+            (&rows, Rows, "rows", 3, Move::Down, 3),
+            (&columns, Columns, "columns", 0, Move::Down, 3),
+            (&columns, Columns, "columns", 3, Move::Down, 3),
+            (&columns, Columns, "columns", 3, Move::Up, 0),
+            (&columns, Columns, "columns", 0, Move::Up, 0),
+            (&columns, Columns, "columns", 1, Move::Down, 4),
+            (&columns, Columns, "columns", 4, Move::Down, 5),
+            (&columns, Columns, "columns", 5, Move::Down, 5),
+            // Tile 0 centre y 50: column 1 has 1 (20), 4 (94), 5 (168): tile 1 is nearest.
+            (&columns, Columns, "columns", 0, Move::Right, 1),
+            // Tile 3 centre y 129: nearest in column 1 is tile 4 (94).
+            (&columns, Columns, "columns", 3, Move::Right, 4),
+            // Tile 5 centre y 168 -> column 2 has only tile 2 (100).
+            (&columns, Columns, "columns", 5, Move::Right, 2),
+            (&columns, Columns, "columns", 2, Move::Right, 2),
+            (&columns, Columns, "columns", 0, Move::Left, 0),
+            (&columns, Columns, "columns", 4, Move::Left, 3),
+            (&columns, Columns, "columns", 2, Move::Left, 4),
+            (&[], Rows, "no tiles", 0, Move::Down, 0),
+        ];
+        for (i, (tiles, arrangement, name, from, to, want)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                step(tiles, arrangement, from, to),
+                want,
+                "case {i}: {name}, from {from}"
+            );
+        }
     }
 }

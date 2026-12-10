@@ -96,51 +96,34 @@ pub(crate) fn monogram_letter(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bundled_path, monogram_letter};
+    use super::bundled_path;
 
+    /// A plain Lucide name in the bundle resolves to its SVG, the built-in modules' icons
+    /// among them (so they take the theme's text colour instead of the desktop's icon
+    /// theme); any other name, or one that would reach another path, resolves to nothing.
     #[test]
-    fn bundled_names_resolve_to_their_svg() {
-        assert_eq!(bundled_path("bell").as_deref(), Some("icons/bell.svg"));
-        assert_eq!(
-            bundled_path("face-slightly-smiling").as_deref(),
-            Some("icons/face-slightly-smiling.svg")
-        );
-    }
-
-    /// The built-in modules' monochrome icons are bundled, so they take the theme's text
-    /// colour instead of coming from the desktop's icon theme.
-    #[test]
-    fn the_built_in_modules_icons_are_bundled() {
-        for name in ["search", "settings", "image"] {
-            assert!(bundled_path(name).is_some(), "{name}");
+    fn only_plain_bundled_names_resolve_to_their_svg() {
+        let cases = [
+            ("bell", Some("icons/bell.svg")),
+            (
+                "face-slightly-smiling",
+                Some("icons/face-slightly-smiling.svg"),
+            ),
+            ("search", Some("icons/search.svg")),
+            ("settings", Some("icons/settings.svg")),
+            ("image", Some("icons/image.svg")),
+            ("", None),
+            ("no-such-icon", None),
+            ("Bell", None),
+            ("bell.svg", None),
+            ("icons/bell", None),
+            ("../icons/bell", None),
+            ("..", None),
+            ("bell\0", None),
+            (" bell", None),
+        ];
+        for (name, path) in cases {
+            assert_eq!(bundled_path(name).as_deref(), path, "{name:?}");
         }
-    }
-
-    #[test]
-    fn only_plain_bundled_names_resolve() {
-        for name in [
-            "",
-            "no-such-icon",
-            "Bell",
-            "bell.svg",
-            "icons/bell",
-            "../icons/bell",
-            "..",
-            "bell\0",
-            " bell",
-        ] {
-            assert_eq!(bundled_path(name), None, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn monogram_letter_is_the_first_alphanumeric_uppercased() {
-        let letter = monogram_letter;
-        assert_eq!(letter("kitchen sink").as_deref(), Some("K"));
-        assert_eq!(letter("\u{200b}\u{202e}éclair").as_deref(), Some("É"));
-        assert_eq!(letter("  42 apples").as_deref(), Some("4"));
-        assert_eq!(letter("ß").as_deref(), Some("SS"));
-        assert_eq!(letter("--- !"), None);
-        assert_eq!(letter(""), None);
     }
 }

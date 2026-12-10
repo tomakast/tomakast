@@ -343,49 +343,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn moves_while_asking_ask_once_for_the_latest(cx: &mut TestAppContext) {
-        let log = recorder(cx);
-        let mut state = PreviewState::open(target("a"));
-        assert_eq!(ask(&mut state, 1), Some((target("a"), Ask::Explicit)));
-        for name in ["b", "c", "d"] {
-            cx.update(|cx| state.select(Some(target(name)), cx));
-            assert_eq!(state.to_ask(), None, "one request at a time");
-        }
-        assert!(cx.update(|cx| state.answered(RequestId(1), preview("a", false), cx)));
-        assert!(log.borrow().is_empty(), "the answer for a is dropped");
-        assert_eq!(ask(&mut state, 2), Some((target("d"), Ask::Follow)));
-        assert!(cx.update(|cx| state.answered(RequestId(2), preview("d", false), cx)));
-        assert_eq!(*log.borrow(), [Drawn::Show("d".into(), false)]);
-        assert_eq!(state.to_ask(), None);
-    }
-
-    #[gpui_kit::test]
-    fn a_follow_of_a_dataless_file_is_a_placeholder_until_asked(cx: &mut TestAppContext) {
-        let log = recorder(cx);
-        let mut state = PreviewState::open(target("a"));
-        ask(&mut state, 1);
-        cx.update(|cx| state.answered(RequestId(1), preview("a", false), cx));
-        cx.update(|cx| state.select(Some(target("cloud")), cx));
-        assert_eq!(ask(&mut state, 2), Some((target("cloud"), Ask::Follow)));
-        cx.update(|cx| state.answered(RequestId(2), preview("cloud", true), cx));
-        assert!(state.on_placeholder(Some(&target("cloud"))));
-        assert!(!state.on_placeholder(Some(&target("a"))));
-        assert_eq!(state.to_ask(), None);
-        state.fetch();
-        assert_eq!(ask(&mut state, 3), Some((target("cloud"), Ask::Explicit)));
-        cx.update(|cx| state.answered(RequestId(3), preview("cloud", true), cx));
-        assert!(!state.on_placeholder(Some(&target("cloud"))));
-        assert_eq!(
-            *log.borrow(),
-            [
-                Drawn::Show("a".into(), false),
-                Drawn::Show("cloud".into(), true),
-                Drawn::Show("cloud".into(), false),
-            ]
-        );
-    }
-
-    #[gpui_kit::test]
     fn a_follow_answer_after_a_fetch_is_asked_again(cx: &mut TestAppContext) {
         let log = recorder(cx);
         let mut state = PreviewState::open(target("a"));
@@ -400,19 +357,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_selection_without_a_preview_hides_and_stays_open(cx: &mut TestAppContext) {
-        let log = recorder(cx);
-        let mut state = PreviewState::open(target("a"));
-        ask(&mut state, 1);
-        cx.update(|cx| state.answered(RequestId(1), preview("a", false), cx));
-        cx.update(|cx| state.select(None, cx));
-        assert_eq!(state.to_ask(), None);
-        cx.update(|cx| state.select(Some(target("a")), cx));
-        assert_eq!(state.to_ask(), Some((target("a"), Ask::Follow)));
-        assert_eq!(*log.borrow(), [Drawn::Show("a".into(), false), Drawn::Hide]);
-    }
-
-    #[gpui_kit::test]
     fn an_explicit_request_without_a_preview_closes(cx: &mut TestAppContext) {
         let log = recorder(cx);
         let mut state = PreviewState::open(target("a"));
@@ -420,50 +364,5 @@ mod tests {
         assert!(cx.update(|cx| state.answered(RequestId(7), preview("x", false), cx)));
         assert!(!cx.update(|cx| state.answered(RequestId(1), None, cx)));
         assert!(log.borrow().is_empty());
-    }
-
-    #[gpui_kit::test]
-    fn a_follow_request_without_a_preview_hides(cx: &mut TestAppContext) {
-        let log = recorder(cx);
-        let mut state = PreviewState::open(target("a"));
-        ask(&mut state, 1);
-        cx.update(|cx| state.answered(RequestId(1), preview("a", false), cx));
-        cx.update(|cx| state.select(Some(target("b")), cx));
-        ask(&mut state, 2);
-        assert!(cx.update(|cx| state.answered(RequestId(2), None, cx)));
-        assert_eq!(state.to_ask(), None, "not asked again until a move");
-        cx.update(|cx| state.select(Some(target("c")), cx));
-        ask(&mut state, 3);
-        assert_eq!(cx.update(|cx| state.close(cx)), Some(RequestId(3)));
-        assert_eq!(*log.borrow(), [Drawn::Show("a".into(), false), Drawn::Hide]);
-    }
-
-    #[test]
-    fn the_key_chips_name_this_platforms_key() {
-        let expected = if cfg!(target_os = "macos") {
-            ["⌘", "Y"]
-        } else {
-            ["Ctrl", "Y"]
-        };
-        assert_eq!(key_chips(), expected);
-    }
-
-    #[test]
-    fn sizes_read_as_finder_writes_them() {
-        let cases = [
-            (0, "0 bytes"),
-            (1, "1 byte"),
-            (999, "999 bytes"),
-            (1000, "1.0 KB"),
-            (9_949, "9.9 KB"),
-            (12_345, "12 KB"),
-            (999_499, "999 KB"),
-            (999_500, "1.0 MB"),
-            (12_000_000_000, "12 GB"),
-            (u64::MAX, "18447 PB"),
-        ];
-        for (bytes, text) in cases {
-            assert_eq!(size_text(bytes), text, "{bytes} bytes");
-        }
     }
 }

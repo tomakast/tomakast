@@ -140,27 +140,13 @@ mod tests {
         ]
     }
 
-    /// What each query keeps of the pages: the groups that match, the whole page on a title
-    /// match, every group on an empty query; ignoring case.
+    /// What each query keeps of the pages: the groups that match (by title, row title or
+    /// key name), the whole page on a title match, every group on an empty query; ignoring
+    /// case. A page without groups stays on an empty query or a title match.
     #[test]
     fn filter_keeps_the_matching_groups() {
-        let cases: [(&str, [Option<Vec<usize>>; 2]); 7] = [
-            ("", [Some(vec![0]), Some(vec![0, 1])]),
-            ("Forecast", [None, Some(vec![1])]),
-            ("Preferences", [None, Some(vec![0])]),
-            ("weath", [None, Some(vec![0, 1])]),
-            ("START AT", [Some(vec![0]), None]),
-            ("UnItS", [None, Some(vec![0])]),
-            ("zzz", [None, None]),
-        ];
-        for (query, want) in cases {
-            assert_eq!(filter(&pages(), query), want, "{query:?}");
-        }
-    }
-
-    #[test]
-    fn a_key_name_matches() {
-        let pages = vec![PageText {
+        let general_weather = pages();
+        let location = vec![PageText {
             title: "Location".into(),
             groups: vec![
                 group(None, vec![row("City", &["location.city"])]),
@@ -170,20 +156,33 @@ mod tests {
                 ),
             ],
         }];
-        assert_eq!(filter(&pages, "wifi_l"), [Some(vec![1])]);
-    }
-
-    #[test]
-    fn a_page_without_groups_stays_on_an_empty_query_or_a_title_match() {
-        let pages = vec![PageText {
+        let about = vec![PageText {
             title: "About".into(),
             groups: Vec::new(),
         }];
-        assert_eq!(filter(&pages, ""), [Some(vec![])]);
-        assert_eq!(filter(&pages, "abo"), [Some(vec![])]);
-        assert_eq!(filter(&pages, "zzz"), [None]);
+        let cases: [(&[PageText], &str, Vec<_>); 11] = [
+            (&general_weather, "", vec![Some(vec![0]), Some(vec![0, 1])]),
+            (&general_weather, "Forecast", vec![None, Some(vec![1])]),
+            (&general_weather, "Preferences", vec![None, Some(vec![0])]),
+            (&general_weather, "weath", vec![None, Some(vec![0, 1])]),
+            (&general_weather, "START AT", vec![Some(vec![0]), None]),
+            (&general_weather, "UnItS", vec![None, Some(vec![0])]),
+            (&general_weather, "zzz", vec![None, None]),
+            // A key name.
+            (&location, "wifi_l", vec![Some(vec![1])]),
+            (&about, "", vec![Some(vec![])]),
+            (&about, "abo", vec![Some(vec![])]),
+            (&about, "zzz", vec![None]),
+        ];
+        for (pages, query, want) in cases {
+            assert_eq!(filter(pages, query), want, "{} {query:?}", pages[0].title);
+        }
     }
 
+    /// A collapsible group opens on its rows that match the query (or all of them on its
+    /// title), and stays as it is on an empty query or no match. A query that is in the
+    /// page's title ("Hotkeys") still opens a group on its rows that match it; one that
+    /// matches none of them leaves the group as it is.
     #[test]
     fn a_collapsible_group_opens_on_its_matching_rows() {
         let apps = group(
@@ -194,30 +193,29 @@ mod tests {
                 row("KeePassXC", &["apps/keepassxc"]),
             ],
         );
-        assert_eq!(revealed_rows(&apps, ""), None);
-        assert_eq!(revealed_rows(&apps, "fire"), Some(vec![0]));
-        assert_eq!(revealed_rows(&apps, "FI"), Some(vec![0, 1]));
-        assert_eq!(revealed_rows(&apps, "applic"), Some(vec![0, 1, 2]));
-        assert_eq!(revealed_rows(&apps, "zzz"), None);
-    }
-
-    /// A query that is in the page's title ("Hotkeys") still opens a group on its rows that
-    /// match it; one that matches none of them leaves the group as it is.
-    #[test]
-    fn a_query_in_the_page_title_still_opens_matching_rows() {
-        let apps = group(
+        let hotkeys_apps = group(
             Some("Applications"),
             vec![
                 row("Firefox", &["apps/firefox"]),
                 row("KeyCastr", &["apps/keycastr"]),
             ],
         );
-        // "key" is in "Hotkeys" and in "KeyCastr".
-        assert_eq!(revealed_rows(&apps, "key"), Some(vec![1]));
-        assert_eq!(revealed_rows(&apps, "hot"), None);
+        let cases = [
+            (&apps, "", None),
+            (&apps, "fire", Some(vec![0])),
+            (&apps, "FI", Some(vec![0, 1])),
+            (&apps, "applic", Some(vec![0, 1, 2])),
+            (&apps, "zzz", None),
+            // "key" is in "Hotkeys" and in "KeyCastr".
+            (&hotkeys_apps, "key", Some(vec![1])),
+            (&hotkeys_apps, "hot", None),
+        ];
+        for (group, query, want) in cases {
+            assert_eq!(revealed_rows(group, query), want, "{query:?}");
+        }
         let pages = vec![PageText {
             title: "Hotkeys".into(),
-            groups: vec![apps],
+            groups: vec![hotkeys_apps],
         }];
         assert_eq!(filter(&pages, "key"), [Some(vec![0])]);
     }
