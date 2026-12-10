@@ -638,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn slow_source_answers_after_300_ms_and_only_for_slow_queries() {
+    fn slow_source_answers_after_300_ms_only_for_slow_queries_with_a_row_to_choose() {
         let mut m = DemoModule::new();
         assert!(m.is_dynamic_source());
         assert!(m.search("calc").unwrap().items.is_empty());
@@ -647,11 +647,7 @@ mod tests {
         assert!(started.elapsed() >= SLOW_DELAY);
         assert_eq!(found.len(), 1);
         assert!(found[0].id.is_valid() && found[0].id.provider() == "demo");
-    }
-
-    #[test]
-    fn slow_result_row_can_be_chosen() {
-        let found = DemoModule::new().search("slow").unwrap().items;
+        // The row it answers can be chosen.
         let effects = DemoModule::new().run_action(&found[0], "open").unwrap();
         let [Effect::Toast(t)] = effects.as_slice() else {
             panic!("expected one toast")

@@ -103,18 +103,6 @@ fn a_list_of_strings_fits_only_as_strings() {
 }
 
 #[test]
-fn files_keys_are_recognized() {
-    let file: toml::Table = "[files]\nroots = [\"~\"]\nbuiltin_preview = true\nzz = 1\n"
-        .parse()
-        .unwrap();
-    let paths: Vec<String> = unrecognized(&file)
-        .iter()
-        .map(|u| u.path.join("."))
-        .collect();
-    assert_eq!(paths, ["files.zz"]);
-}
-
-#[test]
 fn wrong_type_is_invalid_not_missing() {
     let file: toml::Table = "[location]\ncity = 5\n".parse().unwrap();
     let city = builtin_keys()
@@ -130,37 +118,37 @@ fn wrong_type_is_invalid_not_missing() {
 }
 
 #[test]
-fn wrong_typed_autostart_is_still_an_error() {
+fn a_wrong_typed_autostart_is_an_error() {
     assert!(Settings::parse("[launcher]\nautostart = \"yes\"\n").is_err());
 }
 
 #[test]
 fn unrecognized_lists_unknown_keys_at_every_level() {
-    let file: toml::Table =
-        "zz = 1\nwidgets = []\n[launcher]\nfoo = true\n[location]\nbar = \"x\"\n[home]\nbaz = 2\n"
-            .parse()
-            .unwrap();
-    let mut paths: Vec<String> = unrecognized(&file)
-        .iter()
-        .map(|u| u.path.join("."))
-        .collect();
-    paths.sort();
-    let mut expected = ["zz", "widgets", "launcher.foo", "location.bar", "home.baz"];
-    expected.sort();
-    assert_eq!(paths, expected);
-}
-
-#[test]
-fn plugin_switches_are_recognized() {
-    let file: toml::Table = "[enabled_plugins]\nweather = false\n".parse().unwrap();
-    assert!(unrecognized(&file).is_empty(), "{:?}", unrecognized(&file));
-}
-
-#[test]
-fn numbers_in_plugin_tables_reach_plugins_as_text() {
-    let s = Settings::parse("[plugins.p]\nn = 10\nf = 2.5\n").unwrap();
-    assert_eq!(s.plugin_preferences["p"]["n"], "10");
-    assert_eq!(s.plugin_preferences["p"]["f"], "2.5");
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "zz = 1\nwidgets = []\n[launcher]\nfoo = true\n[location]\nbar = \"x\"\n[home]\nbaz = 2\n",
+            &["home.baz", "launcher.foo", "location.bar", "widgets", "zz"],
+        ),
+        (
+            "[files]\nroots = [\"~\"]\nbuiltin_preview = true\nzz = 1\n",
+            &["files.zz"],
+        ),
+        ("[enabled_plugins]\nweather = false\n", &[]),
+        (
+            "[calendar]\nnext_event = \"1h\"\nlinks = []\nhidden = []\n",
+            &[],
+        ),
+        ("[calendar]\nnope = 1\n", &["calendar.nope"]),
+    ];
+    for (text, expected) in cases {
+        let file: toml::Table = text.parse().unwrap();
+        let mut paths: Vec<String> = unrecognized(&file)
+            .iter()
+            .map(|u| u.path.join("."))
+            .collect();
+        paths.sort();
+        assert_eq!(paths, expected, "{text}");
+    }
 }
 
 fn number(min: Option<f64>, max: Option<f64>, integer: bool) -> ValueKind {
@@ -298,14 +286,4 @@ fn any_string_fits_a_time_zone() {
         );
     }
     assert!(!value_fits(&ValueKind::TimeZone, &Integer(3)));
-}
-
-#[test]
-fn calendar_keys_are_recognized() {
-    let file: toml::Table = "[calendar]\nnext_event = \"1h\"\nlinks = []\nhidden = []\n"
-        .parse()
-        .unwrap();
-    assert!(unrecognized(&file).is_empty(), "{:?}", unrecognized(&file));
-    let file: toml::Table = "[calendar]\nnope = 1\n".parse().unwrap();
-    assert_eq!(unrecognized(&file).len(), 1);
 }

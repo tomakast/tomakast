@@ -215,7 +215,7 @@ fn no_top1_change_for_latin_prefixes() {
 /// repeating the corpus. This is a measurement, not a gate: the 5 ms budget is checked by
 /// `engine.rs`. Run: `cargo test --release -p tomakast-core -- --ignored --nocapture stress_across`.
 #[test]
-#[ignore]
+#[ignore = "measurement, not a gate: run in release with --ignored --nocapture"]
 fn stress_across_scripts() {
     use std::time::Instant;
     use tomakast_core::ItemId;

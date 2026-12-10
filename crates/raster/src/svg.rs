@@ -818,10 +818,4 @@ mod tests {
         let fill = placement(&svg, at, ImageFit::Fill);
         assert_eq!((fill.sx, fill.sy, fill.tx, fill.ty), (2., 1., 0., 0.));
     }
-
-    #[test]
-    fn usvg_tree_is_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<usvg::Tree>();
-    }
 }

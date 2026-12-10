@@ -57,40 +57,54 @@ fn history_order_survives_a_reload_within_one_second() {
     assert_eq!(queries(&reload(&path)), ["cc", "aa", "bb"]);
 }
 
+/// Writes queries `q0` to `q{n-1}`, `q{i}` used at `i`, into the store at `path` in one
+/// transaction: a write each through the store would sync the file a thousand times.
+fn seed(path: &std::path::Path, n: i64) {
+    drop(Store::open(path).unwrap());
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    let tx = conn.transaction().unwrap();
+    for i in 0..n {
+        tx.execute(
+            "INSERT INTO query_history(id, query, at_unix, modified_at) VALUES (?1, ?2, ?3, ?3)",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), format!("q{i}"), i],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
 #[test]
 fn record_keeps_the_newest_1000() {
     let (_d, path) = file();
+    seed(&path, 999);
     let h = reload(&path);
-    for i in 0..1001 {
-        h.record(&format!("q{i}"), i);
-    }
+    h.record("q999", 999);
+    assert_eq!(h.entries().len(), 1000, "the 1000th entry drops none");
+    h.record("q1000", 1000);
     let check = |h: &QueryHistory| {
         assert_eq!(h.entries().len(), 1000);
         assert_eq!(h.nth_query(0), Some("q1000".into()));
         assert_eq!(h.nth_query(999), Some("q1".into()));
     };
     check(&h);
-    check(&reload(&path));
+    // Read before a reload, which would prune the store itself.
     assert_eq!(
         Store::open(&path)
             .unwrap()
             .load_query_history(2000)
             .unwrap()
             .len(),
-        1000
+        1000,
+        "the dropped entry is deleted on disk"
     );
+    check(&reload(&path));
 }
 
 #[test]
 fn load_prunes_a_store_beyond_the_cap() {
     let (_d, path) = file();
-    let store = Store::open(&path).unwrap();
-    for i in 0..1005 {
-        store
-            .upsert_query(&uuid::Uuid::new_v4().to_string(), &format!("q{i}"), i)
-            .unwrap();
-    }
-    assert_eq!(QueryHistory::load(store).unwrap().entries().len(), 1000);
+    seed(&path, 1005);
+    assert_eq!(reload(&path).entries().len(), 1000);
     let again = Store::open(&path).unwrap();
     assert_eq!(again.load_query_history(2000).unwrap().len(), 1000);
 }

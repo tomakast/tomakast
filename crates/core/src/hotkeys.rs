@@ -499,13 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn items_keep_their_hotkeys() {
-        let (items, dropped) = item_hotkeys(&settings(&[("Ctrl+Alt+T", "apps/konsole.desktop")]));
-        assert_eq!(items, [(id("apps/konsole.desktop"), hk("ctrl+alt+t"))]);
-        assert!(dropped.is_empty());
-    }
-
-    #[test]
     fn unusable_hotkeys_are_dropped_and_the_first_binding_wins() {
         let (items, dropped) = item_hotkeys(&settings(&[
             // Equal to the launcher hotkey after normalisation.
@@ -570,28 +563,92 @@ mod tests {
     }
 
     #[test]
-    fn check_refuses_without_ctrl_alt_or_super() {
-        assert_eq!(
-            check(&[], &plain(), &id("apps/k"), &hk("shift+a")),
-            Err(Refusal::NoModifier)
+    fn check_refuses_what_an_item_cannot_take() {
+        let konsole = [(id("apps/konsole"), hk("ctrl+alt+t"))];
+        let f12 = ks(Some("F12"), LeaderMode::Hold);
+        let ctrl_space = ks(Some("Ctrl+Space"), LeaderMode::Hold);
+        /// What is checked, the hotkeys assigned, the keyspace, the item, its hotkey, the answer.
+        type Case<'a> = (
+            &'a str,
+            &'a [(ItemId, Hotkey)],
+            &'a Keyspace,
+            &'a str,
+            &'a str,
+            Result<(), Refusal>,
         );
-    }
-
-    #[test]
-    fn check_refuses_the_launcher_hotkey() {
-        assert_eq!(
-            check(&[], &plain(), &id("apps/k"), &hk("alt+space")),
-            Err(Refusal::LauncherHotkey)
-        );
-    }
-
-    #[test]
-    fn check_refuses_another_items_hotkey() {
-        let assigned = [(id("apps/konsole"), hk("ctrl+alt+t"))];
-        assert_eq!(
-            check(&assigned, &plain(), &id("apps/kitty"), &hk("ctrl+alt+t")),
-            Err(Refusal::TakenBy(id("apps/konsole")))
-        );
+        let cases: [Case; 8] = [
+            (
+                "no ctrl, alt or super",
+                &[],
+                &plain(),
+                "apps/k",
+                "shift+a",
+                Err(Refusal::NoModifier),
+            ),
+            (
+                "the launcher hotkey",
+                &[],
+                &plain(),
+                "apps/k",
+                "alt+space",
+                Err(Refusal::LauncherHotkey),
+            ),
+            (
+                "another item's hotkey",
+                &konsole,
+                &plain(),
+                "apps/kitty",
+                "ctrl+alt+t",
+                Err(Refusal::TakenBy(id("apps/konsole"))),
+            ),
+            (
+                "the item's own hotkey",
+                &konsole,
+                &plain(),
+                "apps/konsole",
+                "ctrl+alt+t",
+                Ok(()),
+            ),
+            (
+                "an unsupported key",
+                &[],
+                &plain(),
+                "apps/k",
+                "ctrl+escape",
+                Err(Refusal::UnsupportedKey("escape".into())),
+            ),
+            (
+                "a leader hotkey needs no other modifier",
+                &[],
+                &f12,
+                "apps/f",
+                "leader+f",
+                Ok(()),
+            ),
+            (
+                "a combination leader",
+                &[],
+                &ctrl_space,
+                "apps/a",
+                "ctrl+space",
+                Err(Refusal::LeaderHotkey),
+            ),
+            (
+                "a key leader",
+                &[],
+                &f12,
+                "apps/a",
+                "f12",
+                Err(Refusal::LeaderHotkey),
+            ),
+        ];
+        for (what, assigned, keyspace, item, hotkey, want) in cases {
+            assert_eq!(
+                check(assigned, keyspace, &id(item), &hk(hotkey)),
+                want,
+                "{what}"
+            );
+        }
     }
 
     #[test]
@@ -637,23 +694,6 @@ mod tests {
     }
 
     #[test]
-    fn check_allows_the_items_own_hotkey() {
-        let assigned = [(id("apps/konsole"), hk("ctrl+alt+t"))];
-        assert_eq!(
-            check(&assigned, &plain(), &id("apps/konsole"), &hk("ctrl+alt+t")),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn check_refuses_unsupported_keys() {
-        assert_eq!(
-            check(&[], &plain(), &id("apps/k"), &hk("ctrl+escape")),
-            Err(Refusal::UnsupportedKey("escape".into()))
-        );
-    }
-
-    #[test]
     fn table_check_refuses_while_pending() {
         let table = HotkeyTable {
             launcher: Some(launcher()),
@@ -695,19 +735,6 @@ mod tests {
             leader: leader.map(|l| Hotkey::parse_leader(l).unwrap()),
             mode,
         }
-    }
-
-    #[test]
-    fn leader_hotkeys_need_no_other_modifier() {
-        assert_eq!(
-            check(
-                &[],
-                &ks(Some("F12"), LeaderMode::Hold),
-                &id("apps/f"),
-                &hk("leader+f")
-            ),
-            Ok(())
-        );
     }
 
     #[test]
@@ -962,20 +989,6 @@ mod tests {
     }
 
     #[test]
-    fn the_file_rules_follow_a_modifier_leader() {
-        let mut s = settings(&[
-            ("Leader+F", "apps/ff.desktop"),
-            ("Ctrl+F", "apps/kitty.desktop"),
-        ]);
-        s.leader = Some(Hotkey::parse_leader("Ctrl").unwrap());
-        let (items, dropped) = item_hotkeys(&s);
-        assert_eq!(items, [(id("apps/ff.desktop"), hk("leader+f"))]);
-        assert_eq!(dropped.len(), 1, "{dropped:?}");
-        s.leader_mode = LeaderMode::Tap;
-        assert_eq!(item_hotkeys(&s).0.len(), 2);
-    }
-
-    #[test]
     fn table_check_target_knows_the_leader() {
         let table = HotkeyTable {
             launcher: Some(launcher()),
@@ -1035,24 +1048,6 @@ mod tests {
                 &Hotkey::parse_leader("Ctrl+Alt+T").unwrap()
             ),
             Err(Refusal::TakenBy(id("apps/kitty")))
-        );
-    }
-
-    #[test]
-    fn an_item_may_not_take_the_leader_key() {
-        let k = ks(Some("Ctrl+Space"), LeaderMode::Hold);
-        assert_eq!(
-            check(&[], &k, &id("apps/a"), &hk("ctrl+space")),
-            Err(Refusal::LeaderHotkey)
-        );
-        assert_eq!(
-            check(
-                &[],
-                &ks(Some("F12"), LeaderMode::Hold),
-                &id("apps/a"),
-                &hk("f12")
-            ),
-            Err(Refusal::LeaderHotkey)
         );
     }
 

@@ -332,31 +332,21 @@ mod tests {
     }
 
     #[test]
-    fn safety_timeout_closes_held() {
+    fn safety_timeout_closes_held_and_armed() {
         let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Hold);
-        assert_eq!(m.deadline(), None);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.deadline(), Some(t0 + SAFETY_CLOSE));
-        assert_eq!(m.on(LeaderInput::Tick, t0 + Duration::from_secs(4), &b), []);
-        assert_eq!(
-            m.on(LeaderInput::Tick, t0 + Duration::from_secs(5), &b),
-            [LeaderEffect::Close]
-        );
-        assert_eq!(m.deadline(), None);
-    }
-
-    #[test]
-    fn safety_timeout_closes_armed() {
-        let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Tap);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.deadline(), Some(t0 + SAFETY_CLOSE));
-        assert_eq!(m.on(LeaderInput::Tick, t0 + Duration::from_secs(4), &b), []);
-        assert_eq!(
-            m.on(LeaderInput::Tick, t0 + Duration::from_secs(5), &b),
-            [LeaderEffect::Close]
-        );
+        for mode in [LeaderMode::Hold, LeaderMode::Tap] {
+            let mut m = LeaderMachine::new(mode);
+            assert_eq!(m.deadline(), None, "{mode:?}");
+            m.on(LeaderInput::Pressed, t0, &b);
+            assert_eq!(m.deadline(), Some(t0 + SAFETY_CLOSE), "{mode:?}");
+            assert_eq!(m.on(LeaderInput::Tick, t0 + Duration::from_secs(4), &b), []);
+            assert_eq!(
+                m.on(LeaderInput::Tick, t0 + Duration::from_secs(5), &b),
+                [LeaderEffect::Close],
+                "{mode:?}"
+            );
+            assert_eq!(m.deadline(), None, "{mode:?}");
+        }
     }
 
     #[test]

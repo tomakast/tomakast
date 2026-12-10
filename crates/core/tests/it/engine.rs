@@ -117,7 +117,7 @@ fn record_launch_returns_the_stored_record() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
 fn search_10k_under_5ms() {
     let items: Vec<Item> = (0..10_000)
         .map(|i| {
@@ -168,7 +168,7 @@ const CYRILLIC_NAMES: &[(&str, &str, &str)] = &[
 ];
 
 #[test]
-#[ignore]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
 fn search_across_10k_under_5ms() {
     let items: Vec<Item> = (0..10_000)
         .map(|i| {

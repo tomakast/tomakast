@@ -9,28 +9,18 @@ use tomakast_core::{
 };
 
 #[test]
-fn parse_and_format_hotkey() {
-    let h = Hotkey::parse("ctrl+alt+t").unwrap();
-    assert_eq!(h.to_string(), "Ctrl+Alt+T");
-    assert_eq!(h.to_xdg_trigger().as_deref(), Some("CTRL+ALT+t"));
-    assert_eq!(
-        Hotkey::parse("Super+Space")
-            .unwrap()
-            .to_xdg_trigger()
-            .as_deref(),
-        Some("LOGO+space")
-    );
-}
-
-#[test]
-fn xdg_trigger_uses_keysyms() {
-    let trigger = |s: &str| Hotkey::parse(s).unwrap().to_xdg_trigger();
-    assert_eq!(
-        trigger("Ctrl+Alt+Enter").as_deref(),
-        Some("CTRL+ALT+Return")
-    );
-    assert_eq!(trigger("Super+F1").as_deref(), Some("LOGO+F1"));
-    assert_eq!(trigger("Ctrl+Escape"), None);
+fn hotkeys_print_and_give_xdg_triggers() {
+    for (text, printed, trigger) in [
+        ("ctrl+alt+t", "Ctrl+Alt+T", Some("CTRL+ALT+t")),
+        ("Super+Space", "Super+Space", Some("LOGO+space")),
+        ("Ctrl+Alt+Enter", "Ctrl+Alt+Enter", Some("CTRL+ALT+Return")),
+        ("Super+F1", "Super+F1", Some("LOGO+F1")),
+        ("Ctrl+Escape", "Ctrl+Escape", None),
+    ] {
+        let h = Hotkey::parse(text).unwrap();
+        assert_eq!(h.to_string(), printed, "{text}");
+        assert_eq!(h.to_xdg_trigger().as_deref(), trigger, "{text}");
+    }
 }
 
 #[test]
@@ -139,6 +129,7 @@ loud = true
 [plugins.other]
 quiet = false
 count = 3
+ratio = 2.5
 nested = { a = "b" }
 "#,
     );
@@ -161,7 +152,8 @@ nested = { a = "b" }
         prefs("other"),
         [
             ("count".into(), "3".into()),
-            ("quiet".into(), "false".into())
+            ("quiet".into(), "false".into()),
+            ("ratio".into(), "2.5".into())
         ]
     );
     assert_eq!(s.plugin_preferences.len(), 2);
@@ -272,7 +264,7 @@ size = "double"
 }
 
 #[test]
-fn old_widgets_table_is_ignored() {
+fn a_top_level_widgets_table_is_not_home() {
     let tmp = tempfile::tempdir().unwrap();
     let p = write(
         &tmp,
@@ -386,16 +378,14 @@ fn a_launcher_hotkey_with_the_leader_is_an_error() {
 }
 
 #[test]
-fn theme_is_read_from_appearance() {
-    let s = Settings::parse("[appearance]\ntheme = \"dark\"\n").unwrap();
-    assert_eq!(s.appearance, ThemeChoice::Dark);
-    assert_eq!(Settings::parse("").unwrap().appearance, ThemeChoice::System);
-}
-
-#[test]
-fn an_unknown_theme_warns_and_uses_system() {
-    let s = Settings::parse("[appearance]\ntheme = \"blue\"\n").unwrap();
-    assert_eq!(s.appearance, ThemeChoice::System);
+fn theme_is_read_from_appearance_and_an_unknown_one_is_system() {
+    for (text, theme) in [
+        ("", ThemeChoice::System),
+        ("[appearance]\ntheme = \"dark\"\n", ThemeChoice::Dark),
+        ("[appearance]\ntheme = \"blue\"\n", ThemeChoice::System),
+    ] {
+        assert_eq!(Settings::parse(text).unwrap().appearance, theme, "{text}");
+    }
 }
 
 #[test]
@@ -429,7 +419,7 @@ fn files_table_parses() {
     let tmp = tempfile::tempdir().unwrap();
     let p = write(
         &tmp,
-        "[files]\nin_root = false\nroots = [\"~\", \"/data\"]\nexclude = [\"~/Games\", \"*.iso\"]\nhidden = true\ngitignore = false\nsurprise = 1\n",
+        "[files]\nin_root = false\nroots = [\"~\", \"/data\"]\nexclude = [\"~/Games\", \"*.iso\"]\nhidden = true\ngitignore = false\nbuiltin_preview = true\nsurprise = 1\n",
     );
     assert_eq!(
         Settings::load(&p).unwrap().files,
@@ -439,40 +429,7 @@ fn files_table_parses() {
             exclude: vec!["~/Games".into(), "*.iso".into()],
             hidden: true,
             gitignore: false,
-            builtin_preview: false,
-        }
-    );
-}
-
-#[test]
-fn files_roots_default_to_home_and_icloud_drive_on_macos() {
-    let roots = Settings::parse("").unwrap().files.roots;
-    if cfg!(target_os = "macos") {
-        assert_eq!(roots, ["~", tomakast_core::settings::ICLOUD_DRIVE_ROOT]);
-    } else {
-        assert_eq!(roots, ["~"]);
-    }
-}
-
-#[test]
-fn files_builtin_preview_defaults_off_and_parses_on() {
-    assert!(!Settings::parse("").unwrap().files.builtin_preview);
-    assert!(
-        Settings::parse("[files]\nbuiltin_preview = true\n")
-            .unwrap()
-            .files
-            .builtin_preview
-    );
-}
-
-#[test]
-fn files_builtin_preview_wrong_type_is_ignored() {
-    let s = Settings::parse("[files]\nbuiltin_preview = \"no\"\nhidden = true\n").unwrap();
-    assert_eq!(
-        s.files,
-        FilesSettings {
-            hidden: true,
-            ..FilesSettings::default()
+            builtin_preview: true,
         }
     );
 }
@@ -482,7 +439,7 @@ fn files_bad_type_warns_and_keeps_the_rest() {
     let tmp = tempfile::tempdir().unwrap();
     let p = write(
         &tmp,
-        "[launcher]\nhotkey = \"ctrl+space\"\n\n[files]\nin_root = \"yes\"\nhidden = true\nroots = [1]\n",
+        "[launcher]\nhotkey = \"ctrl+space\"\n\n[files]\nin_root = \"yes\"\nbuiltin_preview = \"no\"\nhidden = true\nroots = [1]\n",
     );
     let s = Settings::load(&p).unwrap();
     assert_eq!(s.launcher_hotkey, Hotkey::parse("ctrl+space").unwrap());

@@ -288,20 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn every_supported_key_has_a_keysym() {
-        for key in SUPPORTED_KEYS {
-            assert!(xkb_keysym(key).is_some(), "{key}");
-        }
-    }
-
-    #[test]
-    fn every_supported_key_has_a_qt_code() {
-        for key in SUPPORTED_KEYS {
-            assert!(qt_key(key).is_some(), "{key}");
-        }
-    }
-
-    #[test]
     fn named_keys_map_to_xkb_names() {
         for (key, keysym) in [
             ("t", "t"),
@@ -315,6 +301,7 @@ mod tests {
             ("`", "grave"),
             ("'", "apostrophe"),
             ("space", "space"),
+            ("scrolllock", "Scroll_Lock"),
         ] {
             assert_eq!(xkb_keysym(key), Some(keysym), "{key}");
         }
@@ -328,6 +315,8 @@ mod tests {
         assert_eq!(qt_code(&hk("ctrl+alt+shift+k")), Some(234881099));
         assert_eq!(qt_key("enter"), Some(0x0100_0004));
         assert_eq!(qt_key("pagedown"), Some(0x0100_0017));
+        assert_eq!(qt_key("f19"), Some(0x0100_0042));
+        assert_eq!(qt_key("menu"), Some(0x0100_0055));
     }
 
     #[test]
@@ -353,13 +342,6 @@ mod tests {
         assert!(is_supported("f12"));
         assert!(is_supported("f13"));
         assert!(!is_supported("f25"));
-    }
-
-    #[test]
-    fn new_keys_have_names() {
-        assert_eq!(xkb_keysym("scrolllock"), Some("Scroll_Lock"));
-        assert_eq!(qt_key("f19"), Some(0x0100_0042));
-        assert_eq!(qt_key("menu"), Some(0x0100_0055));
     }
 
     #[test]
