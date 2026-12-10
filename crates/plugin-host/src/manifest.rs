@@ -1275,6 +1275,11 @@ http = ["example.com", "*.example.org"]
                 "kind = \"number\"\ndefault = \"10\"\nmin = 1\nmax = 20\nstep = 1\n",
                 number(Some(1.0), Some(20.0), Some(1.0), true),
             ),
+            // Not every bound and no default: a float field.
+            (
+                "kind = \"number\"\nmin = 0\n",
+                number(Some(0.0), None, None, false),
+            ),
             // No bounds: whole when the default is.
             (
                 "kind = \"number\"\ndefault = \"3\"\n",
