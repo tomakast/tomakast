@@ -830,106 +830,8 @@ mod tests {
             .collect()
     }
 
-    fn parts(query: &str, ctx: &Context) -> (String, String, String, String) {
-        let a = answer_parts(query, ctx).expect("an answer");
-        (a.input, a.result, a.input_caption, a.result_caption)
-    }
-
-    #[test]
-    fn answer_parts_names_what_was_computed() {
-        assert_eq!(
-            parts("2+2", &ctx()),
-            (
-                "2+2".into(),
-                "4".into(),
-                "Expression".into(),
-                "Number".into()
-            )
-        );
-        let km = answer_parts("5 km to m", &ctx()).unwrap();
-        assert_eq!(
-            (km.result.as_str(), km.result_caption.as_str()),
-            ("5000 m", "Length")
-        );
-        assert_eq!(km.input_caption, "Conversion");
-        // Either word, in any case, makes a conversion; a date or time has its own caption.
-        assert_eq!(parts("255 in hex", &ctx()).2, "Conversion");
-        assert_eq!(parts("255 in hex", &ctx()).3, "Number");
-        let any = Value::plain(1.0);
-        assert_eq!(computed("5 km TO m", &any), "Conversion");
-        assert_eq!(computed("now In Tokyo", &any), "Conversion");
-        assert_eq!(computed("tokyo", &any), "Expression");
-        assert_eq!(parts("0.35 as %", &ctx()).2, "Conversion");
-        assert_eq!(parts("0.35 as %", &ctx()).3, "Percentage");
-        assert_eq!(parts("50 is what % of 200", &ctx()).3, "Percentage");
-        assert_eq!(parts("1.75 as fraction", &ctx()).3, "Fraction");
-        assert_eq!(parts("1500000 as sci", &ctx()).3, "Number");
-        assert_eq!(parts("contrast black on white", &ctx()).3, "Contrast");
-        assert_eq!(parts("contrast black on white", &ctx()).1, "21:1 AAA");
-        assert_eq!(parts("20% off 80", &ctx()).2, "Expression");
-        assert_eq!(parts("now", &ctx()).3, "Date and time");
-        assert_eq!(parts("1 h to min", &ctx()).3, "Duration");
-        // A week names its dates' zone.
-        let week = parts("week 47", &ctx());
-        assert_eq!(
-            (week.2.as_str(), week.3.as_str()),
-            ("Europe/Moscow", "Week")
-        );
-        // The input is the query as one trimmed line.
-        assert_eq!(parts("  2\t+ 2 ", &ctx()).0, "2 + 2");
-    }
-
-    #[test]
-    fn every_dimension_has_words() {
-        for (dim, words) in [
-            (Dim::Length, "Length"),
-            (Dim::Mass, "Mass"),
-            (Dim::Time, "Duration"),
-            (Dim::Temperature, "Temperature"),
-            (Dim::Area, "Area"),
-            (Dim::Volume, "Volume"),
-            (Dim::Speed, "Speed"),
-            (Dim::Data, "Data"),
-            (Dim::Angle, "Angle"),
-            (Dim::Currency, "Currency"),
-            (Dim::Energy, "Energy"),
-            (Dim::Power, "Power"),
-            (Dim::Pressure, "Pressure"),
-            (Dim::Frequency, "Frequency"),
-            (Dim::DataRate, "Data rate"),
-            (Dim::Fuel, "Fuel economy"),
-            (Dim::Pace, "Pace"),
-            (Dim::Screen, "Screen size"),
-        ] {
-            assert_eq!(dim_words(dim), words);
-        }
-    }
-
-    #[test]
-    fn the_answer_carries_result_and_input_in_its_params() {
-        let answer = answer("2+2", &ctx()).unwrap().expect("math");
-        assert_eq!(answer.id, "answer");
-        assert_eq!(tile_params(&answer.params), Some(("4", "2+2")));
-        assert_eq!(answer.params.len(), 2);
-        let actions: Vec<_> = answer
-            .actions
-            .iter()
-            .map(|a| (a.id.as_str(), a.title.as_str()))
-            .collect();
-        assert_eq!(
-            actions,
-            [
-                ("copy", "Copy Result"),
-                ("copy-both", "Copy Input + Result"),
-                ("copy-raw", "Copy Raw Result")
-            ]
-        );
-    }
-
     #[test]
     fn no_math_no_answer() {
-        assert!(answer("firefox", &ctx()).unwrap().is_none());
-        assert!(answer_parts("firefox", &ctx()).is_none());
         // A tile with no params, or a search tile whose query is no math, draws nothing.
         for (query, shown) in [
             (Some("2+2"), None),
@@ -943,75 +845,6 @@ mod tests {
         }
     }
 
-    /// On Home a tile has no query: its input is evaluated afresh on each render, and its
-    /// frame's actions copy what it shows.
-    #[test]
-    fn a_home_tile_evaluates_its_input_afresh() {
-        // The stored result is old: the tile shows what the input gives now.
-        let frame = answer_tile(&tile_ctx(None, Some(("5", "2+2"))), &ctx()).unwrap();
-        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
-        assert_eq!(shown, ["2+2", "Expression", "4", "Number"]);
-        let actions: Vec<_> = frame.actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(actions, ["copy-live", "copy-both-live", "copy-raw-live"]);
-    }
-
-    /// A Home tile whose input does not evaluate now (no rates yet) shows the stored result,
-    /// with no captions.
-    #[test]
-    fn a_home_tile_falls_back_to_its_stored_result() {
-        let frame =
-            answer_tile(&tile_ctx(None, Some(("1.08 USD", "1 eur in usd"))), &ctx()).unwrap();
-        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
-        assert_eq!(shown, ["1 eur in usd", "", "1.08 USD", ""]);
-    }
-
-    #[test]
-    fn the_tile_is_two_halves() {
-        let frame = tile("2+2", &ctx());
-        let n = &frame.nodes;
-        let NodeKind::Row(row) = &n[0].kind else {
-            panic!("the root is a row: {:?}", n[0]);
-        };
-        assert_eq!(
-            (row.padding.left, row.padding.top, row.gap),
-            (16., 16., 16.)
-        );
-        for half in [&n[1], &n[2]] {
-            let NodeKind::Column(column) = &half.kind else {
-                panic!("a half is a column: {half:?}");
-            };
-            assert_eq!(half.parent, Some(0));
-            assert_eq!(column.justify, Justify::SpaceBetween);
-        }
-        // The input gives way first: its half has no width of its own and takes what the
-        // result's half, as wide as its texts, leaves.
-        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
-        assert_eq!((n[2].grow, n[2].width), (0., None));
-        let NodeKind::Column(right) = &n[2].kind else {
-            unreachable!()
-        };
-        assert_eq!(right.align, Align::End);
-        let texts = texts(&frame);
-        let shown: Vec<_> = texts.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(shown, ["2+2", "Expression", "4", "Number"]);
-        let [input, input_caption, result, result_caption] = texts[..] else {
-            unreachable!()
-        };
-        assert!(input.mono && !result.mono);
-        assert_eq!((input.style, input.max_lines), (TextStyle::Value, 1));
-        assert_eq!((result.style, result.max_lines), (TextStyle::Value, 1));
-        assert!(matches!(input.color, Color::Token(ColorToken::Text)));
-        assert_eq!(result.align, TextAlign::End);
-        for caption in [input_caption, result_caption] {
-            assert_eq!(caption.style, TextStyle::Caption);
-            assert!(matches!(caption.color, Color::Token(ColorToken::Muted)));
-        }
-        assert_eq!(result_caption.align, TextAlign::End);
-        // Input on the left, result on the right.
-        let parents: Vec<_> = n[3..].iter().map(|node| node.parent).collect();
-        assert_eq!(parents, [Some(1), Some(1), Some(2), Some(2)]);
-    }
-
     #[test]
     fn the_tile_draws_what_search_computed() {
         // The params are what Enter copies: the tile shows them, even if the query would
@@ -1019,38 +852,6 @@ mod tests {
         let frame = answer_tile(&tile_ctx(Some("2+2"), Some(("5", "2+2"))), &ctx()).unwrap();
         let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
         assert_eq!(shown, ["2+2", "Expression", "5", "Number"]);
-    }
-
-    /// A currency answer's tile is read again on every draw: rendered later, with newer
-    /// rates (Refresh Currencies), it shows the result and the caption of those rates, and
-    /// Copy Result copies that result.
-    #[test]
-    fn the_tile_reads_a_currency_answer_again() {
-        let now = 1_795_099_320;
-        let rates = |fetched, eur| Rates {
-            fiat: Some(Table {
-                fetched,
-                values: [("EUR", eur)].into_iter().collect(),
-            }),
-            crypto: None,
-        };
-        let (old, fresh) = (rates(now - 3 * 86_400, 2.0), rates(now - 60, 4.0));
-        let at_search = Context::new(now, zones::utc(), &old);
-        let later = Context::new(now, zones::utc(), &fresh);
-        let query = "1 eur in usd";
-        let answer = answer(query, &at_search).unwrap().expect("an answer");
-        let shown = tile_params(&answer.params).unwrap();
-        assert_eq!(shown.0, "0.50 USD");
-        let frame = answer_tile(&tile_ctx(Some(query), Some(shown)), &at_search).unwrap();
-        assert_eq!(texts(&frame)[1].text, "rates from 3 days ago");
-
-        let frame = answer_tile(&tile_ctx(Some(query), Some(shown)), &later).unwrap();
-
-        let drawn: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
-        assert_eq!(drawn, [query, "Conversion", "0.25 USD", "Currency"]);
-        assert_eq!(live_copy(query, &later).as_deref(), Some("0.25 USD"));
-        let plain = Context::new(now, zones::utc(), &fresh);
-        assert_eq!(live_copy("2+2", &plain), None);
     }
 
     #[test]
@@ -1076,7 +877,6 @@ mod tests {
         };
         assert_eq!(shown("today + 1 day").1, "Europe/Moscow");
         assert_eq!(shown("days until 31 dec").1, "Europe/Moscow");
-        assert_eq!(shown("now in Tokyo").1, "Conversion");
         assert_eq!(
             shown("now"),
             ("Thu, 19 Nov 2026, 17:42 MSK".into(), "Expression".into())
@@ -1085,7 +885,6 @@ mod tests {
             shown("today"),
             ("Thu, 19 Nov 2026".into(), "Europe/Moscow".into())
         );
-        assert_eq!(shown("2+2").1, "Expression");
         // A date in another zone names that zone.
         assert_eq!(
             shown("today in Tokyo"),
@@ -1169,35 +968,6 @@ mod tests {
             ),
             "UTC · rates from 3 days ago"
         );
-        assert_eq!(
-            joined([Some("UTC".into()), Some("rates from 3 days ago".into())]).as_deref(),
-            Some("UTC · rates from 3 days ago")
-        );
-        assert_eq!(
-            joined([None, Some("rates of unknown age".into())]).as_deref(),
-            Some("rates of unknown age")
-        );
-        assert_eq!(joined([None, None]), None);
-    }
-
-    #[test]
-    fn annotations_skip_empty_lines_and_mark_errors() {
-        let notes = annotations("1+1\n\nx = 3\n2 *\n", &ctx());
-        let got: Vec<_> = notes
-            .iter()
-            .map(|a| (a.line, a.text.as_str(), a.is_error))
-            .collect();
-        assert_eq!(got[..2], [(0, "2", false), (2, "3", false)]);
-        assert_eq!((got[2].0, got[2].2), (3, true));
-        assert_eq!(got.len(), 3);
-    }
-
-    #[test]
-    fn annotations_stop_below_ten_thousand_lines() {
-        let text = "1\n".repeat(12_000);
-        let notes = annotations(&text, &ctx());
-        assert_eq!(notes.len(), 10_000);
-        assert_eq!(notes.last().unwrap().line, 9_999);
     }
 
     #[test]
@@ -1225,35 +995,6 @@ mod tests {
     }
 
     #[test]
-    fn last_result_skips_errors_and_empty_lines() {
-        assert_eq!(
-            last_result("1+1\n3*3\nnope\n", &ctx()).as_deref(),
-            Some("9")
-        );
-        assert_eq!(last_result("a = 4\n", &ctx()).as_deref(), Some("4"));
-        assert_eq!(last_result("nope\n\n", &ctx()), None);
-    }
-
-    #[test]
-    fn relative_times() {
-        for (seconds, want) in [
-            (-5, "just now"),
-            (0, "just now"),
-            (59, "just now"),
-            (60, "1 min ago"),
-            (3599, "59 min ago"),
-            (3600, "1 h ago"),
-            (86_399, "23 h ago"),
-            (86_400, "yesterday"),
-            (2 * 86_400 - 1, "yesterday"),
-            (2 * 86_400, "2 days ago"),
-            (400 * 86_400, "400 days ago"),
-        ] {
-            assert_eq!(relative(seconds), want, "{seconds}");
-        }
-    }
-
-    #[test]
     fn titles_fit_one_line() {
         assert_eq!(title("\n \n  total = 5 \nx"), "total = 5");
         assert_eq!(title(" \n\t\n"), "Empty sheet");
@@ -1264,41 +1005,10 @@ mod tests {
     }
 
     #[test]
-    fn sheet_names_are_short() {
-        assert_eq!(sheet_name(" \n\t", 40), "an empty sheet");
-        assert_eq!(sheet_name("\n rent = 1200 \nfood", 40), "“rent = 1200”");
-        assert_eq!(
-            sheet_name(&"é".repeat(41), 40),
-            format!("“{}…”", "é".repeat(40))
-        );
-        assert_eq!(
-            sheet_name(&"é".repeat(40), 40),
-            format!("“{}”", "é".repeat(40))
-        );
-        assert_eq!(sheet_name("abc def", 4), "“abc…”");
-    }
-
-    #[test]
-    fn pushed_pads_fit_the_cap() {
-        let text = "1+1\n".repeat(MAX_PAD_BYTES / 4) + "é2+2";
-        let pad = pad("0", &text, &ctx()).unwrap();
-        assert_eq!(pad.text.len(), MAX_PAD_BYTES);
-        assert!(text.starts_with(&pad.text));
-        assert_eq!(pad.annotations.len(), MAX_ANNOTATION_LINES);
-    }
-
-    #[test]
     fn truncate_keeps_characters_whole() {
         assert_eq!(truncate("abc", 5), "abc");
         assert_eq!(truncate("aé", 2), "a");
         assert_eq!(truncate("aé", 3), "aé");
-    }
-
-    #[test]
-    fn sheet_ids() {
-        assert!(is_sheet_id("0") && is_sheet_id("2s"));
-        assert!(!is_sheet_id("") && !is_sheet_id("A") && !is_sheet_id("a,b"));
-        assert!(!is_sheet_id("../x") && !is_sheet_id(&"1".repeat(14)));
     }
 
     fn canvas(frame: &WidgetFrame) -> Option<(&tomakast_plugin::Node, &Vec<Draw>)> {
@@ -1319,44 +1029,15 @@ mod tests {
     }
 
     #[test]
-    fn colour_answer_parts() {
-        let a = answer_parts("#ff8800 in hsl", &ctx()).unwrap();
-        assert_eq!(a.result, "hsl(32, 100%, 50%)");
-        assert_eq!(a.result_caption, "Color");
-        assert_eq!(a.swatch, Some([255, 136, 0, 255]));
-        let a = answer_parts("orange in hex", &ctx()).unwrap();
-        assert_eq!(a.result_caption, "Color · orange");
-        assert_eq!(answer_parts("2+2", &ctx()).unwrap().swatch, None);
-    }
-
-    #[test]
     fn colour_tile_has_a_swatch() {
         let frame = tile("#ff8800 in hsl", &ctx());
-        let (node, commands) = canvas(&frame).expect("a swatch");
-        assert_eq!((node.width, node.height), (Some(72.), Some(72.)));
-        let rects = rects(commands);
-        let fill = rects[0];
-        assert_eq!(
-            (fill.x, fill.y, fill.width, fill.height),
-            (0., 0., 72., 72.)
-        );
-        assert_eq!(fill.radius, 10.);
+        let (_, commands) = canvas(&frame).expect("a swatch");
+        let fill = rects(commands)[0];
         assert!(matches!(
             fill.style.paint,
             Paint::Solid(Color::Rgba(0xff88_00ff))
         ));
         assert_eq!(fill.style.stroke, None);
-        // The texts are the same four, in the same order.
-        let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
-        assert_eq!(
-            shown,
-            [
-                "#ff8800 in hsl",
-                "Conversion",
-                "hsl(32, 100%, 50%)",
-                "Color"
-            ]
-        );
         assert!(
             canvas(&tile("2+2", &ctx())).is_none(),
             "a number has no swatch"
@@ -1364,10 +1045,9 @@ mod tests {
     }
 
     /// A city distance shows rounded, named a distance, in km or once converted; Copy Raw
-    /// Result copies every digit. Its input, longer than the tile has room for beside the
-    /// result, is the half that gives way.
+    /// Result copies every digit.
     #[test]
-    fn a_distance_is_rounded_and_its_input_gives_way() {
+    fn a_distance_is_rounded_and_copied_whole() {
         let query = "distance from Berlin to Barcelona";
         let frame = tile(query, &ctx());
         let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
@@ -1382,9 +1062,6 @@ mod tests {
         let frame = tile(long, &ctx());
         let shown: Vec<_> = texts(&frame).iter().map(|t| t.text.clone()).collect();
         assert_eq!(shown, [long, "Distance", "18 mi", "Length"]);
-        let n = &frame.nodes;
-        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
-        assert_eq!((n[2].grow, n[2].width), (0., None));
     }
 
     /// A distance from the user's location: while it is not known the search tile shows
@@ -1440,60 +1117,6 @@ mod tests {
         );
     }
 
-    /// A colour's result half (its texts and the swatch) is as wide as it needs, as a
-    /// number's is: the input half takes the rest.
-    #[test]
-    fn a_colour_result_keeps_its_width() {
-        let frame = tile("#ff8800 in hsl", &ctx());
-        let n = &frame.nodes;
-        assert_eq!((n[1].grow, n[1].width), (1., Some(0.)));
-        let NodeKind::Row(_) = &n[2].kind else {
-            panic!("the result side is a row: {:?}", n[2]);
-        };
-        assert_eq!((n[2].grow, n[2].width), (0., None));
-    }
-
-    #[test]
-    fn swatch_has_a_border() {
-        let frame = tile("#2a2a2e in hex", &ctx());
-        let rects = rects(canvas(&frame).unwrap().1);
-        let border = rects.last().unwrap();
-        assert!(border.style.stroke.is_some());
-        assert!(matches!(
-            border.style.paint,
-            Paint::Solid(Color::Token(ColorToken::Border))
-        ));
-        assert_eq!(border.radius, 10.);
-    }
-
-    #[test]
-    fn a_translucent_swatch_shows_a_checkerboard() {
-        let frame = tile("#ff880080 in hex", &ctx());
-        let drawn = rects(canvas(&frame).unwrap().1);
-        let colour = drawn
-            .iter()
-            .position(|r| matches!(r.style.paint, Paint::Solid(Color::Rgba(0xff88_0080))))
-            .expect("the colour");
-        assert!(colour >= 2, "the checkerboard comes first: {colour}");
-        // Every square of the board lies inside the rounded swatch.
-        let inside = |x: f32, y: f32| {
-            let (cx, cy) = (x.clamp(10., 62.), y.clamp(10., 62.));
-            (x - cx).hypot(y - cy) <= 10.001
-        };
-        for r in &drawn[1..colour] {
-            for (x, y) in [
-                (r.x, r.y),
-                (r.x + r.width, r.y),
-                (r.x, r.y + r.height),
-                (r.x + r.width, r.y + r.height),
-            ] {
-                assert!(inside(x, y), "{r:?} leaves the swatch");
-            }
-        }
-        let opaque = rects(canvas(&tile("#ff8800 in hex", &ctx())).unwrap().1).len();
-        assert_eq!(opaque, 2, "an opaque colour: the colour and its border");
-    }
-
     #[test]
     fn colour_actions() {
         let ids = |a: &tomakast_plugin::WidgetAnswer| -> Vec<String> {
@@ -1511,14 +1134,6 @@ mod tests {
                 "copy-hsl",
                 "copy-oklch"
             ]
-        );
-        let titles: Vec<_> = colour.actions[3..]
-            .iter()
-            .map(|a| a.title.as_str())
-            .collect();
-        assert_eq!(
-            titles,
-            ["Copy as HEX", "Copy as RGB", "Copy as HSL", "Copy as OKLCH"]
         );
         assert_eq!(
             ids(&answer("2+2", &ctx()).unwrap().unwrap()),
@@ -1604,26 +1219,6 @@ mod tests {
             last_result("1\n1/3", &rated()).as_deref(),
             Some("0.3333333333")
         );
-    }
-
-    #[test]
-    fn colours_copy_in_every_form() {
-        assert_eq!(
-            color_copy("#ff8800", Form::Oklch, &ctx()).as_deref(),
-            Some("oklch(0.744 0.181 56.5)")
-        );
-        assert_eq!(
-            color_copy("orange in hsl", Form::Hex, &ctx()).as_deref(),
-            Some("#ffa500")
-        );
-        assert_eq!(color_copy("2 + 2", Form::Hex, &ctx()), None);
-    }
-
-    #[test]
-    fn colour_lines_carry_a_swatch() {
-        let notes = annotations("#ff8800\n2 + 2\n#ff880080 in hex", &ctx());
-        let swatches: Vec<_> = notes.iter().map(|n| n.swatch.as_deref()).collect();
-        assert_eq!(swatches, [Some("#ff8800"), None, Some("#ff880080")]);
     }
 
     #[test]

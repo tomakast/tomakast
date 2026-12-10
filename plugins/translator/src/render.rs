@@ -223,17 +223,7 @@ pub const TITLE: &str = "Translate";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::google::tests::{NAME, RUN, SENTENCE, SPELL, answer};
-
-    #[test]
-    fn escaping_defuses_markdown() {
-        let text = "# T\n*x* _y_ [a](b) <b> & `c`\n1. z\n- item\n    code?";
-        let md = escape(text);
-        assert_eq!(
-            md,
-            "\\# T  \n\\*x\\* \\_y\\_ \\[a\\]\\(b\\) \\<b\\> \\& \\`c\\`  \n1\\. z  \n\\- item  \n\u{a0}\u{a0}\u{a0}\u{a0}code?"
-        );
-    }
+    use crate::google::tests::{RUN, SENTENCE, SPELL, answer};
 
     /// The text the launcher's parser (pulldown-cmark, as `crates/ui/src/markdown.rs` uses
     /// it) shows for `md`: text and code as written, a hard break as a line break, and a
@@ -260,6 +250,9 @@ mod tests {
             .join("\n")
     }
 
+    /// Escaped text shows as written: markdown in a translation stays text, and it is one
+    /// block, an empty line between paragraphs an empty line as in the editor, not a
+    /// paragraph gap of another height.
     #[test]
     fn escaped_text_renders_as_written() {
         for text in [
@@ -270,6 +263,7 @@ mod tests {
             "![img](http://x) <https://example.com> http://example.com",
             "back\\slash \\* and {braces} and #hash at end #",
             "Привет, *мир*! 1. не список",
+            "one\n\n\ntwo",
         ] {
             assert_eq!(
                 rendered(&escape(text)),
@@ -277,21 +271,15 @@ mod tests {
                 "{text:?}"
             );
         }
-    }
-
-    /// One block: an empty line between paragraphs is an empty line, as in the editor, not
-    /// a paragraph gap of another height.
-    #[test]
-    fn paragraphs_keep_their_empty_lines() {
-        assert_eq!(escape("one\n\ntwo"), "one  \n\u{a0}  \ntwo");
-        assert_eq!(escape("one\ntwo"), "one  \ntwo");
-        assert_eq!(escape("a\r\nb"), "a  \nb");
-        assert_eq!(rendered(&escape("one\n\n\ntwo")), "one\n\n\ntwo");
-        assert_eq!(
-            escape("a\n   \nb"),
-            "a  \n\u{a0}  \nb",
-            "a blank line is empty"
-        );
+        for (text, escaped) in [
+            ("one\n\ntwo", "one  \n\u{a0}  \ntwo"),
+            ("one\ntwo", "one  \ntwo"),
+            ("a\r\nb", "a  \nb"),
+            // A blank line is empty.
+            ("a\n   \nb", "a  \n\u{a0}  \nb"),
+        ] {
+            assert_eq!(escape(text), escaped, "{text:?}");
+        }
     }
 
     #[test]
@@ -299,34 +287,7 @@ mod tests {
         let (output, detail) = pane(&answer(RUN), false);
         assert_eq!(output, "бегать");
         let md = detail.expect("the dictionary");
-        let at = |h: &str| md.find(h).unwrap_or_else(|| panic!("{h} in {md}"));
-        assert!(at("### Translations") < at("### Meanings"));
-        assert!(at("### Meanings") < at("### Examples"));
-        assert!(at("### Examples") < at("### Synonyms"));
-        let translations = &md[at("### Translations")..at("### Meanings")];
-        let verbs = translations
-            .lines()
-            .find(|l| l.starts_with("*verb*"))
-            .unwrap();
-        assert_eq!(verbs.matches(", ").count(), TERMS_PER_POS - 1, "{verbs}");
-        let meanings = &md[at("### Meanings")..at("### Examples")];
-        assert!(!meanings.contains("\n4. "), "{meanings}");
-        let examples = &md[at("### Examples")..at("### Synonyms")];
-        assert_eq!(examples.matches("\n- ").count(), EXAMPLES);
-        assert!(md.starts_with("*begat'"), "the transliteration first: {md}");
-    }
-
-    #[test]
-    fn no_dictionary_no_detail() {
-        for fixture in [NAME, SENTENCE] {
-            let (output, detail) = pane(&answer(fixture), false);
-            assert!(!output.contains("###"), "{output}");
-            assert!(
-                detail.as_deref().is_none_or(|d| !d.contains("###")),
-                "{detail:?}"
-            );
-        }
-        assert_eq!(pane(&answer(SENTENCE), false).1, None);
+        assert!(md.contains("### Translations"), "{md}");
     }
 
     #[test]

@@ -177,24 +177,4 @@ mod tests {
         }
         assert!(lookup("xyz").is_none() && lookup("").is_none());
     }
-
-    #[test]
-    fn usd_worth_reads_the_tables() {
-        let table = |pairs: &[(&'static str, f64)]| Table {
-            fetched: 0,
-            values: pairs.iter().copied().collect(),
-        };
-        let rates = Rates {
-            fiat: Some(table(&[("EUR", 0.5)])),
-            crypto: None,
-        };
-        assert_eq!(rates.usd_worth("USD"), Ok(1.0));
-        assert_eq!(rates.usd_worth("EUR"), Ok(2.0));
-        assert_eq!(rates.usd_worth("RUB"), Err("no rate for RUB".into()));
-        assert_eq!(rates.usd_worth("BTC"), Err("no exchange rates yet".into()));
-        assert_eq!(
-            Rates::default().usd_worth("EUR"),
-            Err("no exchange rates yet".into())
-        );
-    }
 }

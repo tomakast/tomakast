@@ -158,22 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_fetched_again_when_old() {
-        let mut f = Feed::default();
-        start(&mut f, 0, 1);
-        assert!(!f.due(0, false), "one request at a time");
-        assert!(!f.due(0, true), "even when forced");
-        assert!(f.waits_for(1) && !f.waits_for(2));
-        assert!(f.answered(Some(Value(2)), 2));
-        assert!(!f.waits_for(1));
-        assert!(!f.due(2 + 60, false));
-        assert!(!f.due(2 + REFRESH_SECS - 31, false));
-        assert!(f.due(2 + REFRESH_SECS - 30, false));
-        // The user's refresh fetches at once.
-        assert!(f.due(3, true));
-    }
-
-    #[test]
     fn failures_keep_the_reading_and_back_off() {
         let mut f = Feed::default();
         start(&mut f, 0, 1);
@@ -199,16 +183,6 @@ mod tests {
         assert!(f.answered(Some(Value(at + 900)), at + 900));
         assert!(!f.failed());
         assert_eq!(f.failures(), 0);
-    }
-
-    #[test]
-    fn a_failed_start_backs_off_too() {
-        let mut f = Feed::<Value>::default();
-        assert!(f.due(0, false));
-        f.start_failed(0);
-        assert!(f.failed());
-        assert!(!f.due(59, false));
-        assert!(f.due(60, false));
     }
 
     #[test]

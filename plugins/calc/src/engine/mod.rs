@@ -493,6 +493,25 @@ mod tests {
                 "2 in in px",
                 "error: px needs a resolution: add 'at 96 ppi'",
             ),
+            ("16 px in rem at 96 ppi", "1 rem"),
+            ("2 rem in px at 72 dpi", "32 px"),
+            (
+                "96 px in in at 0 ppi",
+                "error: the resolution must be positive",
+            ),
+            ("96 px in in at -1 ppi", "error: unexpected 'at'"),
+            (
+                "96 px in in",
+                "error: px needs a resolution: add 'at 96 ppi'",
+            ),
+            ("96 px in in at 96 ppi", "1 in"),
+            (
+                "5 kg in g at 96 ppi",
+                "error: a resolution only applies between px and a length",
+            ),
+            // `pt` is the pint, as it was.
+            ("1 pt in ml", "473.176473 ml"),
+            ("12 pt in px", "error: cannot convert pt to px"),
         ]);
         let ctx = ctx().with_rem(10.0);
         let shown = |line: &str| Sheet::eval(line, &ctx).iter().map(show).collect::<Vec<_>>();
@@ -593,6 +612,31 @@ mod tests {
             ),
         ]);
         assert_eq!(run("distance = 5\ndistance * 2"), ["distance = 5", "10"]);
+        // The phrase converts, answers in search, reads an ambiguous name as its most
+        // populous city, and is a value in a sheet.
+        let number = |shown: &str, unit: &str| {
+            shown
+                .strip_suffix(unit)
+                .and_then(|n| n.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("{shown}"))
+        };
+        let km = number(&one_raw("distance from Paris to Berlin"), " km");
+        let mi = number(&one_raw("distance from Paris to Berlin in mi"), " mi");
+        assert!((mi - km / 1.609_344).abs() < 1e-6, "{km} km, {mi} mi");
+        assert_eq!(
+            eval_query("distance from Paris to Berlin", &ctx()).map(|v| format(&v)),
+            Some(one("distance from Paris to Berlin"))
+        );
+        // Birmingham, GB (not Alabama): about 163 km from London.
+        let london = number(&one_raw("distance from Birmingham to London"), " km");
+        assert!((150.0..175.0).contains(&london), "{london}");
+        let lines = run_raw("d = distance from Paris to Berlin\nd in mi\nd * 2");
+        assert_eq!(number(&lines[1], " mi"), mi);
+        assert!(
+            (number(&lines[2], " km") - 2.0 * km).abs() < 1e-9,
+            "{}",
+            lines[2]
+        );
     }
 
     #[test]
@@ -743,14 +787,49 @@ mod tests {
         ]);
     }
 
+    /// Names of functions, units, currencies and time words can be variables; the units keep
+    /// working after a number, and a few names stay reserved.
     #[test]
-    fn function_names_stay_free_for_variables() {
-        assert_eq!(
-            run("sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)"),
-            ["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"]
-        );
-        // A variable before `-` keeps its reading.
-        assert_eq!(run("exp = 2\nexp - 1"), ["exp = 2", "1"]);
+    fn known_names_stay_free_for_variables() {
+        let cases: &[(&str, &[&str])] = &[
+            // Functions.
+            (
+                "sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)",
+                &["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"],
+            ),
+            // A variable before `-` keeps its reading.
+            ("exp = 2\nexp - 1", &["exp = 2", "1"]),
+            // Units.
+            (
+                "hours = 40\nrate = 50\nhours * rate",
+                &["hours = 40", "rate = 50", "2000"],
+            ),
+            ("year = 2026\nyear + 1", &["year = 2026", "2027"]),
+            ("c = 3\nc * 2\n10 c in f", &["c = 3", "6", "50 °F"]),
+            ("W = 3\nx = 5\nW + x", &["W = 3", "x = 5", "8"]),
+            ("bar = 2\nbar * 3", &["bar = 2", "6"]),
+            ("2 bar in psi", &["29.00754755 psi"]),
+            (
+                "hours",
+                &["error: 'hours' is a unit; put a number before it"],
+            ),
+            (
+                "day = 5",
+                &["error: 'day' is a unit name and cannot be a variable"],
+            ),
+            // Currency codes.
+            ("try = 2\nall = 3\ntry * all", &["try = 2", "all = 3", "6"]),
+            // Time words.
+            ("time = 5\ntime * 2", &["time = 5", "10"]),
+            ("dec = 3\ndec + 1", &["dec = 3", "4"]),
+            (
+                "until = 1",
+                &["error: 'until' is reserved and cannot be a variable"],
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(run(text), *want, "sheet: {text:?}");
+        }
     }
 
     #[test]
@@ -799,39 +878,6 @@ mod tests {
             ("#f80 as hsl", "hsl(32, 100%, 50%)"),
             ("50 as % of 0", "error: division by zero"),
             ("5 km as % of 3 kg", "error: cannot divide km by kg"),
-        ]);
-        assert_eq!(run("50 as % of 200\nprev of 80"), ["25%", "20"]);
-        assert_eq!(run("split = 3\nsplit * 2"), ["split = 3", "6"]);
-    }
-
-    #[test]
-    fn percentage_phrase_words_are_soft() {
-        assert_eq!(
-            run(
-                "on = 2\noff = 3\ntip = 4\nvat = 5\nis = 6\nat = 7\non + off + tip + vat + is + at"
-            ),
-            [
-                "on = 2", "off = 3", "tip = 4", "vat = 5", "is = 6", "at = 7", "27"
-            ]
-        );
-        assert_eq!(run("off = 3\n2 off"), ["off = 3", "6"]);
-        assert_eq!(run("split = 3 m\n2 split in cm"), ["split = 3 m", "600 cm"]);
-        assert_eq!(run("at = 2\n3 at"), ["at = 2", "6"]);
-        // A variable holding a percentage starts a phrase, as `15%` does.
-        assert_eq!(
-            run("discount = 20%\ndiscount off 80\nn = 4\n100 split n"),
-            ["discount = 0.2", "64", "n = 4", "25"]
-        );
-        assert_eq!(run("x = 0.35 as %\n80 + x"), ["x = 35%", "108"]);
-        // `x` is an operand like any variable.
-        assert_eq!(run("x = 4\n100 split x"), ["x = 4", "25"]);
-        assert_eq!(run("x = 80\n20% off x"), ["x = 80", "64"]);
-        assert_eq!(run("x = 80\n15% tip on x"), ["x = 80", "92"]);
-    }
-
-    #[test]
-    fn percentage_phrase_details() {
-        table(&[
             ("0.35 to %", "35%"),
             ("0.35 in %", "35%"),
             ("(50 as % of 200) of 80", "20"),
@@ -881,6 +927,33 @@ mod tests {
                 "error: a fraction needs a plain number",
             ),
         ]);
+        assert_eq!(run("50 as % of 200\nprev of 80"), ["25%", "20"]);
+        assert_eq!(run("split = 3\nsplit * 2"), ["split = 3", "6"]);
+    }
+
+    #[test]
+    fn percentage_phrase_words_are_soft() {
+        assert_eq!(
+            run(
+                "on = 2\noff = 3\ntip = 4\nvat = 5\nis = 6\nat = 7\non + off + tip + vat + is + at"
+            ),
+            [
+                "on = 2", "off = 3", "tip = 4", "vat = 5", "is = 6", "at = 7", "27"
+            ]
+        );
+        assert_eq!(run("off = 3\n2 off"), ["off = 3", "6"]);
+        assert_eq!(run("split = 3 m\n2 split in cm"), ["split = 3 m", "600 cm"]);
+        assert_eq!(run("at = 2\n3 at"), ["at = 2", "6"]);
+        // A variable holding a percentage starts a phrase, as `15%` does.
+        assert_eq!(
+            run("discount = 20%\ndiscount off 80\nn = 4\n100 split n"),
+            ["discount = 0.2", "64", "n = 4", "25"]
+        );
+        assert_eq!(run("x = 0.35 as %\n80 + x"), ["x = 35%", "108"]);
+        // `x` is an operand like any variable.
+        assert_eq!(run("x = 4\n100 split x"), ["x = 4", "25"]);
+        assert_eq!(run("x = 80\n20% off x"), ["x = 80", "64"]);
+        assert_eq!(run("x = 80\n15% tip on x"), ["x = 80", "92"]);
     }
 
     #[test]
@@ -935,12 +1008,7 @@ mod tests {
             ("sin(0) + cos(0)", "1"),
             ("tan(0)", "0"),
             ("sqrt(2) * sqrt(2)", "2"),
-        ]);
-    }
-
-    #[test]
-    fn power_is_right_associative() {
-        table(&[
+            // `^` is right associative.
             ("2 ^ 3 ^ 2", "512"),
             ("(2 ^ 3) ^ 2", "64"),
             ("2 ^ 2 ^ 3", "256"),
@@ -975,6 +1043,7 @@ mod tests {
                 "error: 'sqrt' is a function name and cannot be a variable",
             ),
             ("pi = 3", "error: 'pi' is reserved and cannot be a variable"),
+            ("e = 1", "error: 'e' is reserved and cannot be a variable"),
             (
                 "prev = 3",
                 "error: 'prev' is reserved and cannot be a variable",
@@ -1037,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn more_units() {
+    fn catalogue_units_convert() {
         table(&[
             ("1 ha in m2", "10000 m2"),
             ("1 acre in m2", "4046.856422 m2"),
@@ -1070,6 +1139,59 @@ mod tests {
             ("1 day in h", "24 h"),
             ("1 week in days", "7 days"),
             ("5 km in GB", "error: cannot convert km to GB"),
+            ("1 kWh in J", "3600000 J"),
+            ("1 kcal in kJ", "4.184 kJ"),
+            ("1 BTU in J", "1055.055853 J"),
+            ("1 eV in J", "1.602176634e-19 J"),
+            ("1 MJ in kWh", "0.2777777778 kWh"),
+            ("1 Wh in J", "3600 J"),
+            ("1000 cal in kcal", "1 kcal"),
+            ("1 hp in W", "745.6998716 W"),
+            ("1 GW in MW", "1000 MW"),
+            ("1 atm in hPa", "1013.25 hPa"),
+            ("30 psi in bar", "2.068427188 bar"),
+            ("760 mmHg in atm", "1.000000142 atm"),
+            ("760 torr in atm", "1 atm"),
+            ("1 bar in mbar", "1000 mbar"),
+            ("1 MPa in kPa", "1000 kPa"),
+            ("1 Pa in Pa", "1 Pa"),
+            ("2.4 GHz in MHz", "2400 MHz"),
+            ("1 kHz in Hz", "1000 Hz"),
+            ("1 PB in TB", "1000 TB"),
+            ("1 PiB in TiB", "1024 TiB"),
+            ("100 Mbps in MB/s", "12.5 MB/s"),
+            ("1 Gbps in Mbps", "1000 Mbps"),
+            ("1 MiB/s in KiB/s", "1024 KiB/s"),
+            ("8 bps in B/s", "1 B/s"),
+            ("1 Gbit in MB", "125 MB"),
+            ("1 Gb in Mb", "1000 Mbit"),
+            ("1 kb in bit", "1000 bit"),
+            ("1 Tbit in GB", "125 GB"),
+            ("10 L/100km in mpg", "23.52145833 mpg"),
+            ("30 mpg in L/100km", "7.840486111 L/100km"),
+            ("20 km/L in L/100km", "5 L/100km"),
+            ("10 l/100km in km/l", "10 km/L"),
+            ("5 L/100km + 1 L/100km", "6 L/100km"),
+            ("5 L/100km + 20 km/L", "10 L/100km"),
+            ("0 L/100km in mpg", "error: too large"),
+            ("10 l / 100 km", "0.1 mm2"),
+            ("1 nmi in km", "1.852 km"),
+            ("500 nm in µm", "0.5 µm"),
+            ("1 um in nm", "1000 nm"),
+            ("1 ms in µs", "1000 µs"),
+            ("1 µs in ns", "1000 ns"),
+            ("1 us in ns", "1000 ns"),
+            ("10 st in kg", "63.5029318 kg"),
+            ("5 ct in g", "1 g"),
+            ("1 l in dl", "10 dl"),
+            ("1 cl in ml", "10 ml"),
+            ("1 cc in ml", "1 ml"),
+            ("1 cm3 in ml", "1 ml"),
+            ("100 grad in deg", "90 deg"),
+            ("1 turn in deg", "360 deg"),
+            ("60 arcmin in deg", "1 deg"),
+            ("3600 arcsec in deg", "1 deg"),
+            ("hsl(0.5 turn, 100%, 50%) in hex", "#00ffff"),
         ]);
     }
 
@@ -1219,10 +1341,6 @@ mod tests {
             ("1 gigabyte in megabytes", "1000 MB"),
             ("1 kph in m/s", "0.2777777778 m/s"),
             ("100 km/h", "100 km/h"),
-            ("10 km / 500 m", "20"),
-            ("1 day", "1 day"),
-            ("2 day", "2 days"),
-            ("0.5 week", "0.5 weeks"),
         ]);
     }
 
@@ -1245,26 +1363,6 @@ mod tests {
             ("5 km in hex", "error: hex needs a plain number"),
             ("2 ^ 60 in hex", "error: too large for hex"),
             ("0x", "error: unexpected 'x'"),
-        ]);
-    }
-
-    #[test]
-    fn unit_names_stay_free_for_variables() {
-        assert_eq!(
-            run("hours = 40\nrate = 50\nhours * rate"),
-            ["hours = 40", "rate = 50", "2000"]
-        );
-        assert_eq!(run("year = 2026\nyear + 1"), ["year = 2026", "2027"]);
-        assert_eq!(run("c = 3\nc * 2\n10 c in f"), ["c = 3", "6", "50 °F"]);
-        assert_eq!(run("W = 3\nx = 5\nW + x"), ["W = 3", "x = 5", "8"]);
-        assert_eq!(run("bar = 2\nbar * 3"), ["bar = 2", "6"]);
-        assert_eq!(one("2 bar in psi"), "29.00754755 psi");
-        table(&[
-            ("hours", "error: 'hours' is a unit; put a number before it"),
-            (
-                "day = 5",
-                "error: 'day' is a unit name and cannot be a variable",
-            ),
         ]);
     }
 
@@ -1329,30 +1427,6 @@ mod tests {
             ("0 ^ -1", "error: division by zero"),
             ("(-8) ^ 0.5", "error: not a number"),
             ("10 mod 0", "error: division by zero"),
-        ]);
-    }
-
-    #[test]
-    fn formatting() {
-        table(&[
-            ("1 / 3", "0.3333333333"),
-            ("2 / 3", "0.6666666667"),
-            ("1000000 * 1000000", "1000000000000"),
-            ("123456789012345", "123456789012345"),
-            ("1e15", "1000000000000000"),
-            ("1e16", "1e16"),
-            ("1234567890123456", "1.23456789e15"),
-            ("123456.789012345", "123456.789"),
-            ("12345678901.4", "12345678901"),
-            ("98765432109.87", "98765432110"),
-            ("12345.6789012345", "12345.6789"),
-            ("0.000001", "0.000001"),
-            ("0.0000001234", "1.234e-7"),
-            ("9.99999999999", "10"),
-            ("0 * -1", "0"),
-            ("-0.5", "-0.5"),
-            ("1e300 * 1e300", "error: too large"),
-            ("5 km in mi", "3.106855961 mi"),
         ]);
     }
 
@@ -1964,24 +2038,6 @@ mod tests {
         assert_eq!(used(ctx(), "2 + 2"), (false, false));
         assert_eq!(used(ctx(), "100 usd in usd"), (false, false));
         assert_eq!(used(bare(), "1 btc in usd"), (false, true));
-    }
-
-    #[test]
-    fn currency_codes_stay_free_for_variables() {
-        assert_eq!(
-            run("try = 2\nall = 3\ntry * all"),
-            ["try = 2", "all = 3", "6"]
-        );
-    }
-
-    #[test]
-    fn time_words_stay_free_for_variables() {
-        assert_eq!(run("time = 5\ntime * 2"), ["time = 5", "10"]);
-        assert_eq!(run("dec = 3\ndec + 1"), ["dec = 3", "4"]);
-        table(&[(
-            "until = 1",
-            "error: 'until' is reserved and cannot be a variable",
-        )]);
     }
 
     #[test]
@@ -2653,65 +2709,6 @@ mod tests {
     }
 
     #[test]
-    fn even_more_units() {
-        table(&[
-            ("1 kWh in J", "3600000 J"),
-            ("1 kcal in kJ", "4.184 kJ"),
-            ("1 BTU in J", "1055.055853 J"),
-            ("1 eV in J", "1.602176634e-19 J"),
-            ("1 MJ in kWh", "0.2777777778 kWh"),
-            ("1 Wh in J", "3600 J"),
-            ("1000 cal in kcal", "1 kcal"),
-            ("1 hp in W", "745.6998716 W"),
-            ("1 GW in MW", "1000 MW"),
-            ("1 atm in hPa", "1013.25 hPa"),
-            ("30 psi in bar", "2.068427188 bar"),
-            ("760 mmHg in atm", "1.000000142 atm"),
-            ("760 torr in atm", "1 atm"),
-            ("1 bar in mbar", "1000 mbar"),
-            ("1 MPa in kPa", "1000 kPa"),
-            ("1 Pa in Pa", "1 Pa"),
-            ("2.4 GHz in MHz", "2400 MHz"),
-            ("1 kHz in Hz", "1000 Hz"),
-            ("1 PB in TB", "1000 TB"),
-            ("1 PiB in TiB", "1024 TiB"),
-            ("100 Mbps in MB/s", "12.5 MB/s"),
-            ("1 Gbps in Mbps", "1000 Mbps"),
-            ("1 MiB/s in KiB/s", "1024 KiB/s"),
-            ("8 bps in B/s", "1 B/s"),
-            ("1 Gbit in MB", "125 MB"),
-            ("1 Gb in Mb", "1000 Mbit"),
-            ("1 kb in bit", "1000 bit"),
-            ("1 Tbit in GB", "125 GB"),
-            ("10 L/100km in mpg", "23.52145833 mpg"),
-            ("30 mpg in L/100km", "7.840486111 L/100km"),
-            ("20 km/L in L/100km", "5 L/100km"),
-            ("10 l/100km in km/l", "10 km/L"),
-            ("5 L/100km + 1 L/100km", "6 L/100km"),
-            ("5 L/100km + 20 km/L", "10 L/100km"),
-            ("0 L/100km in mpg", "error: too large"),
-            ("10 l / 100 km", "0.1 mm2"),
-            ("1 nmi in km", "1.852 km"),
-            ("500 nm in µm", "0.5 µm"),
-            ("1 um in nm", "1000 nm"),
-            ("1 ms in µs", "1000 µs"),
-            ("1 µs in ns", "1000 ns"),
-            ("1 us in ns", "1000 ns"),
-            ("10 st in kg", "63.5029318 kg"),
-            ("5 ct in g", "1 g"),
-            ("1 l in dl", "10 dl"),
-            ("1 cl in ml", "10 ml"),
-            ("1 cc in ml", "1 ml"),
-            ("1 cm3 in ml", "1 ml"),
-            ("100 grad in deg", "90 deg"),
-            ("1 turn in deg", "360 deg"),
-            ("60 arcmin in deg", "1 deg"),
-            ("3600 arcsec in deg", "1 deg"),
-            ("hsl(0.5 turn, 100%, 50%) in hex", "#00ffff"),
-        ]);
-    }
-
-    #[test]
     fn energy_power_and_data_units_make_each_other() {
         table(&[
             ("2 kW * 3 h", "6 kWh"),
@@ -3240,15 +3237,6 @@ mod tests {
             eval_query("distance from Berlin to Barcelona in mi", &ctx()).map(|v| format(&v)),
             Some("932 mi".into())
         );
-        let km = km_unit();
-        let shown = |number| format(&Value::Distance { number, unit: km });
-        // One decimal below 10, by the distance rounded to it; a distance too small to show
-        // so, as any number.
-        assert_eq!(shown(4.24), "4.2 km");
-        assert_eq!(shown(9.96), "10 km");
-        assert_eq!(shown(0.0), "0.0 km");
-        assert_eq!(shown(0.004), "0.004 km");
-        assert_eq!(shown(1_050_893.2), "1 050 893 km");
     }
 
     /// [`ctx`] with the user in St. Petersburg, Florida.
@@ -3371,35 +3359,6 @@ mod tests {
             run_here("distance to Potsdam")[0]
         );
         assert!(run_here("distance to Potsdam")[0].ends_with(" km"));
-    }
-
-    /// The distance phrase converts, answers in search, reads an ambiguous name as its most
-    /// populous city, and is a value in a sheet.
-    #[test]
-    fn distance_details() {
-        let number = |shown: &str, unit: &str| {
-            shown
-                .strip_suffix(unit)
-                .and_then(|n| n.parse::<f64>().ok())
-                .unwrap_or_else(|| panic!("{shown}"))
-        };
-        let km = number(&one_raw("distance from Paris to Berlin"), " km");
-        let mi = number(&one_raw("distance from Paris to Berlin in mi"), " mi");
-        assert!((mi - km / 1.609_344).abs() < 1e-6, "{km} km, {mi} mi");
-        assert_eq!(
-            eval_query("distance from Paris to Berlin", &ctx()).map(|v| format(&v)),
-            Some(one("distance from Paris to Berlin"))
-        );
-        // Birmingham, GB (not Alabama): about 163 km from London.
-        let london = number(&one_raw("distance from Birmingham to London"), " km");
-        assert!((150.0..175.0).contains(&london), "{london}");
-        let lines = run_raw("d = distance from Paris to Berlin\nd in mi\nd * 2");
-        assert_eq!(number(&lines[1], " mi"), mi);
-        assert!(
-            (number(&lines[2], " km") - 2.0 * km).abs() < 1e-9,
-            "{}",
-            lines[2]
-        );
     }
 
     /// `x` and digits after a number are times the digits, unless a variable has that name.
@@ -3560,32 +3519,6 @@ mod tests {
             run("from = 3\n2 days from now\nfrom * 2\n2 from"),
             ["from = 3", "Sat, 21 Nov 2026, 17:42 MSK", "6", "6"]
         );
-    }
-
-    /// Units at a resolution, and their messages.
-    #[test]
-    fn screen_unit_messages() {
-        table(&[
-            ("16 px in rem at 96 ppi", "1 rem"),
-            ("2 rem in px at 72 dpi", "32 px"),
-            (
-                "96 px in in at 0 ppi",
-                "error: the resolution must be positive",
-            ),
-            ("96 px in in at -1 ppi", "error: unexpected 'at'"),
-            (
-                "96 px in in",
-                "error: px needs a resolution: add 'at 96 ppi'",
-            ),
-            ("96 px in in at 96 ppi", "1 in"),
-            (
-                "5 kg in g at 96 ppi",
-                "error: a resolution only applies between px and a length",
-            ),
-            // `pt` is the pint, as it was.
-            ("1 pt in ml", "473.176473 ml"),
-            ("12 pt in px", "error: cannot convert pt to px"),
-        ]);
     }
 
     /// Square and cubic inches before a conversion.

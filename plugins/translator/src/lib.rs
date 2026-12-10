@@ -791,71 +791,51 @@ mod tests {
         }
     }
 
+    /// A lone side takes the automatic language it is not, and the worked-out other side is
+    /// told; an unknown value counts as unset, and both sides set tell nothing.
     #[test]
-    fn the_reported_defaults_follow_automatic() {
-        for system in [&["en", "ru"][..], &["de"], &["en"], &[]] {
-            let automatic = pair::automatic(&codes(system));
-            let want = vec![
-                (FIRST.to_string(), automatic.first.clone()),
-                (
-                    SECOND.to_string(),
-                    automatic.second.clone().unwrap_or_default(),
-                ),
-            ];
+    fn a_lone_side_takes_the_other_automatic_language() {
+        let cases = [
+            // A lone primary.
+            (
+                (Some("en"), None, &["ru", "en"][..]),
+                (pair_of("en", Some("ru")), vec![kv("second", "ru")]),
+            ),
+            (
+                (Some("en"), Some("xx"), &["ru", "en"]),
+                (pair_of("en", Some("ru")), vec![kv("second", "ru")]),
+            ),
+            // On an English-only system English alone has no second: told as empty, which
+            // takes back a second told for another primary.
+            (
+                (Some("de"), None, &["en"]),
+                (pair_of("de", Some("en")), vec![kv("second", "en")]),
+            ),
+            (
+                (Some("en"), None, &["en"]),
+                (pair_of("en", None), vec![kv("second", "")]),
+            ),
+            // A lone secondary.
+            (
+                (None, Some("ru"), &["ru", "en"]),
+                (pair_of("en", Some("ru")), vec![kv("first", "en")]),
+            ),
+            (
+                (None, Some("de"), &["en"]),
+                (pair_of("en", Some("de")), vec![kv("first", "en")]),
+            ),
+            // Both set.
+            (
+                (Some("de"), Some("de"), &["ru", "en"]),
+                (pair_of("de", None), vec![]),
+            ),
+        ];
+        for ((first, second, system), want) in cases {
             assert_eq!(
-                worked_out(None, None, system),
-                (automatic, want),
-                "{system:?}"
+                worked_out(first, second, system),
+                want,
+                "{first:?}, {second:?} on {system:?}"
             );
         }
-        // A second that is not known is told as empty: nothing to show.
-        assert_eq!(
-            worked_out(None, None, &["en", "ru"]).1,
-            [kv("first", "ru"), kv("second", "en")]
-        );
-        assert_eq!(
-            worked_out(None, None, &[]).1,
-            [kv("first", "en"), kv("second", "")]
-        );
-    }
-
-    #[test]
-    fn a_lone_primary_takes_the_other_automatic_language() {
-        assert_eq!(
-            worked_out(Some("en"), None, &["ru", "en"]),
-            (pair_of("en", Some("ru")), vec![kv("second", "ru")])
-        );
-        // An unknown value counts as unset.
-        assert_eq!(
-            worked_out(Some("en"), Some("xx"), &["ru", "en"]),
-            (pair_of("en", Some("ru")), vec![kv("second", "ru")])
-        );
-        // On an English-only system English alone has no second: told as empty, which takes
-        // back a second told for another primary.
-        assert_eq!(
-            worked_out(Some("de"), None, &["en"]),
-            (pair_of("de", Some("en")), vec![kv("second", "en")])
-        );
-        assert_eq!(
-            worked_out(Some("en"), None, &["en"]),
-            (pair_of("en", None), vec![kv("second", "")])
-        );
-    }
-
-    #[test]
-    fn a_lone_secondary_takes_the_other_automatic_language() {
-        assert_eq!(
-            worked_out(None, Some("ru"), &["ru", "en"]),
-            (pair_of("en", Some("ru")), vec![kv("first", "en")])
-        );
-        assert_eq!(
-            worked_out(None, Some("de"), &["en"]),
-            (pair_of("en", Some("de")), vec![kv("first", "en")])
-        );
-        // Both set: nothing to tell.
-        assert_eq!(
-            worked_out(Some("de"), Some("de"), &["ru", "en"]),
-            (pair_of("de", None), vec![])
-        );
     }
 }

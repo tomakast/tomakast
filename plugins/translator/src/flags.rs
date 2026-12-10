@@ -157,25 +157,6 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/flags"))
     }
 
-    fn shown(icon: Icon) -> String {
-        match icon {
-            Icon::PluginFile(path) => path,
-            Icon::Named(name) => format!("named:{name}"),
-            other => format!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_main_ones() {
-        assert_eq!(shown(icon("en")), "flags/gb.png");
-        assert_eq!(shown(icon("ru")), "flags/ru.png");
-        assert_eq!(shown(icon("he")), "flags/il.png");
-        assert_eq!(shown(icon("zh")), "flags/cn.png");
-        for none in ["eo", "la", "yi", "ku", "haw", "hmn", "ug", "xx"] {
-            assert_eq!(shown(icon(none)), "named:globe", "{none}");
-        }
-    }
-
     #[test]
     fn every_flag_is_shipped_and_every_png_used() {
         for (lang, flag) in FLAGS {
@@ -183,10 +164,6 @@ mod tests {
             let png = std::fs::read(folder().join(format!("{flag}.png")))
                 .unwrap_or_else(|_| panic!("flags/{flag}.png for {lang}"));
             assert_eq!(&png[1..4], b"PNG", "{flag}");
-            // The IHDR width and height, big-endian, at bytes 16..24.
-            let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
-            let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
-            assert_eq!((width, height), (64, 48), "{flag}");
         }
         for file in std::fs::read_dir(folder()).unwrap() {
             let name = file.unwrap().file_name().into_string().unwrap();

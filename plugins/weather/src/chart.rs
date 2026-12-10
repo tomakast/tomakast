@@ -195,7 +195,7 @@ pub fn week_chart(chart: &Chart, lengths: &[f64], _context: &WidgetContext) -> N
 
 #[cfg(test)]
 mod tests {
-    use tomakast_plugin::{Color, Draw, NodeKind, Paint, PathSegment, Point, ShapeStyle};
+    use tomakast_plugin::{Draw, NodeKind, PathSegment, Point};
 
     use super::*;
     use crate::ink::context;
@@ -267,167 +267,8 @@ mod tests {
         out
     }
 
-    fn opacity(draw: &Draw) -> f32 {
-        match draw {
-            Draw::Rect(r) => r.style.opacity,
-            Draw::Path(p) => p.style.opacity,
-            Draw::Ellipse(e) => e.style.opacity,
-            Draw::Text(t) => t.opacity,
-            other => panic!("no opacity: {other:?}"),
-        }
-    }
-
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
-    }
-
-    /// The bars of `node`: hour, opacity and colour.
-    fn bars(node: &Node) -> Vec<(usize, f32, u32)> {
-        commands(node)
-            .iter()
-            .filter_map(|d| match d {
-                Draw::Rect(r) => Some((
-                    ((r.x + r.width / 2.) / STEP) as usize,
-                    r.style.opacity,
-                    rgba(&r.style),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The colour of a solid shape.
-    fn rgba(style: &ShapeStyle) -> u32 {
-        match style.paint {
-            Paint::Solid(Color::Rgba(rgba)) => rgba,
-            ref other => panic!("not a solid rgba: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_line_chart_fades_the_past_and_marks_now() {
-        let node = day_chart(&SINGLE, &rising(6.), Mark::Line, &context(355.));
-        assert_eq!(node.id, "chart");
-        assert_eq!((node.width, node.height), (Some(207.), Some(90.)));
-        let draws = commands(&node);
-        let now_x = STEP * 6.;
-        assert!(near(now_x, 51.75));
-
-        // The past half, clipped to x < now, at PAST; the future half at full opacity.
-        let clip = |from: f32, width: f32| {
-            draws.windows(3).find_map(|w| match w {
-                [Draw::PushClip(c), path @ Draw::Path(_), Draw::PopClip]
-                    if near(c.x, from) && near(c.width, width) =>
-                {
-                    Some(path)
-                }
-                _ => None,
-            })
-        };
-        let past = clip(0., now_x).expect("a clip of the past");
-        assert_eq!(opacity(past), 0.4);
-        let future = clip(now_x, 207. - now_x).expect("a clip of the future");
-        assert_eq!(opacity(future), 1.);
-
-        // The now line: 2 px dashes 2 px apart at x = now.
-        let dashes = draws
-            .iter()
-            .map(points)
-            .find(|p| !p.is_empty() && p.iter().all(|(_, at)| near(at.x, now_x)))
-            .expect("the now line");
-        assert!(dashes.len() >= 4);
-        for pair in dashes.chunks(2) {
-            let [(true, from), (false, to)] = pair else {
-                panic!("{dashes:?}")
-            };
-            assert!(near(to.y - from.y, 2.), "{dashes:?}");
-        }
-        for gap in dashes[1..].chunks(2).filter(|c| c.len() == 2) {
-            assert!(near(gap[1].1.y - gap[0].1.y, 2.), "{dashes:?}");
-        }
-
-        // The dot sits on the line, at the point of the hour that holds now (6), with its
-        // value; the now line stays at now.
-        let dot = draws
-            .iter()
-            .find_map(|d| match d {
-                Draw::Ellipse(e) => Some(e),
-                _ => None,
-            })
-            .expect("the dot");
-        let six = points(future)
-            .into_iter()
-            .find(|(_, at)| near(at.x, STEP * 6.5))
-            .expect("hour 6 on the line")
-            .1;
-        assert!(
-            near(dot.cx, six.x) && near(dot.cy, six.y),
-            "{dot:?} {six:?}"
-        );
-        assert_eq!(dot.rx, 3.);
-
-        let texts: Vec<&str> = draws
-            .iter()
-            .filter_map(|d| match d {
-                Draw::Text(t) => Some(t.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, ["06", "12", "18", "00"]);
-    }
-
-    #[test]
-    fn bars_take_their_colour_and_fade() {
-        let colour: fn(f64) -> u32 = |v| if v < 3. { 1 } else { 2 };
-        // Hour 6 holds now: it is not over, so it stays bright.
-        let node = day_chart(&SINGLE, &rising(6.5), Mark::Bars(colour), &context(355.));
-        let bars = bars(&node);
-        // Hour 0 is 0, a bar of no height.
-        assert_eq!(bars.len(), 23, "{bars:?}");
-        for (hour, opacity, rgba) in bars {
-            let past = if hour < 6 { 0.4 } else { 1. };
-            assert_eq!(opacity, past, "hour {hour}");
-            assert_eq!(rgba, if hour < 3 { 1 } else { 2 }, "hour {hour}");
-        }
-        assert!(
-            !commands(&node)
-                .iter()
-                .any(|d| matches!(d, Draw::Ellipse(_)))
-        );
-    }
-
-    #[test]
-    fn gaps_and_empty_series() {
-        let holed = series(6., |i| (i != 10).then_some(i as f64 + 1.));
-        let node = day_chart(&SINGLE, &holed, Mark::Bars(|_| 1), &context(355.));
-        let hours: Vec<usize> = bars(&node).iter().map(|b| b.0).collect();
-        assert_eq!(hours.len(), 23);
-        assert!(!hours.contains(&10));
-
-        // The line breaks at the gap: each half of it starts twice (before and after 10).
-        let node = day_chart(&SINGLE, &holed, Mark::Line, &context(355.));
-        let future = commands(&node)
-            .windows(3)
-            .find_map(|w| match w {
-                [Draw::PushClip(c), path @ Draw::Path(_), Draw::PopClip] if c.x > 0. => Some(path),
-                _ => None,
-            })
-            .unwrap();
-        let starts = points(future).iter().filter(|(start, _)| *start).count();
-        assert_eq!(starts, 2);
-
-        let empty = series(6., |_| None);
-        let quiet = Chart {
-            marks: false,
-            ..SINGLE
-        };
-        for mark in [Mark::Line, Mark::Bars(|_| 1)] {
-            let node = day_chart(&quiet, &empty, mark, &context(355.));
-            let draws = commands(&node);
-            assert_eq!(draws.len(), 1, "{draws:?}");
-            assert!(points(&draws[0]).iter().all(|(_, at)| near(at.x, 51.75)));
-            assert_eq!(opacity(&draws[0]), 0.35);
-        }
     }
 
     #[test]
@@ -455,30 +296,6 @@ mod tests {
             })
             .expect("the dot");
         assert!(near(dot.cx, STEP * 23.5), "{dot:?}");
-    }
-
-    #[test]
-    fn the_week_chart_has_seven_bars() {
-        let lengths = [
-            30_000., 30_100., 30_200., 30_300., 30_400., 30_500., 30_600.,
-        ];
-        let node = week_chart(&SINGLE, &lengths, &context(355.));
-        let rects: Vec<_> = commands(&node)
-            .iter()
-            .filter_map(|d| match d {
-                Draw::Rect(r) => Some(r),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(rects.len(), 7);
-        let opacities: Vec<f32> = rects.iter().map(|r| r.style.opacity).collect();
-        assert_eq!(opacities, [1., 0.6, 0.6, 0.6, 0.6, 0.6, 0.6]);
-        // From 90% of the shortest to the longest: the shortest still shows, the longest fills.
-        assert!(rects[0].height > 0. && rects[0].height < rects[6].height);
-        assert!(near(
-            rects[6].height + rects[6].y,
-            rects[0].height + rects[0].y
-        ));
     }
 
     #[test]

@@ -114,69 +114,54 @@ mod tests {
         })
     }
 
+    /// `<text> in <language>` (and its Russian forms) asks for a translation; a query that
+    /// only looks like one, or whose text is empty, multiline or too long, does not.
     #[test]
-    fn phrases_that_ask() {
-        assert_eq!(parse("hello in russian"), phrase("hello", "ru"));
-        assert_eq!(
-            parse("\"good night\" into French"),
-            phrase("good night", "fr")
-        );
-        assert_eq!(parse("привет на немецком"), phrase("привет", "de"));
-        assert_eq!(parse("привет на немецкий"), phrase("привет", "de"));
-        assert_eq!(parse("спасибо по-английски"), phrase("спасибо", "en"));
-        assert_eq!(parse("«как дела» in english"), phrase("как дела", "en"));
-        assert_eq!(parse("bring it in in german"), phrase("bring it in", "de"));
-        assert_eq!(
-            parse("Hello In Chinese (Simplified)"),
-            phrase("Hello", "zh-CN")
-        );
-        assert_eq!(parse("hola auf in deutsch"), phrase("hola auf", "de"));
-    }
-
-    #[test]
-    fn queries_that_do_not() {
+    fn phrases_that_ask_and_queries_that_do_not() {
         let long = format!("{} in german", "x".repeat(MAX_TEXT + 1));
-        for query in [
-            "go to port",
-            "log in",
-            "check in gym",
-            "in russian",
-            "hello in de",
-            "hello in port",
-            "hello to german",
-            "firefox",
-            "по-английски",
-            "\"\" in german",
-            "a\nb in german",
-            long.as_str(),
-        ] {
-            assert_eq!(parse(query), None, "{query:?}");
+        let cases = [
+            ("hello in russian", phrase("hello", "ru")),
+            ("\"good night\" into French", phrase("good night", "fr")),
+            ("привет на немецком", phrase("привет", "de")),
+            ("привет на немецкий", phrase("привет", "de")),
+            ("спасибо по-английски", phrase("спасибо", "en")),
+            ("«как дела» in english", phrase("как дела", "en")),
+            ("bring it in in german", phrase("bring it in", "de")),
+            ("Hello In Chinese (Simplified)", phrase("Hello", "zh-CN")),
+            ("hola auf in deutsch", phrase("hola auf", "de")),
+            ("go to port", None),
+            ("log in", None),
+            ("check in gym", None),
+            ("in russian", None),
+            ("hello in de", None),
+            ("hello in port", None),
+            ("hello to german", None),
+            ("firefox", None),
+            ("по-английски", None),
+            ("\"\" in german", None),
+            ("a\nb in german", None),
+            (long.as_str(), None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(parse(query), want, "{query:?}");
         }
     }
 
-    /// Review finding 7: a huge query is turned down at once, inside search's deadline.
+    /// A huge query is turned down, and one with many markers read, inside search's deadline.
     #[test]
-    fn huge_queries_are_cheap() {
+    fn long_queries_stay_cheap() {
         let huge = format!("{} in german", "word in other ".repeat(20_000));
-        let started = std::time::Instant::now();
-        assert_eq!(parse(&huge), None);
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(5),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn many_markers_stay_cheap() {
         let many = format!("{}x in german", "in ".repeat(160));
-        let started = std::time::Instant::now();
-        assert!(parse(&many).is_some());
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(5),
-            "{:?}",
-            started.elapsed()
-        );
+        for (case, query, reads) in [("huge", &huge, false), ("many markers", &many, true)] {
+            let started = std::time::Instant::now();
+            let read = parse(query);
+            let took = started.elapsed();
+            assert_eq!(read.is_some(), reads, "{case}");
+            assert!(
+                took < std::time::Duration::from_millis(5),
+                "{case}: {took:?}"
+            );
+        }
     }
 
     #[test]

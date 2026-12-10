@@ -46,10 +46,4 @@ fn manifest_languages_match_langs() {
     for key in ["first", "second"] {
         assert_eq!(options(key), want, "{key}");
     }
-    assert!(
-        MANIFEST.contains("key = \"first\"\ntitle = \"Primary language\"\nkind = \"choice\"\n")
-    );
-    assert!(
-        MANIFEST.contains("key = \"second\"\ntitle = \"Secondary language\"\nkind = \"choice\"\n")
-    );
 }

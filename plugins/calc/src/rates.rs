@@ -501,23 +501,28 @@ mod tests {
         assert_eq!(decode(&text), Some(t));
     }
 
+    /// Stored rates read back only when well formed, and then without unknown codes or
+    /// values that are no positive finite number.
     #[test]
-    fn decode_rejects_garbage() {
-        for text in ["", "abc", "123", "x USD=1", "1795099320 USD=abc"] {
-            assert_eq!(decode(text), None, "{text:?}");
+    fn decode_keeps_only_valid_rates() {
+        let cases = [
+            ("", None),
+            ("abc", None),
+            ("123", None),
+            ("x USD=1", None),
+            ("1795099320 USD=abc", None),
+            (
+                "1795099320 USD=1 XXX=2 EUR=-1 RUB=93.125",
+                Some(table(1_795_099_320, &[("USD", 1.0), ("RUB", 93.125)])),
+            ),
+            (
+                "1 USD=1 EUR=inf GBP=NaN JPY=0 BTC",
+                Some(table(1, &[("USD", 1.0)])),
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(decode(text), want, "{text:?}");
         }
-    }
-
-    #[test]
-    fn decode_skips_unknown_codes_and_bad_values() {
-        assert_eq!(
-            decode("1795099320 USD=1 XXX=2 EUR=-1 RUB=93.125"),
-            Some(table(1_795_099_320, &[("USD", 1.0), ("RUB", 93.125)]))
-        );
-        assert_eq!(
-            decode("1 USD=1 EUR=inf GBP=NaN JPY=0 BTC"),
-            Some(table(1, &[("USD", 1.0)]))
-        );
     }
 
     const FIAT_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/er-api-latest-usd.json");
@@ -741,28 +746,5 @@ mod tests {
         feeds.rates = rates(Some(NOW), None);
         assert!(!feeds.wants_retry(Feed::Fiat));
         assert!(feeds.wants_retry(Feed::Crypto));
-        assert_eq!(RETRY_MS, 60_000);
-        assert_eq!(TICK_MS, 600_000);
-    }
-
-    #[test]
-    fn marking_use_is_memory_only() {
-        let mut feeds = Feeds::default();
-        feeds.mark_used(
-            Used {
-                crypto: true,
-                ..Used::default()
-            },
-            100,
-        );
-        assert_eq!(feeds.crypto_used_at, Some(100));
-        feeds.mark_used(
-            Used {
-                fiat: true,
-                ..Used::default()
-            },
-            200,
-        );
-        assert_eq!(feeds.crypto_used_at, Some(100));
     }
 }

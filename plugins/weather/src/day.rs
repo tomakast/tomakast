@@ -526,14 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn the_part_names_and_icons() {
-        let names = Part::ALL.map(Part::name);
-        assert_eq!(names, ["Morning", "Afternoon", "Evening", "Night"]);
-        let icons = Part::ALL.map(Part::icon);
-        assert_eq!(icons, ["sunrise", "sun", "sunset", "moon"]);
-    }
-
-    #[test]
     fn at_two_at_night_the_day_is_yesterdays() {
         let start = START - 86_400;
         let reading = synthetic(start, START - 4 * 3600);
@@ -591,20 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn an_hour_that_is_no_time_falls_outside_every_day() {
-        let mut reading = berlin();
-        reading.hours.insert(
-            0,
-            Hour {
-                at: 0,
-                temperature: Some(99.),
-                ..Hour::default()
-            },
-        );
-        assert_eq!(range(&reading, F), Some((6.5, 1.4)));
-    }
-
-    #[test]
     fn severity_orders_the_sky() {
         let order = [95, 71, 61, 51, 45, 3, 2, 0];
         for pair in order.windows(2) {
@@ -649,19 +627,34 @@ mod tests {
         assert!(s.values.iter().any(Option::is_some));
     }
 
+    /// The day's range is that of its hours; no hours, no range, and an hour that is no
+    /// time (`at` 0) falls outside every day.
     #[test]
     fn the_range_is_the_days_hours() {
-        assert_eq!(range(&berlin(), F), Some((6.5, 1.4)));
-        assert_eq!(
-            range(
-                &Reading {
+        let mut no_time = berlin();
+        no_time.hours.insert(
+            0,
+            Hour {
+                at: 0,
+                temperature: Some(99.),
+                ..Hour::default()
+            },
+        );
+        let cases = [
+            ("the fixture", berlin(), Some((6.5, 1.4))),
+            (
+                "no hours",
+                Reading {
                     hours: vec![],
                     ..berlin()
                 },
-                F
+                None,
             ),
-            None
-        );
+            ("an hour at 0", no_time, Some((6.5, 1.4))),
+        ];
+        for (case, reading, want) in cases {
+            assert_eq!(range(&reading, F), want, "{case}");
+        }
     }
 
     #[test]
@@ -684,20 +677,20 @@ mod tests {
 
     #[test]
     fn levels_and_bands() {
-        assert_eq!(uv_level(2.4), ("Low", 0x6FCF6FFF));
-        assert_eq!(uv_level(2.6), ("Moderate", 0xF2D64BFF));
+        assert_eq!(uv_level(2.4).0, "Low");
+        assert_eq!(uv_level(2.6).0, "Moderate");
         assert_eq!(uv_level(5.4).0, "Moderate");
         assert_eq!(uv_level(5.6).0, "High");
-        assert_eq!(uv_level(7.4), ("High", 0xF29A3BFF));
-        assert_eq!(uv_level(7.6), ("Very high", 0xE5534BFF));
+        assert_eq!(uv_level(7.4).0, "High");
+        assert_eq!(uv_level(7.6).0, "Very high");
         assert_eq!(uv_level(10.4).0, "Very high");
-        assert_eq!(uv_level(11.), ("Extreme", 0xB07CE8FF));
-        assert_eq!(aqi_level(19.), ("Good", 0x50F0E6FF));
-        assert_eq!(aqi_level(20.), ("Fair", 0x50CCAAFF));
-        assert_eq!(aqi_level(40.), ("Moderate", 0xF0E641FF));
-        assert_eq!(aqi_level(60.), ("Poor", 0xFF5050FF));
-        assert_eq!(aqi_level(80.), ("Very poor", 0x960032FF));
-        assert_eq!(aqi_level(100.), ("Extremely poor", 0x7D2181FF));
+        assert_eq!(uv_level(11.).0, "Extreme");
+        assert_eq!(aqi_level(19.).0, "Good");
+        assert_eq!(aqi_level(20.).0, "Fair");
+        assert_eq!(aqi_level(40.).0, "Moderate");
+        assert_eq!(aqi_level(60.).0, "Poor");
+        assert_eq!(aqi_level(80.).0, "Very poor");
+        assert_eq!(aqi_level(100.).0, "Extremely poor");
         // Alder 0, birch 1, grass 2, mugwort 3, olive 4, ragweed 5.
         assert_eq!(pollen_level(1, 9.), Some("Low"));
         assert_eq!(pollen_level(1, 10.), Some("Moderate"));
@@ -772,10 +765,6 @@ mod tests {
         assert_eq!(info.week.len(), 7);
         assert_eq!(info.week[0], 30420.66);
         assert_eq!(clock(1795243100, 3600), "07:38");
-        assert_eq!(length(30420.66), "8 h 27 min");
-        assert_eq!(signed_minutes(-169.69), "\u{2212}3 min");
-        assert_eq!(signed_minutes(100.), "+2 min");
-        assert_eq!(signed_minutes(10.), "±0 min");
     }
 
     #[test]

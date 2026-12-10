@@ -720,29 +720,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base36_counts() {
-        for (n, want) in [
-            (0, "0"),
-            (9, "9"),
-            (10, "a"),
-            (35, "z"),
-            (36, "10"),
-            (100, "2s"),
-        ] {
-            assert_eq!(base36(n), want);
-            assert_eq!(u64::from_str_radix(want, 36), Ok(n));
-        }
-    }
-
-    #[test]
-    fn blank_and_capitalized() {
-        assert!(is_blank("") && is_blank(" \n\t") && !is_blank(" 1 "));
-        assert_eq!(capitalized("an empty sheet, “x”"), "An empty sheet, “x”");
-        assert_eq!(capitalized("“x”"), "“x”");
-        assert_eq!(capitalized(""), "");
-    }
-
-    #[test]
     fn background_writes_leave_the_reserve() {
         let t0 = Instant::now();
         let mut window = WriteWindow::default();

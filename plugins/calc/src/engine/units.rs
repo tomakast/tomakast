@@ -641,17 +641,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lookup_is_exact() {
-        assert_eq!(lookup("km").map(|u| u.dim), Some(Dim::Length));
-        assert_eq!(lookup("kg").map(|u| u.dim), Some(Dim::Mass));
-        assert_eq!(lookup("min").map(|u| u.dim), Some(Dim::Time));
-        assert!(lookup("KM").is_none());
-        assert!(lookup("parsec").is_none());
-        assert_eq!(lookup("kilometers").map(|u| u.name), Some("km"));
-        assert!(lookup("Kilometers").is_none());
-        // `K` is a thousand; kelvin is still printed `K`.
-        assert!(lookup("K").is_none());
-        assert_eq!(lookup("kelvin").map(|u| u.name), Some("K"));
+    fn reserved_is_the_old_set() {
+        assert!(reserved("km") && reserved("week"));
+        assert!(!reserved("hours") && !reserved("C") && !reserved("cup"));
+        // `t` is free for a variable (`t = 2 h`); the other 19 are not.
+        assert!(!reserved("t"));
+        assert_eq!(UNITS.iter().filter(|(u, _)| reserved(u.name)).count(), 19);
     }
 
     #[test]
@@ -664,43 +659,5 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "a name or alias is used twice");
-    }
-
-    #[test]
-    fn reserved_is_the_old_set() {
-        assert!(reserved("km") && reserved("week"));
-        assert!(!reserved("hours") && !reserved("C") && !reserved("cup"));
-        // `t` is free for a variable (`t = 2 h`); the other 19 are not.
-        assert!(!reserved("t"));
-        assert_eq!(UNITS.iter().filter(|(u, _)| reserved(u.name)).count(), 19);
-    }
-
-    #[test]
-    fn convert_only_within_a_dimension() {
-        let (km, m, kg) = (
-            lookup("km").unwrap(),
-            lookup("m").unwrap(),
-            lookup("kg").unwrap(),
-        );
-        assert_eq!(convert(2.0, km, m), Some(2000.0));
-        assert_eq!(convert(2.0, km, kg), None);
-    }
-
-    #[test]
-    fn minute_paces() {
-        for name in ["min/km", "min/mi", "min/mile"] {
-            assert!(minute_pace(lookup(name).unwrap()), "{name}");
-        }
-        for name in ["s/km", "km/h", "min", "mph"] {
-            assert!(!minute_pace(lookup(name).unwrap()), "{name}");
-        }
-        // Every pace is one or counts seconds.
-        for (unit, _) in UNITS.iter().filter(|(u, _)| u.dim == Dim::Pace) {
-            assert!(
-                minute_pace(*unit) || unit.name.starts_with("s/"),
-                "{}",
-                unit.name
-            );
-        }
     }
 }

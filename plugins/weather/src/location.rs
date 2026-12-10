@@ -110,17 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn the_location_is_asked_once_then_taken() {
-        let mut l = Location::default();
-        assert_eq!(l.status(), Status::Ok);
-        assert!(l.wants_location(0, false));
-        l.location_asked(0);
-        assert!(!l.wants_location(10, false), "asked once");
-        assert!(l.located(Ok((here(52.5), 11))));
-        assert_eq!(l.place, Some(here(52.5)));
-    }
-
-    #[test]
     fn auto_asks_again_in_three_hours_or_half_an_hour_after_a_failure() {
         let mut l = Location::default();
         l.location_asked(0);

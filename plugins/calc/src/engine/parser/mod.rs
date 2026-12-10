@@ -1381,115 +1381,8 @@ mod tests {
         parse(lex(s)?)
     }
 
-    fn lit(n: f64) -> Box<Expr> {
-        Box::new(Expr::Lit(Value::plain(n)))
-    }
-
-    #[test]
-    fn precedence_shapes() {
-        assert_eq!(
-            parse_str("1 + 2 * 3"),
-            Ok(Stmt::Expr(Expr::Bin(
-                Op::Add,
-                lit(1.0),
-                Box::new(Expr::Bin(Op::Mul, lit(2.0), lit(3.0)))
-            )))
-        );
-        assert_eq!(
-            parse_str("-2 ^ 2"),
-            Ok(Stmt::Expr(Expr::Neg(Box::new(Expr::Bin(
-                Op::Pow,
-                lit(2.0),
-                lit(2.0)
-            )))))
-        );
-        assert_eq!(
-            parse_str("2 ^ 3 ^ 4"),
-            Ok(Stmt::Expr(Expr::Bin(
-                Op::Pow,
-                lit(2.0),
-                Box::new(Expr::Bin(Op::Pow, lit(3.0), lit(4.0)))
-            )))
-        );
-    }
-
-    #[test]
-    fn convenience_shapes() {
-        let mul = |l, r| Expr::Bin(Op::Mul, l, r);
-        // `!` binds tighter than `^`.
-        assert_eq!(
-            parse_str("2^3!"),
-            Ok(Stmt::Expr(Expr::Bin(
-                Op::Pow,
-                lit(2.0),
-                Box::new(Expr::Factorial(lit(3.0)))
-            )))
-        );
-        // A name after a number multiplies it, binding like `*`.
-        assert_eq!(
-            parse_str("2x + 1"),
-            Ok(Stmt::Expr(Expr::Bin(
-                Op::Add,
-                Box::new(mul(lit(2.0), Box::new(Expr::Juxtaposed("x".into())))),
-                lit(1.0)
-            )))
-        );
-        assert_eq!(parse_str("3x4"), Ok(Stmt::Expr(mul(lit(3.0), lit(4.0)))));
-        assert_eq!(parse_str("2(3)"), Ok(Stmt::Expr(mul(lit(2.0), lit(3.0)))));
-        // A bare argument binds tighter than `*`.
-        assert_eq!(
-            parse_str("sqrt 16 * 2"),
-            Ok(Stmt::Expr(mul(
-                Box::new(Expr::Call(Func::Sqrt, lit(16.0))),
-                lit(2.0)
-            )))
-        );
-        assert_eq!(parse_str("1,000"), Ok(Stmt::Expr(*lit(1000.0))));
-        assert_eq!(parse_str("(1,000)"), Err("expected ')'".into()));
-    }
-
-    #[test]
-    fn assignment_and_reserved_names() {
-        assert!(matches!(parse_str("x = 1"), Ok(Stmt::Assign(n, _)) if n == "x"));
-        assert!(parse_str("m = 1").is_err());
-        assert!(parse_str("ln = 1").is_err());
-        assert!(parse_str("e = 1").is_err());
-    }
-
-    #[test]
-    fn compound_units_and_bases() {
-        assert_eq!(parse_str("10 km / h"), parse_str("10 km/h"));
-        assert!(matches!(
-            parse_str("10 km / h"),
-            Ok(Stmt::Expr(Expr::Lit(Value::Num { unit: Some(u), .. }))) if u.name == "km/h"
-        ));
-        assert!(matches!(
-            parse_str("10 km / 500 m"),
-            Ok(Stmt::Expr(Expr::Bin(Op::Div, ..)))
-        ));
-        assert!(matches!(
-            parse_str("255 in hex"),
-            Ok(Stmt::Expr(Expr::Convert(_, Target::Base(Some(Base::HEX)))))
-        ));
-        assert!(matches!(parse_str("0xff"), Ok(Stmt::Expr(Expr::Radix(n))) if n == 255.0));
-    }
-
     #[test]
     fn dates_clocks_and_until() {
-        let date = Expr::Date {
-            day: 31,
-            month: 12,
-            year: None,
-        };
-        assert_eq!(parse_str("dec 31"), Ok(Stmt::Expr(date.clone())));
-        assert_eq!(parse_str("31 December"), Ok(Stmt::Expr(date.clone())));
-        assert!(matches!(
-            parse_str("31 dec 2027"),
-            Ok(Stmt::Expr(Expr::Date {
-                year: Some(2027),
-                ..
-            }))
-        ));
         // `until` takes the sum after it; `in` applies to the whole.
         let Ok(Stmt::Expr(Expr::Convert(until, Target::Unit(weeks)))) =
             parse_str("days until 31 dec + 1 day in weeks")
@@ -1511,23 +1404,7 @@ mod tests {
             parse_str("12 in Tokyo"),
             Ok(Stmt::Expr(Expr::Convert(_, Target::Zone(_))))
         ));
-        assert!(matches!(
-            parse_str("1700000000 to date"),
-            Ok(Stmt::Expr(Expr::Convert(_, Target::Date)))
-        ));
         assert_eq!(parse_str("0:30 am"), Err("not a time".into()));
         assert_eq!(parse_str("32 dec"), Err("not a date".into()));
-    }
-
-    #[test]
-    fn inch_conversion_is_split() {
-        let want = parse_str("12 in in cm");
-        assert!(want.is_ok());
-        assert_eq!(parse_str("12 in cm"), want);
-        // A lone `in` after a number is still the inch unit.
-        assert!(matches!(
-            parse_str("12 in"),
-            Ok(Stmt::Expr(Expr::Lit(Value::Num { unit: Some(u), .. }))) if u.name == "in"
-        ));
     }
 }

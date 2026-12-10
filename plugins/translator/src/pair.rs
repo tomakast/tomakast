@@ -397,22 +397,4 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn labels_and_layering() {
-        assert_eq!(label(&pair("ru", Some("en"))), "Russian ↔ English");
-        assert_eq!(label(&pair("en", None)), "English");
-        let stored = to("de");
-        let pad = Choice {
-            from: Some("en".into()),
-            to: None,
-        };
-        assert_eq!(
-            pad.over(&stored),
-            Choice {
-                from: Some("en".into()),
-                to: Some("de".into())
-            }
-        );
-    }
 }

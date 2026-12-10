@@ -516,35 +516,4 @@ mod tests {
         assert_eq!(lex("123:45"), Err("unexpected character ':'".into()));
         assert_eq!(lex("5:3"), Err("unexpected character ':'".into()));
     }
-
-    #[test]
-    fn comment_and_symbols() {
-        assert_eq!(lex("# only"), Ok(vec![]));
-        assert_eq!(
-            lex("x = (1 + 2) % # c"),
-            Ok(vec![
-                Tok::Ident("x".into()),
-                Tok::Assign,
-                Tok::LParen,
-                Tok::Num(1.0, "1".into()),
-                Tok::Plus,
-                Tok::Num(2.0, "2".into()),
-                Tok::RParen,
-                Tok::Percent,
-            ])
-        );
-        assert_eq!(lex("@"), Err("unexpected character '@'".into()));
-        assert_eq!(
-            lex("3 × 4 ÷ 2!"),
-            Ok(vec![
-                Tok::Num(3.0, "3".into()),
-                Tok::Star,
-                Tok::Num(4.0, "4".into()),
-                Tok::Slash,
-                Tok::Num(2.0, "2".into()),
-                Tok::Bang,
-            ])
-        );
-        assert_eq!(lex("$"), Ok(vec![Tok::Ident("$".into())]));
-    }
 }

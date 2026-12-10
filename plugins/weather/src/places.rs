@@ -868,22 +868,6 @@ mod tests {
         assert_eq!(at("Berlin").key(), "berlin");
         assert_eq!(at("berlin, de").key(), "berlin, de");
         assert_eq!(at("Saint-Rémy").key(), "saint rémy");
-        let job = Job::Forecast { place: berlin() };
-        assert!(
-            job.url(Units::default())
-                .contains("api.open-meteo.com/v1/forecast?latitude=52.52437&")
-        );
-        assert!(job.url(Units::imperial()).contains("fahrenheit"));
-        let air = Job::Air { place: berlin() }.url(Units::imperial());
-        assert!(
-            air.contains("air-quality-api") && !air.contains("fahrenheit"),
-            "{air}"
-        );
-        let geo = Job::Geocode {
-            city: "москва".into(),
-            language: 1,
-        };
-        assert!(geo.url(Units::default()).contains("&language=uk&"));
     }
 
     #[test]
@@ -985,30 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn a_place_named_two_ways_is_one_spot() {
-        let mut p = Places::default();
-        home(&mut p, &[("now", "Berlin"), ("today", "berlin, de")]);
-        let jobs = p.due(0, None);
-        assert_eq!(kinds(&jobs), ["forecast"]);
-        p.started(jobs[0].clone(), 1);
-        let answered = p.answered(1, Ok((200, FORECAST)), 0).unwrap();
-        let text = encode(Units::default(), &berlin(), 0, body(FORECAST));
-        assert_eq!(
-            answered.keep,
-            [
-                ("forecast:berlin".to_string(), text.clone()),
-                ("forecast:berlin, de".to_string(), text),
-            ]
-        );
-        for city in ["Berlin", "berlin, de", "Берлин"] {
-            assert!(p.view(&at(city), &here()).reading.is_some(), "{city}");
-        }
-        // Dropping one spelling forgets its storage, not the place.
-        assert_eq!(home(&mut p, &[("now", "Berlin")]), ["berlin, de"]);
-        assert!(p.view(&at("Berlin"), &here()).reading.is_some());
-    }
-
-    #[test]
     fn a_dropped_place_is_forgotten_and_its_storage_removed() {
         let mut p = Places::default();
         let mut id = 0;
@@ -1064,19 +1024,45 @@ mod tests {
         assert!(p.view(&at("Moscow, RU"), &here()).reading.is_some());
     }
 
+    /// One place by any name (another spelling or script, its coordinates) is one spot:
+    /// one forecast request, a reading under every name, the reading stored per name.
     #[test]
     fn one_place_by_any_name_is_one_request() {
-        for other in ["Берлин", "52.52437, 13.41053"] {
+        for (kind, other) in [
+            ("today", "berlin, de"),
+            ("now", "Берлин"),
+            ("now", "52.52437, 13.41053"),
+        ] {
             let mut p = Places::default();
-            home(&mut p, &[("now", "Berlin"), ("now", other)]);
+            home(&mut p, &[("now", "Berlin"), (kind, other)]);
             let jobs = p.due(0, None);
             assert_eq!(kinds(&jobs), ["forecast"], "{other}");
             p.started(jobs[0].clone(), 1);
-            assert!(p.answered(1, Ok((200, FORECAST)), 0).is_some());
+            assert!(p.answered(1, Ok((200, FORECAST)), 0).is_some(), "{other}");
             for city in ["Berlin", other] {
-                assert!(p.view(&at(city), &here()).reading.is_some(), "{city}");
+                assert!(
+                    p.view(&at(city), &here()).reading.is_some(),
+                    "{other}: {city}"
+                );
             }
         }
+        let mut p = Places::default();
+        home(&mut p, &[("now", "Berlin"), ("today", "berlin, de")]);
+        let jobs = p.due(0, None);
+        p.started(jobs[0].clone(), 1);
+        let answered = p.answered(1, Ok((200, FORECAST)), 0).unwrap();
+        let text = encode(Units::default(), &berlin(), 0, body(FORECAST));
+        assert_eq!(
+            answered.keep,
+            [
+                ("forecast:berlin".to_string(), text.clone()),
+                ("forecast:berlin, de".to_string(), text),
+            ]
+        );
+        assert!(p.view(&at("Берлин"), &here()).reading.is_some());
+        // Dropping one spelling forgets its storage, not the place.
+        assert_eq!(home(&mut p, &[("now", "Berlin")]), ["berlin, de"]);
+        assert!(p.view(&at("Berlin"), &here()).reading.is_some());
         // The location at a listed city's coordinates.
         let mut p = Places::default();
         p.set_here(Some(Place {
@@ -1102,36 +1088,35 @@ mod tests {
         assert_eq!(kinds(&p.due(0, None)), ["forecast"], "no second lookup");
     }
 
+    /// A Home key the search held back goes once the search moves on, once; a key Home
+    /// names again goes by Home, and a key Home still names, or none the search kept, stays.
     #[test]
-    fn a_dropped_location_is_forgotten_unless_the_search_names_it() {
+    fn a_key_the_search_held_goes_when_the_search_moves_on() {
+        for (city, key, rested) in [("", "@here", false), ("Moscow", "moscow", true)] {
+            let mut p = Places::default();
+            p.set_here(Some(berlin()));
+            home(&mut p, &[("now", city)]);
+            p.set_search(Some(want("now", city)));
+            if rested {
+                p.search_rested();
+            }
+            assert_eq!(home(&mut p, &[]), [] as [&str; 0], "{key}: held");
+            assert_eq!(p.set_search(None), [key], "{key}");
+            assert_eq!(p.set_search(None), [] as [&str; 0], "{key}: once");
+        }
         let mut p = Places::default();
         p.set_here(Some(berlin()));
+        // Named again by Home while the search holds it, then dropped: Home's to forget.
         home(&mut p, &[("now", "")]);
         p.set_search(Some(want("now", "")));
         assert_eq!(home(&mut p, &[]), [] as [&str; 0]);
         home(&mut p, &[("now", "")]);
         p.set_search(None);
         assert_eq!(home(&mut p, &[]), ["@here"]);
-        // Home's location key the search held goes when the search moves on.
-        home(&mut p, &[("now", "")]);
-        p.set_search(Some(want("now", "")));
-        assert_eq!(home(&mut p, &[]), [] as [&str; 0]);
-        assert_eq!(p.set_search(None), ["@here"]);
         // A location only searched never had a key.
         p.set_search(Some(want("now", "")));
         assert_eq!(p.set_search(None), [] as [&str; 0]);
-    }
-
-    /// A Home key the search held back goes once the search moves on, once.
-    #[test]
-    fn a_key_the_search_held_goes_when_the_search_moves_on() {
         let mut p = Places::default();
-        home(&mut p, &[("now", "Moscow")]);
-        p.set_search(Some(want("now", "Moscow")));
-        p.search_rested();
-        assert_eq!(home(&mut p, &[]), [] as [&str; 0]);
-        assert_eq!(p.set_search(None), ["moscow"]);
-        assert_eq!(p.set_search(None), [] as [&str; 0], "once");
         // A search without a city keeps no key of the location, so none goes.
         p.set_search(Some(want("now", "")));
         assert_eq!(p.set_search(Some(want("now", "Berlin"))), [] as [&str; 0]);

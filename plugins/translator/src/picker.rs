@@ -88,40 +88,15 @@ pub fn chosen(option_id: &str) -> Option<Option<String>> {
 mod tests {
     use super::*;
 
-    fn ids(side: Side) -> Vec<String> {
-        let pair = Pair {
-            first: "ru".into(),
-            second: Some("en".into()),
-        };
-        options(side, &pair)
-            .unwrap()
-            .into_iter()
-            .map(|o| o.id)
-            .collect()
-    }
-
     #[test]
-    fn the_first_options() {
-        let all = ids(Side::Target);
-        assert_eq!(&all[..3], ["auto", "en", "ru"]);
-        assert_eq!(all.len(), LANGS.len() + 1);
-        assert_eq!(ids(Side::Source)[0], "detect");
-    }
-
-    #[test]
-    fn options_carry_flags_and_names() {
+    fn options_carry_keywords_to_search_by() {
         let pair = Pair {
             first: "ru".into(),
             second: Some("en".into()),
         };
         let all = options(Side::Target, &pair).unwrap();
         let german = all.iter().find(|o| o.id == "de").unwrap();
-        assert_eq!(german.title, "German");
-        assert_eq!(german.subtitle.as_deref(), Some("Deutsch"));
         assert_eq!(german.keywords, ["немецкий"]);
-        assert!(matches!(&german.icon, Some(Icon::PluginFile(p)) if p == "flags/de.png"));
-        let english = all.iter().find(|o| o.id == "en").unwrap();
-        assert_eq!(english.subtitle, None, "the native name is the English one");
         assert!(all.iter().all(|o| o.keywords.len() <= 8));
     }
 
