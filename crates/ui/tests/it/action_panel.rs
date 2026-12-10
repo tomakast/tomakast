@@ -200,7 +200,7 @@ fn panel_open(cx: &mut TestAppContext) -> bool {
 
 /// Rows `Files`, `Firefox`, `Terminal` have three actions each.
 #[gpui_kit::test]
-fn action_panel_lists_item_actions(cx: &mut TestAppContext) {
+fn lists_the_selected_rows_actions(cx: &mut TestAppContext) {
     setup(cx, FakeModule::new(items(), hide));
 
     press(cx, TOGGLE);
@@ -212,22 +212,20 @@ fn action_panel_lists_item_actions(cx: &mut TestAppContext) {
         "the selected row's actions"
     );
     // Actions without keys of their own: the selected one shows the Enter hint.
-    let hints: Vec<bool> = (0..3usize)
-        .map(|ix| {
-            let w = window(cx);
-            cx.update_window(w, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find(("action-enter", ix)).is_some()
-            })
-            .unwrap()
+    let w = window(cx);
+    let hints: Vec<bool> = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            (0..3usize)
+                .map(|ix| window.try_find(("action-enter", ix)).is_some())
+                .collect()
         })
-        .collect();
+        .unwrap();
     assert_eq!(hints, [true, false, false]);
 }
 
-/// Review Focus 4.
 #[gpui_kit::test]
-fn action_panel_runs_secondary_action(cx: &mut TestAppContext) {
+fn enter_runs_the_selected_action(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), hide);
     let calls: Arc<Mutex<Vec<(ItemId, String)>>> = module.calls.clone();
     let core = setup(cx, module);
@@ -275,7 +273,7 @@ fn a_click_on_an_action_runs_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn action_panel_filters(cx: &mut TestAppContext) {
+fn typing_filters_the_actions_on_any_layout(cx: &mut TestAppContext) {
     setup(cx, FakeModule::new(items(), hide));
 
     press(cx, TOGGLE);
@@ -284,16 +282,13 @@ fn action_panel_filters(cx: &mut TestAppContext) {
     assert_eq!(panel_titles(cx), ["Copy Path"]);
     // The text went to the panel's filter, not to the root search.
     assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
-}
 
-#[gpui_kit::test]
-fn action_panel_matches_wrong_layout(cx: &mut TestAppContext) {
-    setup(cx, FakeModule::new(items(), hide));
-
-    press(cx, TOGGLE);
+    for _ in 0..3 {
+        press(cx, "backspace");
+    }
+    assert_eq!(panel_titles(cx).len(), 3);
     // "copy" typed on the Russian layout.
     type_text(cx, "сщзн");
-
     assert_eq!(panel_titles(cx), ["Copy Path"]);
 }
 
@@ -339,9 +334,8 @@ fn escape_closes_panel_on_root_then_hides(cx: &mut TestAppContext) {
     assert!(!is_visible(cx));
 }
 
-/// Review Focus 4.
 #[gpui_kit::test]
-fn action_panel_without_selection_is_noop(cx: &mut TestAppContext) {
+fn toggle_without_a_selection_opens_nothing(cx: &mut TestAppContext) {
     setup(cx, FakeModule::new(items(), hide));
     type_text(cx, "zzzz");
     assert!(row_titles(cx).is_empty());
@@ -430,9 +424,9 @@ fn panel_enter_respects_the_pending_action_gate(cx: &mut TestAppContext) {
     );
 }
 
-/// Controller ruling: after a new root query the selection goes to the first
-/// row that is not a held answer to the previous query, so a quick Enter
-/// runs the first real match.
+/// After a new root query the selection goes to the first row that is not a
+/// held answer to the previous query, so a quick Enter runs the first real
+/// match.
 #[gpui_kit::test]
 fn new_query_selects_the_first_non_held_row(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), hide).with_search(vec![item("answer", "= 42")]);

@@ -379,26 +379,22 @@ mod tests {
         assert_eq!(half.x, -theme::SELECTED_TILE_MAX_GROWTH / 2.);
     }
 
+    /// The offset that brings a tile into a viewport 300 high, with 16 of padding: none for
+    /// one in view, its bottom edge to the bottom for one below, its top edge to the top for
+    /// one above or one taller than the viewport.
     #[test]
-    fn a_tile_in_view_does_not_scroll() {
-        assert_eq!(reveal_offset(-50., at(100., 50.), 300., 16.), -50.);
-    }
-
-    #[test]
-    fn a_tile_below_scrolls_up_to_the_bottom_edge() {
-        // Its bottom with the padding below it, 632, at the viewport's bottom.
-        assert_eq!(reveal_offset(0., at(500., 100.), 300., 16.), -332.);
-    }
-
-    #[test]
-    fn a_tile_above_scrolls_down_to_the_top_edge() {
-        assert_eq!(reveal_offset(-400., at(200., 50.), 300., 16.), -200.);
-        assert_eq!(reveal_offset(-400., at(0., 50.), 300., 16.), 0.);
-    }
-
-    #[test]
-    fn a_tile_taller_than_the_viewport_shows_its_top() {
-        assert_eq!(reveal_offset(0., at(100., 400.), 300., 16.), -100.);
-        assert_eq!(reveal_offset(-900., at(100., 400.), 300., 16.), -100.);
+    fn reveal_offset_scrolls_a_tile_into_view() {
+        let cases = [
+            ("in view", -50., at(100., 50.), -50.),
+            // Its bottom with the padding below it, 632, at the viewport's bottom.
+            ("below", 0., at(500., 100.), -332.),
+            ("above", -400., at(200., 50.), -200.),
+            ("above, at the top", -400., at(0., 50.), 0.),
+            ("taller, from above", 0., at(100., 400.), -100.),
+            ("taller, from below", -900., at(100., 400.), -100.),
+        ];
+        for (name, offset, tile, want) in cases {
+            assert_eq!(reveal_offset(offset, tile, 300., 16.), want, "{name}");
+        }
     }
 }

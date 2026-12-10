@@ -220,6 +220,8 @@ fn no_entry_without_hotkey_support(cx: &mut TestAppContext) {
     assert_eq!(panel_titles(cx), ["Open", "Reveal in Files"]);
 }
 
+/// The panel of an indexed root item ends with its hotkey entry: "Assign Hotkey…", or
+/// "Change Hotkey…" once the item has one.
 #[gpui_kit::test]
 fn entry_is_last_for_an_indexed_root_item(cx: &mut TestAppContext) {
     setup(
@@ -232,15 +234,7 @@ fn entry_is_last_for_an_indexed_root_item(cx: &mut TestAppContext) {
         panel_titles(cx),
         ["Open", "Reveal in Files", "Assign Hotkey…"]
     );
-}
-
-#[gpui_kit::test]
-fn entry_says_change_when_the_item_has_one(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
+    press(cx, TOGGLE);
     // Files is the first row of the empty query.
     set_table(
         cx,
@@ -253,48 +247,32 @@ fn entry_says_change_when_the_item_has_one(cx: &mut TestAppContext) {
     );
 }
 
+/// A row shows its hotkey, and how it stands when it is not active.
 #[gpui_kit::test]
-fn row_shows_its_hotkey(cx: &mut TestAppContext) {
+fn row_shows_its_hotkey_and_its_state(cx: &mut TestAppContext) {
     setup(
         cx,
         FakeModule::new(items(), closes),
         Some(Requests::default()),
     );
-    set_table(
-        cx,
-        table_with("files", "ctrl+alt+f", HotkeyState::Active { trigger: None }),
-    );
-    assert!(has_label(cx, "Hotkey Ctrl+Alt+F"));
-}
-
-#[gpui_kit::test]
-fn row_shows_the_state(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    set_table(
-        cx,
-        table_with("files", "ctrl+alt+f", HotkeyState::AfterRestart),
-    );
-    assert!(has_label(cx, "Hotkey Ctrl+Alt+F (after restart)"));
-    set_table(cx, table_with("files", "ctrl+alt+f", HotkeyState::Off));
-    assert!(has_label(cx, "Hotkey Ctrl+Alt+F (off)"));
-    set_table(
-        cx,
-        table_with(
-            "files",
-            "ctrl+alt+f",
+    let cases = [
+        (HotkeyState::Active { trigger: None }, "Hotkey Ctrl+Alt+F"),
+        (
+            HotkeyState::AfterRestart,
+            "Hotkey Ctrl+Alt+F (after restart)",
+        ),
+        (HotkeyState::Off, "Hotkey Ctrl+Alt+F (off)"),
+        (
             HotkeyState::Refused {
                 reason: "used by kitty: Launch".into(),
             },
+            "Hotkey Ctrl+Alt+F (not set: used by kitty: Launch)",
         ),
-    );
-    assert!(has_label(
-        cx,
-        "Hotkey Ctrl+Alt+F (not set: used by kitty: Launch)"
-    ));
+    ];
+    for (state, label) in cases {
+        set_table(cx, table_with("files", "ctrl+alt+f", state));
+        assert!(has_label(cx, label), "{label}");
+    }
 }
 
 #[gpui_kit::test]
@@ -347,8 +325,10 @@ fn recording(cx: &mut TestAppContext) -> bool {
     cx.update(|cx| cx.global::<LauncherController>().is_recording(cx))
 }
 
+/// Each press shows the combination it makes, or why it cannot be one; the launcher's own
+/// keys are recorded too.
 #[gpui_kit::test]
-fn recorder_shows_the_pressed_combination(cx: &mut TestAppContext) {
+fn recorder_shows_each_pressed_combination_or_why_not(cx: &mut TestAppContext) {
     setup(
         cx,
         FakeModule::new(items(), closes),
@@ -357,26 +337,26 @@ fn recorder_shows_the_pressed_combination(cx: &mut TestAppContext) {
     open_recorder(cx);
     assert!(recording(cx));
     assert!(has_label(cx, "Press a combination…"));
-    press(cx, "ctrl-alt-t");
-    assert!(has_label(cx, "Ctrl+Alt+T"));
-}
-
-#[gpui_kit::test]
-fn recorder_captures_launcher_keys(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    open_recorder(cx);
-    press(cx, TOGGLE);
-    assert!(recording(cx), "Ctrl+K is recorded, not the panel key");
-    let expected = if cfg!(target_os = "macos") {
+    let panel_key = if cfg!(target_os = "macos") {
         "Super+K"
     } else {
         "Ctrl+K"
     };
-    assert!(has_label(cx, expected));
+    let cases = [
+        ("ctrl-alt-t", "Ctrl+Alt+T"),
+        // The panel key is recorded, not acted on.
+        (TOGGLE, panel_key),
+        ("t", "Add Ctrl, Alt or Super."),
+        // How GPUI reports Ctrl+Shift+1 on a US layout.
+        ("ctrl-!", "Ctrl+Shift+1"),
+        // Named as its chip names it.
+        ("ctrl-е", "Е cannot be a hotkey."),
+    ];
+    for (key, shown) in cases {
+        press(cx, key);
+        assert!(recording(cx), "{key}");
+        assert!(has_label(cx, shown), "{key}: {shown}");
+    }
 }
 
 #[gpui_kit::test]
@@ -414,44 +394,6 @@ fn recorder_refuses_a_taken_combination(cx: &mut TestAppContext) {
         cx,
         "Already set on \"Firefox\". Clear it there first."
     ));
-}
-
-#[gpui_kit::test]
-fn recorder_refuses_without_modifier(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    open_recorder(cx);
-    press(cx, "t");
-    assert!(has_label(cx, "Add Ctrl, Alt or Super."));
-}
-
-#[gpui_kit::test]
-fn recorder_records_shifted_digit_as_shift_and_digit(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    open_recorder(cx);
-    // How GPUI reports Ctrl+Shift+1 on a US layout.
-    press(cx, "ctrl-!");
-    assert!(has_label(cx, "Ctrl+Shift+1"));
-}
-
-#[gpui_kit::test]
-fn recorder_refuses_a_non_latin_key(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    open_recorder(cx);
-    press(cx, "ctrl-е");
-    // Named as its chip names it.
-    assert!(has_label(cx, "Е cannot be a hotkey."));
 }
 
 #[gpui_kit::test]

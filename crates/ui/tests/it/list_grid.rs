@@ -375,14 +375,16 @@ fn footer_shows_the_lists_footer_action_with_its_keys(cx: &mut TestAppContext) {
     assert!(label(cx, "footer-actions").is_some());
 }
 
+/// A list that names no footer action and is not busy shows neither.
 #[gpui_kit::test]
-fn a_list_without_a_footer_action_shows_none(cx: &mut TestAppContext) {
+fn a_plain_list_shows_no_footer_action_and_no_busy_line(cx: &mut TestAppContext) {
     pushed(
         cx,
         FakeModule::new(items(), push_rows).with_view_events(nothing),
     );
     assert!(label(cx, "footer-primary").is_some());
     assert_eq!(label(cx, "footer-extra"), None);
+    assert!(!exists(cx, "view-busy"));
 }
 
 /// The bounds of the tiles, in order.
@@ -426,15 +428,6 @@ fn a_busy_list_shows_the_busy_line(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_busy).with_view_events(nothing),
     );
     assert!(exists(cx, "view-busy"), "the busy line under the header");
-}
-
-#[gpui_kit::test]
-fn a_list_that_is_not_busy_shows_no_busy_line(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_rows).with_view_events(nothing),
-    );
-    assert!(!exists(cx, "view-busy"));
 }
 
 // Rows (`Justified`) and Columns (`Masonry`): pictures placed by their aspect, no captions.
@@ -639,7 +632,7 @@ fn footer_shows_the_selected_title_in_rows(cx: &mut TestAppContext) {
     assert_eq!(footer(cx), "Row 1");
 }
 
-/// Ruling R8: with no picture to name, the footer names the screen, whose title may say why
+/// With no picture to name, the footer names the screen, whose title may say why
 /// it is empty ("Can't read this folder").
 #[gpui_kit::test]
 fn empty_rows_layout_footer_shows_the_view_title(cx: &mut TestAppContext) {

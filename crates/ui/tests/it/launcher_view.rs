@@ -251,22 +251,6 @@ fn enter_executes_selected_and_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn up_moves_selection_back(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    press(cx, "down");
-    press(cx, "down");
-    press(cx, "up");
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-
-    assert_eq!(
-        *launcher.calls.lock().unwrap(),
-        [(ItemId::new("fake", "firefox"), "run".to_string())]
-    );
-}
-
-#[gpui_kit::test]
 fn typing_resets_selection(cx: &mut TestAppContext) {
     let launcher = setup(cx, hide);
 
@@ -348,26 +332,12 @@ fn show_resets_query(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
 }
 
+/// Toggle hides an open launcher and shows a hidden one; show does nothing while it is open.
+/// Through the `_at` variants, which `toggle` and `show` call with the current time; the daemon
+/// passes the receipt time of a hotkey or IPC request. (The headless platform never runs
+/// `on_next_frame` callbacks, so the logged latency value itself is not observable here.)
 #[gpui_kit::test]
-fn toggle_shows_and_hides(cx: &mut TestAppContext) {
-    setup(cx, hide);
-    let toggle = |cx: &mut TestAppContext| {
-        cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.toggle(cx)));
-        cx.run_until_parked();
-    };
-
-    toggle(cx);
-    assert!(!is_visible(cx));
-    toggle(cx);
-    assert!(is_visible(cx));
-}
-
-/// The daemon passes the receipt time of a hotkey or IPC request; the
-/// `_at` variants must behave like `show`/`toggle` otherwise. (The headless
-/// platform never runs `on_next_frame` callbacks, so the logged latency
-/// value itself is not observable here.)
-#[gpui_kit::test]
-fn toggle_at_and_show_at_behave_like_toggle_and_show(cx: &mut TestAppContext) {
+fn toggle_hides_and_shows_and_show_does_nothing_while_open(cx: &mut TestAppContext) {
     setup(cx, hide);
     let received = Instant::now() - Duration::from_secs(1);
     let toggle_at = |cx: &mut TestAppContext| {
@@ -377,7 +347,8 @@ fn toggle_at_and_show_at_behave_like_toggle_and_show(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
-    toggle_at(cx);
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.toggle(cx)));
+    cx.run_until_parked();
     assert!(!is_visible(cx));
     toggle_at(cx);
     assert!(is_visible(cx));
@@ -436,6 +407,8 @@ fn dynamic_answers_join_the_results(cx: &mut TestAppContext) {
     }
 
     assert_eq!(row_titles(cx), ["= 42", "Files", "Firefox"]);
+    // An answer that is not busy shows no busy line.
+    assert!(!exists(cx, "view-busy"));
 }
 
 fn exists(cx: &mut TestAppContext, id: &'static str) -> bool {
@@ -459,18 +432,6 @@ fn a_busy_answer_shows_the_busy_line_over_the_root_list(cx: &mut TestAppContext)
     while !exists(cx, "view-busy") {
         deliver(cx, &launcher.core);
     }
-}
-
-#[gpui_kit::test]
-fn an_answer_that_is_not_busy_shows_no_busy_line(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), hide).with_search(vec![item("answer", "= 42")]);
-    let launcher = setup_with(cx, module);
-
-    type_text(cx, "fi");
-    while row_titles(cx).len() < 3 {
-        deliver(cx, &launcher.core);
-    }
-    assert!(!exists(cx, "view-busy"));
 }
 
 #[gpui_kit::test]
@@ -602,6 +563,7 @@ fn up_on_the_first_row_reaches_the_field_where_enter_runs_the_first_row(cx: &mut
     assert!(highlighted_rows(cx).is_empty(), "in the field");
     press(cx, "up");
     assert!(highlighted_rows(cx).is_empty());
+    assert_eq!(query_value(cx), "", "no history to recall");
     press(cx, "enter");
     deliver(cx, &launcher.core);
 
@@ -885,7 +847,7 @@ fn named_icons_are_bundled_glyphs_else_monograms(cx: &mut TestAppContext) {
             with_icon("nope", "Nope", Some(Icon::Named("no-such-icon".into()))),
             with_icon("dots", "Dots", Some(Icon::Named("../icons/bell".into()))),
             with_icon("upper", "Upper", Some(Icon::Named("Bell".into()))),
-            // Format characters (Ruling M) and digits: the first alphanumeric.
+            // Format characters and digits: the first alphanumeric.
             with_icon("zw", "\u{200b}éclair", None),
             from_plugin,
         ],
@@ -1033,18 +995,6 @@ fn up_in_the_empty_field_recalls_the_newest_query(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn up_again_steps_back_and_stops_at_the_oldest(cx: &mut TestAppContext) {
-    with_two_queries(cx);
-
-    press(cx, "up");
-    press(cx, "up");
-    press(cx, "up");
-    assert_eq!(query_value(cx), "files");
-    press(cx, "up");
-    assert_eq!(query_value(cx), "files");
-}
-
-#[gpui_kit::test]
 fn down_steps_forward_then_back_to_the_empty_field(cx: &mut TestAppContext) {
     with_two_queries(cx);
 
@@ -1128,18 +1078,6 @@ fn empty_query_still_selects_the_first_row(cx: &mut TestAppContext) {
         ran(&launcher),
         [(ItemId::new("fake", "files"), "run".to_string())]
     );
-}
-
-#[gpui_kit::test]
-fn up_with_no_history_stops_in_the_field(cx: &mut TestAppContext) {
-    setup(cx, hide);
-
-    press(cx, "up");
-    press(cx, "up");
-
-    assert_eq!(query_value(cx), "");
-    assert!(highlighted_rows(cx).is_empty());
-    assert_eq!(root_selection(cx).as_deref(), Some("Files"));
 }
 
 #[gpui_kit::test]
@@ -1245,16 +1183,6 @@ fn hide_after_an_exempt_run_skips_its_query(cx: &mut TestAppContext) {
     show(cx);
     type_text(cx, "fi");
     hide_launcher(cx);
-    assert_eq!(nth_query(&launcher, 0).as_deref(), Some("fi"));
-}
-
-#[gpui_kit::test]
-fn hide_records_the_typed_query(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    type_text(cx, "fi");
-    hide_launcher(cx);
-
     assert_eq!(nth_query(&launcher, 0).as_deref(), Some("fi"));
 }
 

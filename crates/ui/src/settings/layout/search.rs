@@ -140,19 +140,22 @@ mod tests {
         ]
     }
 
+    /// What each query keeps of the pages: the groups that match, the whole page on a title
+    /// match, every group on an empty query; ignoring case.
     #[test]
-    fn an_empty_query_keeps_everything() {
-        assert_eq!(filter(&pages(), ""), [Some(vec![0]), Some(vec![0, 1])]);
-    }
-
-    #[test]
-    fn a_row_title_match_keeps_its_group() {
-        assert_eq!(filter(&pages(), "Forecast"), [None, Some(vec![1])]);
-    }
-
-    #[test]
-    fn a_group_title_match_keeps_the_group() {
-        assert_eq!(filter(&pages(), "Preferences"), [None, Some(vec![0])]);
+    fn filter_keeps_the_matching_groups() {
+        let cases: [(&str, [Option<Vec<usize>>; 2]); 7] = [
+            ("", [Some(vec![0]), Some(vec![0, 1])]),
+            ("Forecast", [None, Some(vec![1])]),
+            ("Preferences", [None, Some(vec![0])]),
+            ("weath", [None, Some(vec![0, 1])]),
+            ("START AT", [Some(vec![0]), None]),
+            ("UnItS", [None, Some(vec![0])]),
+            ("zzz", [None, None]),
+        ];
+        for (query, want) in cases {
+            assert_eq!(filter(&pages(), query), want, "{query:?}");
+        }
     }
 
     #[test]
@@ -168,22 +171,6 @@ mod tests {
             ],
         }];
         assert_eq!(filter(&pages, "wifi_l"), [Some(vec![1])]);
-    }
-
-    #[test]
-    fn a_page_title_match_keeps_the_whole_page() {
-        assert_eq!(filter(&pages(), "weath"), [None, Some(vec![0, 1])]);
-    }
-
-    #[test]
-    fn matching_ignores_case() {
-        assert_eq!(filter(&pages(), "START AT"), [Some(vec![0]), None]);
-        assert_eq!(filter(&pages(), "units"), filter(&pages(), "UnItS"));
-    }
-
-    #[test]
-    fn no_match_leaves_every_page_empty() {
-        assert_eq!(filter(&pages(), "zzz"), [None, None]);
     }
 
     #[test]

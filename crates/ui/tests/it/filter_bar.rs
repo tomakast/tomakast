@@ -610,7 +610,7 @@ fn label_last_choice(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effe
     Ok(vec![Effect::UpdateView(View::List(update))])
 }
 
-/// Ruling R7: a filter choice shows the new list from its first row; an ordinary refresh
+/// A filter choice shows the new list from its first row; an ordinary refresh
 /// keeps the selected row.
 #[gpui_kit::test]
 fn choosing_a_filter_resets_the_selection_to_the_first_row(cx: &mut TestAppContext) {

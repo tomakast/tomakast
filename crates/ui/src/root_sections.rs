@@ -106,10 +106,17 @@ mod tests {
     use ItemKind::{Application as App, Command as Cmd};
     use RootRow::{Hit, Label};
 
+    /// Each kind's label, and files and folders share the "Files" section.
     #[test]
-    fn path_kinds_have_labels() {
-        assert_eq!(kind_label(ItemKind::File), "File");
-        assert_eq!(kind_label(ItemKind::Folder), "Folder");
+    fn kinds_have_labels() {
+        for (kind, label) in [
+            (App, "Application"),
+            (Cmd, "Command"),
+            (ItemKind::File, "File"),
+            (ItemKind::Folder, "Folder"),
+        ] {
+            assert_eq!(kind_label(kind), label);
+        }
         assert_eq!(kind_section(ItemKind::File), (2, "Files"));
         assert_eq!(kind_section(ItemKind::Folder), (2, "Files"));
     }
@@ -240,11 +247,5 @@ mod tests {
             root_rows(&[(Cmd, "Demo", true)], true),
             [Label("Suggestions"), Hit(0)]
         );
-    }
-
-    #[test]
-    fn kind_labels() {
-        assert_eq!(kind_label(App), "Application");
-        assert_eq!(kind_label(Cmd), "Command");
     }
 }
