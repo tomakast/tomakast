@@ -1260,3 +1260,31 @@ fn the_prompt_lists_the_widgets_by_title() {
     );
     assert_eq!(w.db().grant(ID).unwrap().unwrap().widgets, expected);
 }
+
+#[test]
+fn a_loaded_plugin_reports_when_the_user_approved_it() {
+    use tomakast_core::Module;
+    let (host, component, _) = loaded();
+    let plugin = |at: Option<i64>| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tomakast.db");
+        let _store = Store::open(&path).unwrap();
+        let db = PluginDb::open(&path).unwrap();
+        let p = WasmPlugin::new(
+            Package {
+                wasm: Arc::from(Vec::new()),
+                ..pure_package("", 1)
+            },
+            component.clone(),
+            host,
+            db,
+            BTreeMap::new(),
+        );
+        (
+            dir,
+            at.map_or(p.approved_at(), |at| p.with_approved_at(at).approved_at()),
+        )
+    };
+    assert_eq!(plugin(None).1, None);
+    assert_eq!(plugin(Some(5)).1, Some(5));
+}

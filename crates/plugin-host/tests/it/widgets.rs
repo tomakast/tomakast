@@ -568,3 +568,10 @@ fn open_needs_a_widget_user_action() {
     assert_eq!(metadata(&effects)["result"], "Ok(())");
     assert_eq!(*opener.0.lock().unwrap(), [format!("url {url}")]);
 }
+
+#[test]
+fn kitchen_sink_puts_no_tile_on_home() {
+    let mut h = harness();
+    h.settle(Duration::from_millis(50));
+    assert!(h.core.strip().is_empty(), "{:?}", h.core.strip());
+}

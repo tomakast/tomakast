@@ -65,7 +65,9 @@ fn open_meteo(held: Arc<AtomicBool>, forecast: &'static str) -> (Responder, Seen
             forecast
         } else if url.starts_with(AIR_URL) {
             AIR
-        } else if url.starts_with(&format!("{GEOCODING}name=Berlin&")) {
+        } else if url.starts_with(&format!("{GEOCODING}name=Berlin&"))
+            || url.starts_with(&format!("{GEOCODING}name=smallburg&"))
+        {
             BERLIN
         } else if url.starts_with(GEOCODING) && url.contains("&language=ru&") {
             MOSCOW
@@ -868,5 +870,73 @@ fn no_location_is_calm() {
     wait_word(&mut h, "now", "No location");
     h.settle(Duration::from_millis(100));
     assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+    no_toasts(&h);
+}
+
+/// A search cleared before its query rests fetches nothing.
+#[test]
+fn a_cleared_search_sends_nothing() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    assert_eq!(h.search_answer("Moscow").widgets.len(), 1);
+    h.core.search("", support::harness::now());
+    h.settle(Duration::from_millis(500));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+}
+
+/// Each widget's word answers that widget: with the city's param, or alone for where the
+/// computer is.
+#[test]
+fn search_words_answer_their_widget() {
+    let (responder, _) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    for (query, widget, city) in [
+        ("humidity in Berlin", "humidity", Some("Berlin, DE")),
+        ("weather today", "today", None),
+        ("pollen", "pollen", None),
+        ("weather", "now", None),
+        ("погода", "now", None),
+    ] {
+        let answer = h.search_answer(query);
+        let [tile] = &answer.widgets[..] else {
+            panic!("{query}: one tile: {answer:?}");
+        };
+        assert_eq!(tile.widget, widget, "{query}");
+        let want = params(city.map(|c| ("city".to_string(), c.to_string())));
+        assert_eq!(tile.params, want, "{query}");
+    }
+}
+
+#[test]
+fn other_queries_send_nothing() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    for query in ["fire", "settings", "Berl", "weather in", "погода в"] {
+        let answer = h.search_answer(query);
+        assert!(answer.widgets.is_empty(), "{query}: {answer:?}");
+    }
+    h.settle(Duration::from_millis(500));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+}
+
+#[test]
+fn weather_in_a_city_not_listed_looks_it_up() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    let (city, shown) = searched(&mut h, "weather in Smallburg", "3°");
+    // Saved as typed; looked up by its key.
+    assert_eq!(city, params([("city".into(), "Smallburg".into())]));
+    assert_eq!(shown[3], "Berlin");
+    assert!(
+        requests(&seen)
+            .iter()
+            .any(|r| r.contains("name=smallburg&count=1&language=en")),
+        "{:?}",
+        requests(&seen)
+    );
+    let answer = h.search_answer("погода в Xyzzyqqplonk");
+    assert_eq!(answer.widgets.len(), 1);
+    let shown = wait_word(&mut h, "now", "Unknown city");
+    assert_eq!(shown[3], "Xyzzyqqplonk");
     no_toasts(&h);
 }

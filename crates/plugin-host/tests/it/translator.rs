@@ -449,3 +449,15 @@ fn swap_on_the_empty_pad_turns_the_languages_round() {
     assert_eq!(h.stored("source").as_deref(), Some("de"));
     assert_eq!(h.stored("target"), None);
 }
+
+#[test]
+fn other_queries_send_nothing() {
+    let (responder, seen) = google();
+    let mut h = start(responder);
+    for query in ["firefox", "go to port", "hello", "log in", "check in gym"] {
+        let answer = h.search_answer(query);
+        assert!(answer.widgets.is_empty(), "{query}: {answer:?}");
+    }
+    h.settle(Duration::from_millis(500));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+}

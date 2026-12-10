@@ -2310,3 +2310,13 @@ fn a_sheet_distance_from_here_waits_for_the_location() {
     calc.settle(Duration::from_millis(100));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn malformed_stored_rates_are_ignored() {
+    let mut calc = seeded(&[("rates:fiat", "garbage"), ("rates:crypto", "1 BTC=x")]);
+    assert!(calc.answers("100 usd in rub").is_empty());
+    assert!(calc.answers("1 btc in usd").is_empty());
+    assert_eq!(calc.answers("2+2")[0].result, "4");
+    calc.settle(Duration::from_millis(20));
+    assert!(calc.unsolicited.is_empty(), "{:?}", calc.unsolicited);
+}
