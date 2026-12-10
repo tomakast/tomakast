@@ -72,6 +72,7 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Pruning keeps the newest rows; pruning and clearing return how many rows went.
 #[test]
 fn prune_keeps_the_newest() {
     let store = Store::open_in_memory().unwrap();
@@ -82,4 +83,5 @@ fn prune_keeps_the_newest() {
     let rows = store.load_query_history(1000).unwrap();
     let queries: Vec<_> = rows.iter().map(|e| e.query.as_str()).collect();
     assert_eq!(queries, ["q4", "q3"]);
+    assert_eq!(store.clear_query_history().unwrap(), 2);
 }

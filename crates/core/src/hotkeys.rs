@@ -1021,6 +1021,16 @@ mod tests {
         assert!(!same_keys(&hk("leader+f"), &hk("ctrl+f"), &tap));
         assert_eq!(check(&kitty, &tap, &id("apps/ff"), &hk("leader+f")), Ok(()));
         assert_eq!(
+            check(
+                &[(id("apps/ff"), hk("leader+f"))],
+                &tap,
+                &id("apps/kitty"),
+                &hk("leader+f")
+            ),
+            Err(Refusal::TakenBy(id("apps/ff"))),
+            "the same Leader+ hotkey is the same keys in tap mode too"
+        );
+        assert_eq!(
             check_leader(
                 &both,
                 &ks(Some("F12"), LeaderMode::Tap),

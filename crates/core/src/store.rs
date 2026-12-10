@@ -365,6 +365,14 @@ mod tests {
             ("storage = true", "P", 7, None),
             "the grant is intact and approved no widgets"
         );
+        // A new database has the column from the start.
+        let fresh = Store::open_in_memory().unwrap();
+        assert!(
+            fresh
+                .conn
+                .prepare("SELECT widgets FROM plugin_grants")
+                .is_ok()
+        );
     }
 
     #[test]

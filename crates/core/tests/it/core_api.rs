@@ -106,7 +106,8 @@ fn search_items_leaves_the_launcher_search_alone() {
 }
 
 /// A successful run counts for ranking, in the store and the engine, and its query is
-/// recorded as typed; a reply without `ReplaceItems` leaves the items as they are.
+/// recorded as typed (a run from the empty query records none); a reply without
+/// `ReplaceItems` leaves the items as they are.
 #[test]
 fn successful_action_records_usage_and_the_query_as_typed() {
     let (mut core, store, _d) = core_with(two_items(), ok);
@@ -127,6 +128,8 @@ fn successful_action_records_usage_and_the_query_as_typed() {
     assert_eq!(store.load_usage(0).unwrap().len(), 1);
     assert_eq!(hits(&mut core, "")[0], "Beta");
     assert_eq!(core.history().nth_query(0), Some("Be".into()));
+    execute(&mut core, &ItemId::new("fake", "a"), "");
+    assert_eq!(core.history().len(), 1);
 }
 
 #[test]
@@ -408,10 +411,12 @@ fn exempt_provider_records_no_usage() {
     assert_eq!(hits(&mut core, "")[0], "Alpha");
 }
 
-/// With history off nothing is recorded; what was recorded stays, and on again it records.
+/// A one-character query is not recorded. With history off nothing is recorded; what was
+/// recorded stays, and on again it records.
 #[test]
 fn history_off_records_nothing() {
     let (mut core, _s, _d) = core_with(two_items(), ok);
+    assert!(!core.record_hidden_query("a", now()));
     assert!(core.record_hidden_query("kept", now()));
     core.set_history_enabled(false);
     assert!(!core.record_hidden_query("firefox", now()));
