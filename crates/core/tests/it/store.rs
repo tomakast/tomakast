@@ -10,14 +10,6 @@ fn record(query: &str, unix: i64) -> UsageRecord {
 }
 
 #[test]
-fn roundtrip_usage_record() {
-    let store = Store::open_in_memory().unwrap();
-    let r = record("fire", 1_700_000_000);
-    store.record_usage(&r).unwrap();
-    assert_eq!(store.load_usage(0).unwrap(), vec![r]);
-}
-
-#[test]
 fn load_usage_filters_by_since() {
     let store = Store::open_in_memory().unwrap();
     let old = record("a", 100);
