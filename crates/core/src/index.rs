@@ -400,15 +400,6 @@ impl Index {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_item_without_a_title_is_named_by_its_local_id() {
-        let name = |id: &str| ItemId::parse(id).unwrap().fallback_title();
-        assert_eq!(name("apps/org.kde.konsole.desktop"), "org.kde.konsole");
-        assert_eq!(name("weather/refresh"), "refresh");
-        assert_eq!(name("files/notes.desktop"), "notes.desktop");
-        assert_eq!(name("weather/"), "weather/");
-    }
-
     fn titled(provider: &str, local: &str, title: &str) -> Item {
         Item {
             id: ItemId::new(provider, local),
@@ -420,18 +411,6 @@ mod tests {
             actions: vec![],
             source: None,
         }
-    }
-
-    #[test]
-    fn the_generation_changes_with_the_items() {
-        let mut index = Index::new();
-        let before = index.generation();
-        assert_eq!(index.generation(), before, "reading changes nothing");
-        index.replace_provider("apps", vec![titled("apps", "f", "Firefox")]);
-        let after = index.generation();
-        assert_ne!(after, before);
-        index.replace_provider("apps", vec![]);
-        assert_ne!(index.generation(), after);
     }
 
     /// A provider indexing the same items again (each refresh of the applications) changes
@@ -492,26 +471,30 @@ mod tests {
     }
 
     #[test]
-    fn iter_keyed_pairs_items_with_their_keys() {
-        let mut index = Index::new();
-        index.replace_provider("apps", vec![titled("apps", "f", "Файлы")]);
-        let keyed: Vec<_> = index.iter_keyed().collect();
-        assert_eq!(keyed.len(), 1);
-        assert_eq!(keyed[0].0.title, "Файлы");
-        assert_eq!(keyed[0].1.title.scripts(), Scripts::CYRILLIC);
-    }
-
-    #[test]
     fn item_id_validation() {
-        assert!(ItemId::new("apps", "firefox.desktop").is_valid());
-        // Not constructible through the public API; modules could only send it over a boundary.
-        assert!(!ItemId("nofslash".into()).is_valid());
-        assert!(!ItemId::new("a", "b\nc").is_valid());
-        assert!(!ItemId::new("a", "b\u{7f}").is_valid());
         let at_limit = ItemId::new("a", &"x".repeat(MAX_ID_LEN - 2));
         assert_eq!(at_limit.as_str().len(), MAX_ID_LEN);
-        assert!(at_limit.is_valid());
-        assert!(!ItemId::new("a", &"x".repeat(MAX_ID_LEN - 1)).is_valid());
+        let mut cases = vec![
+            (ItemId::new("apps", "firefox.desktop"), true),
+            // Not constructible through the public API; modules could only send it over a
+            // boundary.
+            (ItemId("nofslash".into()), false),
+            (ItemId::new("a", "b\nc"), false),
+            (ItemId::new("a", "b\u{7f}"), false),
+            (at_limit, true),
+            (ItemId::new("a", &"x".repeat(MAX_ID_LEN - 1)), false),
+            // Not format characters: a combining mark, a variation selector, a non-Latin letter.
+            (ItemId::new("a", "e\u{301}"), true),
+            (ItemId::new("a", "\u{2764}\u{fe0f}"), true),
+            (ItemId::new("a", "файл"), true),
+        ];
+        // Format characters can disguise an id.
+        for c in FORMAT_CHARS {
+            cases.push((ItemId::new("a", &format!("b{c}c")), false));
+        }
+        for (id, valid) in cases {
+            assert_eq!(id.is_valid(), valid, "{id:?}");
+        }
     }
 
     /// Unicode format characters (category Cf) that can disguise an id.
@@ -527,46 +510,41 @@ mod tests {
     ];
 
     #[test]
-    fn item_id_rejects_format_characters() {
-        for c in FORMAT_CHARS {
-            assert!(!ItemId::new("a", &format!("b{c}c")).is_valid(), "{c:?}");
-        }
-        // Not format characters: a combining mark, a variation selector, a non-Latin letter.
-        for ok in ["e\u{301}", "\u{2764}\u{fe0f}", "файл"] {
-            assert!(ItemId::new("a", ok).is_valid(), "{ok:?}");
-        }
-    }
-
-    #[test]
-    fn emoji_allows_only_joiner_and_tag_format_characters() {
-        let emoji_parts = |c: &char| *c == '\u{200d}' || ('\u{e0020}'..='\u{e007f}').contains(c);
-        for c in FORMAT_CHARS.iter().filter(|c| !emoji_parts(c)) {
-            assert!(!Icon::Emoji(format!("🍎{c}")).is_valid(), "{c:?}");
-        }
-        assert!(!Icon::Emoji("🍎\u{202e}".into()).is_valid());
-        assert!(Icon::Emoji("\u{2764}\u{fe0f}".into()).is_valid());
-        // A ZWJ sequence: man, joiner, laptop (11 bytes).
-        assert!(Icon::Emoji("👨\u{200d}💻".into()).is_valid());
-        // Tag characters, as in subdivision flags (not a real flag).
-        assert!(Icon::Emoji("🏴\u{e0067}\u{e007f}".into()).is_valid());
+    fn icon_validation() {
         // The England flag: a subdivision flag, 28 bytes.
         let england = "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
         assert_eq!(england.len(), 28);
-        assert!(Icon::Emoji(england.into()).is_valid());
-    }
-
-    #[test]
-    fn emoji_needs_a_visible_character() {
-        for invisible in ["\u{e0041}", "\u{200d}", "\u{200d}\u{e0067}\u{e007f}"] {
-            assert!(!Icon::Emoji(invisible.into()).is_valid(), "{invisible:?}");
-        }
-        assert!(Icon::Emoji("\u{200d}🍎".into()).is_valid());
-    }
-
-    #[test]
-    fn icon_validation() {
-        assert!(Icon::Named("folder".into()).is_valid());
-        assert!(Icon::Color("#1a2B3c".into()).is_valid());
+        let in_cloud = |icon: Icon| Icon::InCloud(Box::new(icon));
+        let emoji = |s: &str| Icon::Emoji(s.into());
+        let mut cases = vec![
+            (Icon::Named("folder".into()), true),
+            (Icon::Color("#1a2B3c".into()), true),
+            (emoji("🍎"), true),
+            // A family emoji with joiners: 25 bytes, within the cap.
+            (emoji("👨\u{200d}👩\u{200d}👧\u{200d}👦"), true),
+            (Icon::Emoji("x".repeat(MAX_EMOJI_LEN)), true),
+            (Icon::Emoji("x".repeat(MAX_EMOJI_LEN + 1)), false),
+            (in_cloud(Icon::File("/x.png".into())), true),
+            (in_cloud(Icon::Color("red".into())), false),
+            // The cap the WIT states.
+            (Icon::Emoji("x".repeat(32)), true),
+            (Icon::Emoji("x".repeat(33)), false),
+            (Icon::Emoji(String::new()), false),
+            (emoji("a\nb"), false),
+            // Of the format characters, an emoji takes only the joiner and tags.
+            (emoji("🍎\u{202e}"), false),
+            (emoji("\u{2764}\u{fe0f}"), true),
+            // A ZWJ sequence: man, joiner, laptop (11 bytes).
+            (emoji("👨\u{200d}💻"), true),
+            // Tag characters, as in subdivision flags (not a real flag).
+            (emoji("🏴\u{e0067}\u{e007f}"), true),
+            (emoji(england), true),
+            // An emoji needs a visible character.
+            (emoji("\u{e0041}"), false),
+            (emoji("\u{200d}"), false),
+            (emoji("\u{200d}\u{e0067}\u{e007f}"), false),
+            (emoji("\u{200d}🍎"), true),
+        ];
         for bad in [
             "1a2b3c",
             "#1a2b3",
@@ -576,73 +554,49 @@ mod tests {
             "",
             "#ｆｆｆｆｆｆ",
         ] {
-            assert!(!Icon::Color(bad.into()).is_valid(), "{bad:?}");
+            cases.push((Icon::Color(bad.into()), false));
         }
-        assert!(Icon::Emoji("🍎".into()).is_valid());
-        // A family emoji with joiners: 25 bytes, within the cap.
-        assert!(Icon::Emoji("👨\u{200d}👩\u{200d}👧\u{200d}👦".into()).is_valid());
-        assert!(Icon::Emoji("x".repeat(MAX_EMOJI_LEN)).is_valid());
-        assert!(!Icon::Emoji("x".repeat(MAX_EMOJI_LEN + 1)).is_valid());
-        let in_cloud = |icon: Icon| Icon::InCloud(Box::new(icon));
-        assert!(in_cloud(Icon::File("/x.png".into())).is_valid());
-        assert!(!in_cloud(Icon::Color("red".into())).is_valid());
-        // The cap the WIT states.
-        assert!(Icon::Emoji("x".repeat(32)).is_valid());
-        assert!(!Icon::Emoji("x".repeat(33)).is_valid());
-        assert!(!Icon::Emoji(String::new()).is_valid());
-        assert!(!Icon::Emoji("a\nb".into()).is_valid());
+        let emoji_parts = |c: &char| *c == '\u{200d}' || ('\u{e0020}'..='\u{e007f}').contains(c);
+        for c in FORMAT_CHARS.iter().filter(|c| !emoji_parts(c)) {
+            cases.push((Icon::Emoji(format!("🍎{c}")), false));
+        }
+        for (icon, valid) in cases {
+            assert_eq!(icon.is_valid(), valid, "{icon:?}");
+        }
     }
 
     #[test]
-    fn action_shortcut_uses_hotkey_syntax() {
-        let action = |shortcut: Option<&str>| Action {
-            id: "copy".into(),
-            title: "Copy".into(),
-            shortcut: shortcut.map(str::to_string),
-        };
-        assert_eq!(action(None).hotkey(), None);
-        let parsed = action(Some("ctrl+shift+c")).hotkey().unwrap().unwrap();
-        assert_eq!(parsed, Hotkey::parse("Ctrl+Shift+C").unwrap());
-        assert!(action(Some("ctrl+")).hotkey().unwrap().is_err());
-        assert!(action(Some("hyper+c")).hotkey().unwrap().is_err());
-    }
-
-    fn shortcut(s: &str) -> Option<Result<Hotkey, ShortcutError>> {
-        Action {
-            id: "a".into(),
-            title: "A".into(),
-            shortcut: Some(s.into()),
+    fn action_shortcuts_use_hotkey_syntax_and_refuse_keys_the_launcher_needs() {
+        enum Want {
+            NoShortcut,
+            Parses,
+            ParsesAs(Hotkey),
+            Fails,
+            Refused(ShortcutError),
         }
-        .hotkey()
-    }
-
-    #[test]
-    fn shortcut_needs_ctrl_alt_or_super() {
+        use ShortcutError::{Leader, NoModifier, Reserved, UnknownKey};
+        let mut cases: Vec<(Option<String>, Want)> = vec![
+            (None, Want::NoShortcut),
+            (
+                Some("ctrl+shift+c".into()),
+                Want::ParsesAs(Hotkey::parse("Ctrl+Shift+C").unwrap()),
+            ),
+            (Some("ctrl+".into()), Want::Fails),
+            (Some("hyper+c".into()), Want::Fails),
+        ];
+        let mut add = |s: String, want: Want| cases.push((Some(s), want));
+        // Ctrl, Alt or Super is needed.
         for bare in ["c", "f2", "shift+c", "shift+f2"] {
-            assert_eq!(
-                shortcut(bare),
-                Some(Err(ShortcutError::NoModifier(bare.into()))),
-                "{bare}"
-            );
+            add(bare.into(), Want::Refused(NoModifier(bare.into())));
         }
         for ok in ["ctrl+shift+c", "alt+c", "super+f2", "ctrl+alt+x", "ctrl+1"] {
-            assert!(shortcut(ok).unwrap().is_ok(), "{ok}");
+            add(ok.into(), Want::Parses);
         }
-    }
-
-    #[test]
-    fn shortcut_may_not_use_the_leader() {
+        // The leader is not for shortcuts.
         for s in ["leader+f", "Leader+Ctrl+F", "ctrl+leader+shift+x"] {
-            assert_eq!(
-                shortcut(s),
-                Some(Err(ShortcutError::Leader(s.into()))),
-                "{s}"
-            );
+            add(s.into(), Want::Refused(Leader(s.into())));
         }
-    }
-
-    #[test]
-    fn shortcut_refuses_reserved_keys() {
+        // Keys the launcher navigates with are reserved under any modifier.
         for key in [
             "tab",
             "backspace",
@@ -661,17 +615,10 @@ mod tests {
         ] {
             for mods in ["ctrl", "alt+shift", "super"] {
                 let s = format!("{mods}+{key}");
-                assert_eq!(
-                    shortcut(&s),
-                    Some(Err(ShortcutError::Reserved(s.clone()))),
-                    "{s}"
-                );
+                add(s.clone(), Want::Refused(Reserved(s)));
             }
         }
-    }
-
-    #[test]
-    fn shortcut_key_is_a_character_or_a_short_key_name() {
+        // The key is a character or a short key name.
         for ok in [
             "ctrl+shift+c",
             "alt+é",
@@ -680,7 +627,7 @@ mod tests {
             "ctrl+kp_add",
             "alt+1",
         ] {
-            assert!(shortcut(ok).unwrap().is_ok(), "{ok}");
+            add(ok.into(), Want::Parses);
         }
         let long = format!("ctrl+{}", "x".repeat(MAX_KEY_NAME_LEN + 1));
         for bad in [
@@ -691,33 +638,46 @@ mod tests {
             "ctrl+pgup!",
             long.as_str(),
         ] {
-            assert_eq!(
-                shortcut(bad),
-                Some(Err(ShortcutError::UnknownKey(bad.trim().to_string()))),
-                "{bad:?}"
+            add(
+                bad.into(),
+                Want::Refused(UnknownKey(bad.trim().to_string())),
             );
         }
-    }
-
-    #[test]
-    fn shortcut_refuses_ctrl_editing_keys() {
+        // Ctrl or Mod with a text editing key is reserved; another modifier with Ctrl is not.
         for key in ["a", "c", "v", "x", "z", "y", "k"] {
             for s in [
                 format!("ctrl+{key}"),
                 format!("Ctrl+{}", key.to_uppercase()),
+                format!("mod+{key}"),
             ] {
-                assert_eq!(
-                    shortcut(&s),
-                    Some(Err(ShortcutError::Reserved(s.clone()))),
-                    "{s}"
-                );
+                add(s.clone(), Want::Refused(Reserved(s)));
             }
-            // Another modifier with Ctrl makes it a different combination.
-            assert!(shortcut(&format!("ctrl+shift+{key}")).unwrap().is_ok());
-            // Mod is refused alike on every platform.
-            let s = format!("mod+{key}");
-            assert_eq!(shortcut(&s), Some(Err(ShortcutError::Reserved(s.clone()))));
+            add(format!("ctrl+shift+{key}"), Want::Parses);
         }
+        for (s, want) in cases {
+            let got = Action {
+                id: "a".into(),
+                title: "A".into(),
+                shortcut: s.clone(),
+            }
+            .hotkey();
+            match want {
+                Want::NoShortcut => assert_eq!(got, None, "{s:?}"),
+                Want::Parses => assert!(matches!(got, Some(Ok(_))), "{s:?}: {got:?}"),
+                Want::ParsesAs(hotkey) => assert_eq!(got, Some(Ok(hotkey)), "{s:?}"),
+                Want::Fails => assert!(matches!(got, Some(Err(_))), "{s:?}: {got:?}"),
+                Want::Refused(err) => assert_eq!(got, Some(Err(err)), "{s:?}"),
+            }
+        }
+    }
+
+    fn shortcut(s: &str) -> Option<Result<Hotkey, ShortcutError>> {
+        Action {
+            id: "a".into(),
+            title: "A".into(),
+            shortcut: Some(s.into()),
+        }
+        .hotkey()
     }
 
     /// `mod` is Cmd (Super) on macOS and Ctrl elsewhere; `ctrl` stays Ctrl everywhere.

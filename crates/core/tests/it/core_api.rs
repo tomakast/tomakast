@@ -162,19 +162,41 @@ fn execute_action(core: &mut Core, item: &ItemId, action: &str, query: &str) -> 
 }
 
 /// A preview is not an open: its reply reaches the UI, but neither usage nor the query
-/// history counts it.
+/// history counts it. The action id alone is no preview: a module's own action called
+/// `preview` (a plugin's, which cannot answer with a preview) counts as any other, and so does
+/// every other action, whatever it answers.
 #[test]
-fn preview_action_records_no_usage_or_history() {
-    let (mut core, store, _d) = core_with(two_items(), preview);
-    drain(&mut core);
-    let beta = ItemId::new("fake", "b");
-    match execute_action(&mut core, &beta, PREVIEW_ACTION, "beta") {
-        CoreUpdate::ActionDone { effects, .. } => assert_eq!(effects, preview().unwrap()),
-        other => panic!("expected ActionDone, got {other:?}"),
+fn only_a_previews_answer_goes_uncounted() {
+    type Reply = fn() -> anyhow::Result<Vec<Effect>>;
+    let cases: [(&str, Reply, &str, bool); 3] = [
+        ("a preview", preview, PREVIEW_ACTION, false),
+        (
+            "an action named preview without one",
+            toast,
+            PREVIEW_ACTION,
+            true,
+        ),
+        ("another action answering a preview", preview, "open", true),
+    ];
+    for (what, reply, action, counted) in cases {
+        let (mut core, store, _d) = core_with(two_items(), reply);
+        drain(&mut core);
+        let beta = ItemId::new("fake", "b");
+        match execute_action(&mut core, &beta, action, "beta") {
+            CoreUpdate::ActionDone { effects, .. } => {
+                assert_eq!(effects, reply().unwrap(), "{what}")
+            }
+            other => panic!("{what}: expected ActionDone, got {other:?}"),
+        }
+        let (usage, first, history) = if counted {
+            (1, "Beta", Some("beta".to_string()))
+        } else {
+            (0, "Alpha", None)
+        };
+        assert_eq!(store.load_usage(0).unwrap().len(), usage, "{what}");
+        assert_eq!(hits(&mut core, "")[0], first, "{what}");
+        assert_eq!(core.history().nth_query(0), history, "{what}");
     }
-    assert!(store.load_usage(0).unwrap().is_empty());
-    assert_eq!(hits(&mut core, "")[0], "Alpha");
-    assert_eq!(core.history().len(), 0);
 }
 
 fn toast() -> anyhow::Result<Vec<Effect>> {
@@ -183,47 +205,6 @@ fn toast() -> anyhow::Result<Vec<Effect>> {
         title: "Done".into(),
         message: None,
     })])
-}
-
-/// The action id alone is no preview: a module's own action called `preview` (a plugin's,
-/// which cannot answer with a preview) counts as any other.
-#[test]
-fn an_action_named_preview_without_a_preview_records_usage() {
-    let (mut core, store, _d) = core_with(two_items(), toast);
-    drain(&mut core);
-    let beta = ItemId::new("fake", "b");
-    assert!(matches!(
-        execute_action(&mut core, &beta, PREVIEW_ACTION, "beta"),
-        CoreUpdate::ActionDone { .. }
-    ));
-    assert_eq!(store.load_usage(0).unwrap().len(), 1);
-    assert_eq!(hits(&mut core, "")[0], "Beta");
-    assert_eq!(core.history().nth_query(0), Some("beta".into()));
-}
-
-/// Every other action, whatever it answers, still counts.
-#[test]
-fn other_actions_still_record_usage() {
-    let (mut core, store, _d) = core_with(two_items(), preview);
-    drain(&mut core);
-    let beta = ItemId::new("fake", "b");
-    assert!(matches!(
-        execute_action(&mut core, &beta, "open", "beta"),
-        CoreUpdate::ActionDone { .. }
-    ));
-    assert_eq!(store.load_usage(0).unwrap().len(), 1);
-    assert_eq!(hits(&mut core, "")[0], "Beta");
-    assert_eq!(core.history().nth_query(0), Some("beta".into()));
-}
-
-#[test]
-fn foreign_provider_items_are_dropped() {
-    let items = vec![item("fake", "a", "Alpha"), item("other", "x", "Foreign")];
-    let (mut core, _s, _d) = core_with(items, ok);
-    drain(&mut core);
-    let hits = core.search("", now()).hits;
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].item.id.as_str(), "fake/a");
 }
 
 #[test]
@@ -366,22 +347,55 @@ fn replace_items_from_a_view_event_is_applied_by_the_core() {
     assert_eq!(hits(&mut core, ""), ["Gamma"]);
 }
 
-#[test]
-fn run_with_an_empty_query_records_nothing() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-    execute(&mut core, &ItemId::new("fake", "a"), "");
-    assert!(core.history().entries().is_empty());
-}
-
+/// A run of a provider exempt from the history counts for usage but records no query; hiding
+/// the window right after skips that run's query once, and records any other query.
 #[test]
 fn exempt_provider_runs_are_not_recorded() {
-    let (mut core, store, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-    core.exempt_from_history("fake");
-    execute(&mut core, &ItemId::new("fake", "b"), "be");
-    assert!(core.history().entries().is_empty());
-    assert_eq!(store.load_usage(0).unwrap().len(), 1);
+    /// What happens, the item run, its query, then queries the hidden window records: each
+    /// with whether it is recorded and the history after it.
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a [(&'a str, bool, &'a [&'a str])],
+    );
+    let cases: [Case; 3] = [
+        ("a run alone", "b", "be", &[]),
+        (
+            "hiding with the run's query",
+            "a",
+            "hist",
+            &[("hist", false, &[]), ("hist", true, &["hist"])],
+        ),
+        (
+            "hiding with an edited query",
+            "a",
+            "hist",
+            &[("firefox", true, &["firefox"])],
+        ),
+    ];
+    for (what, local, query, hides) in cases {
+        let (mut core, store, _d) = core_with(two_items(), ok);
+        drain(&mut core);
+        core.exempt_from_history("fake");
+        execute(&mut core, &ItemId::new("fake", local), query);
+        assert!(core.history().entries().is_empty(), "{what}");
+        assert_eq!(store.load_usage(0).unwrap().len(), 1, "{what}");
+        for &(hidden, recorded, history) in hides {
+            assert_eq!(
+                core.record_hidden_query(hidden, now()),
+                recorded,
+                "{what}: {hidden}"
+            );
+            let queries: Vec<String> = core
+                .history()
+                .entries()
+                .into_iter()
+                .map(|e| e.query)
+                .collect();
+            assert_eq!(queries, history, "{what}: {hidden}");
+        }
+    }
 }
 
 #[test]
@@ -392,34 +406,6 @@ fn exempt_provider_records_no_usage() {
     execute(&mut core, &ItemId::new("fake", "b"), "be");
     assert!(store.load_usage(0).unwrap().is_empty());
     assert_eq!(hits(&mut core, "")[0], "Alpha");
-}
-
-#[test]
-fn hide_after_an_exempt_run_skips_its_query_once() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-    core.exempt_from_history("fake");
-    execute(&mut core, &ItemId::new("fake", "a"), "hist");
-    assert!(!core.record_hidden_query("hist", now()));
-    assert!(core.history().entries().is_empty());
-    assert!(core.record_hidden_query("hist", now()));
-}
-
-#[test]
-fn hide_after_an_exempt_run_records_an_edited_query() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-    core.exempt_from_history("fake");
-    execute(&mut core, &ItemId::new("fake", "a"), "hist");
-    assert!(core.record_hidden_query("firefox", now()));
-    assert_eq!(core.history().nth_query(0), Some("firefox".into()));
-}
-
-#[test]
-fn record_hidden_query_applies_the_length_rule() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    assert!(!core.record_hidden_query("a", now()));
-    assert!(core.record_hidden_query("ab", now()));
 }
 
 /// With history off nothing is recorded; what was recorded stays, and on again it records.

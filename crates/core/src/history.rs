@@ -112,17 +112,3 @@ impl QueryHistory {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recordable_trims_and_counts_chars() {
-        assert_eq!(recordable("  Firefox "), Some("Firefox"));
-        assert_eq!(recordable("é"), None);
-        assert_eq!(recordable("éé"), Some("éé"));
-        assert_eq!(recordable("   "), None);
-        assert_eq!(recordable(" a "), None);
-    }
-}

@@ -54,22 +54,14 @@ fn readings_ignore_case() {
     );
 }
 
+/// One letter, mixed scripts, a script without layouts, no letters at all or a very long
+/// query: nothing to read otherwise.
 #[test]
-fn one_letter_mixed_or_other_has_none() {
-    assert!(query_readings("ф", ALL).is_empty());
-    assert!(query_readings("фa", ALL).is_empty());
-    assert!(query_readings("αβγ", ALL).is_empty());
-}
-
-#[test]
-fn no_readings_without_letters() {
-    assert!(query_readings("2+2*3", ALL).is_empty());
-    assert!(query_readings("15%", ALL).is_empty());
-}
-
-#[test]
-fn long_query_has_no_readings() {
-    assert!(query_readings(&"ф".repeat(300), ALL).is_empty());
+fn queries_with_no_readings() {
+    let long = "ф".repeat(300);
+    for query in ["ф", "фa", "αβγ", "2+2*3", "15%", long.as_str()] {
+        assert!(query_readings(query, ALL).is_empty(), "{query}");
+    }
 }
 
 #[test]

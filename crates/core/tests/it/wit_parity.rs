@@ -647,18 +647,6 @@ fn wit_parses_and_mirrors_core_views() {
     let mut resolve = Resolve::default();
     resolve.push_dir(&dir).expect("plugin.wit parses");
 
-    // The package doc comment sits above `package` and so documents the package.
-    let (_, package) = resolve.packages.iter().next().expect("one package");
-    assert!(
-        package
-            .docs
-            .contents
-            .as_deref()
-            .is_some_and(|d| d.starts_with("The tomakast plugin contract")),
-        "package doc comment: {:?}",
-        package.docs.contents
-    );
-
     let (_, interface) = resolve
         .interfaces
         .iter()

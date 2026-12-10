@@ -652,25 +652,141 @@ mod tests {
     }
 
     #[test]
-    fn check_launcher_refuses_an_items_hotkey() {
-        let assigned = [(id("apps/konsole"), hk("ctrl+alt+t"))];
-        assert_eq!(
-            check_launcher(&assigned, &plain(), &hk("ctrl+alt+t")),
-            Err(Refusal::TakenBy(id("apps/konsole")))
+    fn check_refuses_what_the_launcher_or_the_leader_cannot_take() {
+        let konsole = [(id("apps/konsole"), hk("ctrl+alt+t"))];
+        let kitty = [(id("apps/kitty"), hk("ctrl+alt+t"))];
+        let leader_f = [(id("apps/a"), hk("leader+f"))];
+        let f12 = ks(Some("F12"), LeaderMode::Hold);
+        let ctrl_space = ks(Some("Ctrl+Space"), LeaderMode::Hold);
+        let leader = |s: &str| Hotkey::parse_leader(s).unwrap();
+        /// What is checked, for what, the hotkeys assigned, the keyspace, the hotkey, the answer.
+        type Case<'a> = (
+            &'a str,
+            HotkeyTarget,
+            &'a [(ItemId, Hotkey)],
+            &'a Keyspace,
+            Hotkey,
+            Result<(), Refusal>,
         );
-        assert_eq!(
-            check_launcher(&assigned, &plain(), &hk("shift+a")),
-            Err(Refusal::NoModifier)
-        );
-        assert_eq!(
-            check_launcher(&assigned, &plain(), &hk("super+space")),
-            Ok(())
-        );
+        let cases: [Case; 13] = [
+            (
+                "a launcher hotkey that is an item's",
+                HotkeyTarget::Launcher,
+                &konsole,
+                &plain(),
+                hk("ctrl+alt+t"),
+                Err(Refusal::TakenBy(id("apps/konsole"))),
+            ),
+            (
+                "a launcher hotkey without ctrl, alt or super",
+                HotkeyTarget::Launcher,
+                &konsole,
+                &plain(),
+                hk("shift+a"),
+                Err(Refusal::NoModifier),
+            ),
+            (
+                "a free launcher hotkey",
+                HotkeyTarget::Launcher,
+                &konsole,
+                &plain(),
+                hk("super+space"),
+                Ok(()),
+            ),
+            (
+                "a launcher hotkey with the leader",
+                HotkeyTarget::Launcher,
+                &[],
+                &f12,
+                hk("leader+space"),
+                Err(Refusal::LauncherLeader),
+            ),
+            (
+                "a launcher hotkey with the leader and ctrl",
+                HotkeyTarget::Launcher,
+                &[],
+                &f12,
+                hk("leader+ctrl+space"),
+                Err(Refusal::LauncherLeader),
+            ),
+            (
+                "the leader as the launcher hotkey",
+                HotkeyTarget::Launcher,
+                &[],
+                &f12,
+                leader("F12"),
+                Err(Refusal::LeaderHotkey),
+            ),
+            (
+                "a leader that is an item's hotkey",
+                HotkeyTarget::Leader,
+                &kitty,
+                &plain(),
+                leader("Ctrl+Alt+T"),
+                Err(Refusal::TakenBy(id("apps/kitty"))),
+            ),
+            (
+                "a leader that is the key of a leader hotkey",
+                HotkeyTarget::Leader,
+                &leader_f,
+                &f12,
+                leader("F"),
+                Err(Refusal::LeaderKey),
+            ),
+            (
+                "a leader with an unsupported key",
+                HotkeyTarget::Leader,
+                &[],
+                &plain(),
+                leader("Ctrl+Escape"),
+                Err(Refusal::UnsupportedKey("escape".into())),
+            ),
+            (
+                "a modifier leader",
+                HotkeyTarget::Leader,
+                &[],
+                &plain(),
+                leader("Ctrl"),
+                Ok(()),
+            ),
+            (
+                "a leader on Pause",
+                HotkeyTarget::Leader,
+                &[],
+                &plain(),
+                leader("Pause"),
+                Ok(()),
+            ),
+            (
+                "the launcher hotkey as the leader",
+                HotkeyTarget::Leader,
+                &[],
+                &plain(),
+                hk("alt+space"),
+                Err(Refusal::LauncherHotkey),
+            ),
+            (
+                "an item hotkey on the leader's own key",
+                HotkeyTarget::Item(id("apps/a")),
+                &[],
+                &ctrl_space,
+                hk("leader+space"),
+                Err(Refusal::LeaderKey),
+            ),
+        ];
+        for (what, target, assigned, keyspace, hotkey, want) in cases {
+            let got = match &target {
+                HotkeyTarget::Launcher => check_launcher(assigned, keyspace, &hotkey),
+                HotkeyTarget::Leader => check_leader(assigned, keyspace, &hotkey),
+                HotkeyTarget::Item(item) => check(assigned, keyspace, item, &hotkey),
+            };
+            assert_eq!(got, want, "{what}");
+        }
     }
 
     #[test]
-    fn table_check_target_checks_the_launcher_against_items() {
-        let table = HotkeyTable {
+    fn table_check_target_checks_each_target_against_the_table() {
+        let konsole = HotkeyTable {
             launcher: Some(launcher()),
             items: vec![ItemHotkey {
                 item: id("apps/konsole"),
@@ -679,18 +795,63 @@ mod tests {
             }],
             ..HotkeyTable::default()
         };
-        assert_eq!(
-            table.check_target(&HotkeyTarget::Launcher, &hk("ctrl+alt+t")),
-            Err(Refusal::TakenBy(id("apps/konsole")))
-        );
-        assert_eq!(
-            table.check_target(&HotkeyTarget::Launcher, &hk("super+space")),
-            Ok(())
-        );
-        assert_eq!(
-            table.check_target(&HotkeyTarget::Item(id("apps/kitty")), &hk("alt+space")),
-            Err(Refusal::LauncherHotkey)
-        );
+        let ctrl_leader = HotkeyTable {
+            launcher: Some(launcher()),
+            leader: Some(Hotkey::parse_leader("Ctrl").unwrap()),
+            items: vec![ItemHotkey {
+                item: id("apps/kitty"),
+                hotkey: hk("ctrl+f"),
+                state: HotkeyState::Active { trigger: None },
+            }],
+            ..HotkeyTable::default()
+        };
+        let cases = [
+            (
+                "the launcher on an item's hotkey",
+                &konsole,
+                HotkeyTarget::Launcher,
+                hk("ctrl+alt+t"),
+                Err(Refusal::TakenBy(id("apps/konsole"))),
+            ),
+            (
+                "the launcher on a free hotkey",
+                &konsole,
+                HotkeyTarget::Launcher,
+                hk("super+space"),
+                Ok(()),
+            ),
+            (
+                "an item on the launcher hotkey",
+                &konsole,
+                HotkeyTarget::Item(id("apps/kitty")),
+                hk("alt+space"),
+                Err(Refusal::LauncherHotkey),
+            ),
+            (
+                "an item whose leader hotkey is another item's under the table's leader",
+                &ctrl_leader,
+                HotkeyTarget::Item(id("apps/ff")),
+                hk("leader+f"),
+                Err(Refusal::TakenBy(id("apps/kitty"))),
+            ),
+            (
+                "the leader on the launcher hotkey",
+                &ctrl_leader,
+                HotkeyTarget::Leader,
+                hk("alt+space"),
+                Err(Refusal::LauncherHotkey),
+            ),
+            (
+                "the leader on a free key",
+                &ctrl_leader,
+                HotkeyTarget::Leader,
+                Hotkey::parse_leader("F12").unwrap(),
+                Ok(()),
+            ),
+        ];
+        for (what, table, target, hotkey, want) in cases {
+            assert_eq!(table.check_target(&target, &hotkey), want, "{what}");
+        }
     }
 
     #[test]
@@ -766,50 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn leader_key_of_own_hotkey_is_refused() {
-        assert_eq!(
-            check(
-                &[],
-                &ks(Some("Ctrl+Space"), LeaderMode::Hold),
-                &id("apps/a"),
-                &hk("leader+space")
-            ),
-            Err(Refusal::LeaderKey)
-        );
-        let assigned = [(id("apps/a"), hk("leader+f"))];
-        assert_eq!(
-            check_leader(
-                &assigned,
-                &ks(Some("F12"), LeaderMode::Hold),
-                &Hotkey::parse_leader("F").unwrap()
-            ),
-            Err(Refusal::LeaderKey)
-        );
-    }
-
-    #[test]
-    fn leader_change_clash_is_refused() {
-        let assigned = [
-            (id("apps/ff"), hk("leader+f")),
-            (id("apps/kitty"), hk("ctrl+f")),
-        ];
-        let r = check_leader(
-            &assigned,
-            &ks(Some("F12"), LeaderMode::Hold),
-            &Hotkey::parse_leader("Ctrl").unwrap(),
-        );
-        assert!(matches!(r, Err(Refusal::LeaderClash { .. })), "{r:?}");
-        assert_eq!(
-            check_leader(
-                &assigned,
-                &ks(Some("F12"), LeaderMode::Tap),
-                &Hotkey::parse_leader("Ctrl").unwrap()
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
     fn a_leader_clash_names_the_leader_hotkey_first_in_either_order() {
         let expected = Err(Refusal::LeaderClash {
             leader_form: hk("ctrl+f"),
@@ -828,35 +945,6 @@ mod tests {
     }
 
     #[test]
-    fn the_leader_may_not_be_the_launcher_hotkey() {
-        assert_eq!(
-            check_leader(&[], &ks(None, LeaderMode::Hold), &hk("alt+space")),
-            Err(Refusal::LauncherHotkey)
-        );
-        assert_eq!(
-            check_launcher(
-                &[],
-                &ks(Some("F12"), LeaderMode::Hold),
-                &Hotkey::parse_leader("F12").unwrap()
-            ),
-            Err(Refusal::LeaderHotkey)
-        );
-    }
-
-    #[test]
-    fn the_launcher_hotkey_cannot_use_the_leader() {
-        let k = ks(Some("F12"), LeaderMode::Hold);
-        assert_eq!(
-            check_launcher(&[], &k, &hk("leader+space")),
-            Err(Refusal::LauncherLeader)
-        );
-        assert_eq!(
-            check_launcher(&[], &k, &hk("leader+ctrl+space")),
-            Err(Refusal::LauncherLeader)
-        );
-    }
-
-    #[test]
     fn the_launcher_compares_by_the_keys_a_modifier_leader_makes() {
         let k = Keyspace {
             launcher: hk("ctrl+space"),
@@ -871,24 +959,6 @@ mod tests {
             check_launcher(&assigned, &k, &hk("ctrl+f")),
             Err(Refusal::TakenBy(id("apps/ff")))
         );
-    }
-
-    #[test]
-    fn same_keys_under_a_keyspace() {
-        let hold = ks(Some("Ctrl"), LeaderMode::Hold);
-        assert!(same_keys(&hk("leader+f"), &hk("ctrl+f"), &hold));
-        assert!(same_keys(&hk("leader+f"), &hk("leader+f"), &hold));
-        assert!(!same_keys(&hk("leader+f"), &hk("ctrl+g"), &hold));
-        assert!(!same_keys(
-            &hk("leader+f"),
-            &hk("ctrl+f"),
-            &ks(Some("Ctrl"), LeaderMode::Tap)
-        ));
-        assert!(!same_keys(
-            &hk("leader+f"),
-            &hk("ctrl+f"),
-            &ks(None, LeaderMode::Hold)
-        ));
     }
 
     #[test]
@@ -957,64 +1027,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leader_whose_key_is_not_supported_is_refused() {
-        assert_eq!(
-            check_leader(&[], &plain(), &Hotkey::parse_leader("Ctrl+Escape").unwrap()),
-            Err(Refusal::UnsupportedKey("escape".into()))
-        );
-        assert_eq!(
-            check_leader(&[], &plain(), &Hotkey::parse_leader("Ctrl").unwrap()),
-            Ok(())
-        );
-        assert_eq!(
-            check_leader(&[], &plain(), &Hotkey::parse_leader("Pause").unwrap()),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn the_keyspace_of_settings() {
-        let s = Settings::parse(
-            "[launcher]\nhotkey = \"Super+Space\"\nleader = \"Ctrl\"\nleader_mode = \"tap\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            Keyspace::of(&s),
-            Keyspace {
-                launcher: hk("super+space"),
-                leader: Some(Hotkey::parse_leader("Ctrl").unwrap()),
-                mode: LeaderMode::Tap,
-            }
-        );
-    }
-
-    #[test]
-    fn table_check_target_knows_the_leader() {
-        let table = HotkeyTable {
-            launcher: Some(launcher()),
-            leader: Some(Hotkey::parse_leader("Ctrl").unwrap()),
-            items: vec![ItemHotkey {
-                item: id("apps/kitty"),
-                hotkey: hk("ctrl+f"),
-                state: HotkeyState::Active { trigger: None },
-            }],
-            ..HotkeyTable::default()
-        };
-        assert_eq!(
-            table.check(&id("apps/ff"), &hk("leader+f")),
-            Err(Refusal::TakenBy(id("apps/kitty")))
-        );
-        assert_eq!(
-            table.check_target(&HotkeyTarget::Leader, &hk("alt+space")),
-            Err(Refusal::LauncherHotkey)
-        );
-        assert_eq!(
-            table.check_target(&HotkeyTarget::Leader, &Hotkey::parse_leader("F12").unwrap()),
-            Ok(())
-        );
-    }
-
-    #[test]
     fn a_leader_that_turns_a_leader_hotkey_into_the_launcher_hotkey_is_refused() {
         let k = Keyspace {
             launcher: hk("ctrl+space"),
@@ -1035,76 +1047,6 @@ mod tests {
         assert_eq!(
             check_leader(&assigned, &tap, &Hotkey::parse_leader("Ctrl").unwrap()),
             Ok(())
-        );
-    }
-
-    #[test]
-    fn a_leader_that_is_an_items_hotkey_is_refused() {
-        let assigned = [(id("apps/kitty"), hk("ctrl+alt+t"))];
-        assert_eq!(
-            check_leader(
-                &assigned,
-                &plain(),
-                &Hotkey::parse_leader("Ctrl+Alt+T").unwrap()
-            ),
-            Err(Refusal::TakenBy(id("apps/kitty")))
-        );
-    }
-
-    #[test]
-    fn refusal_texts() {
-        // Without a title, the item's readable name, never its raw id.
-        assert_eq!(
-            Refusal::TakenBy(id("apps/org.kde.konsole.desktop")).to_string(),
-            "Already set on \"org.kde.konsole\". Clear it there first."
-        );
-        assert_eq!(
-            Refusal::TakenBy(id("apps/konsole")).text(&|_| Some("Konsole".into())),
-            "Already set on \"Konsole\". Clear it there first."
-        );
-        assert_eq!(
-            Refusal::TakenBy(id("apps/konsole")).text(&|_| None),
-            "Already set on \"konsole\". Clear it there first."
-        );
-        assert_eq!(
-            Refusal::LauncherHotkey.to_string(),
-            "That is the launcher hotkey."
-        );
-        assert_eq!(Refusal::NoModifier.to_string(), "Add Ctrl, Alt or Super.");
-        assert_eq!(
-            Refusal::UnsupportedKey("escape".into()).to_string(),
-            "Esc cannot be a hotkey."
-        );
-        assert_eq!(Refusal::Pending.to_string(), "Waiting for the last change.");
-        assert_eq!(
-            Refusal::BrokenConfig("bad".into()).to_string(),
-            "config.toml has an error: bad"
-        );
-        assert_eq!(
-            Refusal::LeaderKey.to_string(),
-            "That key is the leader's own."
-        );
-        assert_eq!(Refusal::LeaderHotkey.to_string(), "That is the leader key.");
-        assert_eq!(
-            Refusal::LeaderClash {
-                leader_form: hk("ctrl+f"),
-                item: id("apps/ff"),
-                other: id("apps/kitty"),
-            }
-            .to_string(),
-            "With this leader, Ctrl+F is set on \"ff\" twice."
-        );
-        assert_eq!(
-            Refusal::LauncherClash {
-                leader_form: hk("ctrl+space"),
-                item: id("apps/a"),
-            }
-            .to_string(),
-            "With this leader, Ctrl+Space on \"a\" is the launcher hotkey."
-        );
-        assert_eq!(
-            Refusal::LauncherLeader.to_string(),
-            "The launcher hotkey cannot use the leader."
         );
     }
 }

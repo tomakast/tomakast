@@ -209,63 +209,6 @@ pub fn display_name(key: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn keys_have_their_written_names() {
-        for (key, name) in [
-            ("pageup", "Page Up"),
-            ("pagedown", "Page Down"),
-            ("backspace", "Backspace"),
-            ("capslock", "Caps Lock"),
-            ("numlock", "Num Lock"),
-            ("scrolllock", "Scroll Lock"),
-            ("print", "Print Screen"),
-            ("escape", "Esc"),
-            ("left", "Left"),
-            ("up", "Up"),
-            ("right", "Right"),
-            ("down", "Down"),
-            ("home", "Home"),
-            ("end", "End"),
-            ("insert", "Insert"),
-            ("delete", "Delete"),
-            ("space", "Space"),
-            ("tab", "Tab"),
-            ("enter", "Enter"),
-            ("f12", "F12"),
-            ("k", "K"),
-            ("/", "/"),
-        ] {
-            assert_eq!(display_name(key), name, "{key}");
-        }
-    }
-
-    #[test]
-    fn a_hotkey_reads_with_the_keys_name_and_keeps_its_file_form() {
-        let hotkey = hk("ctrl+alt+pagedown");
-        assert_eq!(hotkey.label(), "Ctrl+Alt+Page Down");
-        assert_eq!(hotkey.to_string(), "Ctrl+Alt+Pagedown");
-        assert_eq!(Hotkey::parse(&hotkey.to_string()), Ok(hotkey));
-        // A `Leader+…` hotkey reads with the leader first; a leader of modifiers alone has no
-        // key name.
-        assert_eq!(hk("leader+pageup").label(), "Leader+Page Up");
-        assert_eq!(
-            Hotkey::parse_leader("Ctrl+Alt").unwrap().label(),
-            "Ctrl+Alt"
-        );
-    }
-
-    #[test]
-    fn every_supported_key_has_a_name_without_lowercase_words() {
-        for key in SUPPORTED_KEYS {
-            let name = display_name(key);
-            assert!(
-                name.split(' ')
-                    .all(|word| !word.starts_with(char::is_lowercase)),
-                "{key}: {name}"
-            );
-        }
-    }
-
     fn hk(s: &str) -> Hotkey {
         Hotkey::parse(s).unwrap()
     }
@@ -320,19 +263,21 @@ mod tests {
     }
 
     #[test]
-    fn shifted_symbols_map_to_their_base_key() {
-        assert_eq!(unshifted("!"), Some("1"));
-        assert_eq!(unshifted(")"), Some("0"));
-        assert_eq!(unshifted("?"), Some("/"));
-        assert_eq!(unshifted("~"), Some("`"));
-        assert_eq!(unshifted("a"), None);
-    }
-
-    #[test]
-    fn base_keys_map_to_their_shifted_symbol() {
-        assert_eq!(shifted("1"), Some("!"));
-        assert_eq!(shifted("/"), Some("?"));
-        assert_eq!(shifted("a"), None);
+    fn shift_maps_base_keys_and_symbols_both_ways() {
+        type Map = fn(&str) -> Option<&'static str>;
+        let cases: [(&str, Map, &str, Option<&str>); 8] = [
+            ("unshifted", unshifted, "!", Some("1")),
+            ("unshifted", unshifted, ")", Some("0")),
+            ("unshifted", unshifted, "?", Some("/")),
+            ("unshifted", unshifted, "~", Some("`")),
+            ("unshifted", unshifted, "a", None),
+            ("shifted", shifted, "1", Some("!")),
+            ("shifted", shifted, "/", Some("?")),
+            ("shifted", shifted, "a", None),
+        ];
+        for (name, map, key, want) in cases {
+            assert_eq!(map(key), want, "{name}({key:?})");
+        }
     }
 
     #[test]

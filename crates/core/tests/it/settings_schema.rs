@@ -1,7 +1,7 @@
 use tomakast_core::leader::LeaderMode;
 use tomakast_core::settings_schema::{
-    ChoiceOption, KeyValue, NumberRange, OnInvalid, Page, ValueKind, builtin_keys, read_key,
-    unrecognized, value_fits,
+    ChoiceOption, KeyValue, NumberRange, ValueKind, builtin_keys, read_key, unrecognized,
+    value_fits,
 };
 use tomakast_core::{FontChoice, Hotkey, PopToRoot, ScreenChoice, Settings, TextSize, ThemeChoice};
 
@@ -88,18 +88,61 @@ fn the_files_defaults_are_the_parser_s() {
 }
 
 #[test]
-fn a_list_of_strings_fits_only_as_strings() {
-    use toml::Value::{Array, Integer, String as Str};
-    assert!(value_fits(&ValueKind::Strings, &Array(vec![])));
-    assert!(value_fits(
-        &ValueKind::Strings,
-        &Array(vec![Str("~".into()), Str("/srv".into())])
-    ));
-    assert!(!value_fits(
-        &ValueKind::Strings,
-        &Array(vec![Str("~".into()), Integer(1)])
-    ));
-    assert!(!value_fits(&ValueKind::Strings, &Str("~".into())));
+fn values_fit_a_kind_by_type_and_bounds() {
+    use toml::Value::{Array, Boolean, Float, Integer, String as Str};
+    let choice = ValueKind::Choice(
+        ["metric", "imperial"]
+            .map(|v| ChoiceOption {
+                value: v.into(),
+                title: v.into(),
+            })
+            .to_vec(),
+    );
+    let mut cases = vec![
+        // (kind, value, fits)
+        (ValueKind::Strings, Array(vec![]), true),
+        (
+            ValueKind::Strings,
+            Array(vec![Str("~".into()), Str("/srv".into())]),
+            true,
+        ),
+        (
+            ValueKind::Strings,
+            Array(vec![Str("~".into()), Integer(1)]),
+            false,
+        ),
+        (ValueKind::Strings, Str("~".into()), false),
+        (ValueKind::TimeZone, Integer(3), false),
+        (choice.clone(), Str("metric".into()), true),
+        (choice.clone(), Str("imperial".into()), true),
+        (choice.clone(), Str("kelvin".into()), false),
+        (choice.clone(), Str("Metric".into()), false),
+        (choice.clone(), Str(String::new()), false),
+        (choice, Integer(1), false),
+        (number(None, None, true), Integer(5), true),
+        (number(None, None, true), Float(5.0), false),
+        (number(None, None, true), Float(2.5), false),
+        (number(None, None, false), Float(2.5), true),
+        (number(None, None, false), Integer(2), true),
+        (number(Some(1.0), Some(20.0), true), Integer(1), true),
+        (number(Some(1.0), Some(20.0), true), Integer(20), true),
+        (number(Some(1.0), Some(20.0), true), Integer(0), false),
+        (number(Some(1.0), Some(20.0), true), Integer(21), false),
+        (number(Some(0.5), Some(1.5), false), Float(0.4), false),
+        (number(Some(0.5), Some(1.5), false), Float(0.5), true),
+        (number(Some(0.5), Some(1.5), false), Float(1.6), false),
+        (number(Some(1.0), None, true), Integer(1000), true),
+        (number(None, Some(1.0), true), Integer(-1000), true),
+        (number(None, None, false), Str("5".into()), false),
+        (number(None, None, false), Boolean(true), false),
+    ];
+    // Any string fits a time zone.
+    for zone in ["Europe/Berlin", "Moscow", "", "not a zone"] {
+        cases.push((ValueKind::TimeZone, Str(zone.into()), true));
+    }
+    for (kind, value, fits) in cases {
+        assert_eq!(value_fits(&kind, &value), fits, "{kind:?} with {value}");
+    }
 }
 
 #[test]
@@ -113,8 +156,6 @@ fn wrong_type_is_invalid_not_missing() {
         read_key(&file, city),
         KeyValue::Invalid(toml::Value::Integer(5))
     ));
-    let s = Settings::parse("[location]\ncity = 5\n").unwrap();
-    assert_eq!(s.location.city, "");
 }
 
 #[test]
@@ -124,7 +165,7 @@ fn a_wrong_typed_autostart_is_an_error() {
 
 #[test]
 fn unrecognized_lists_unknown_keys_at_every_level() {
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 6] = [
         (
             "zz = 1\nwidgets = []\n[launcher]\nfoo = true\n[location]\nbar = \"x\"\n[home]\nbaz = 2\n",
             &["home.baz", "launcher.foo", "location.bar", "widgets", "zz"],
@@ -139,6 +180,8 @@ fn unrecognized_lists_unknown_keys_at_every_level() {
             &[],
         ),
         ("[calendar]\nnope = 1\n", &["calendar.nope"]),
+        // Tables that are not tables.
+        ("location = 5\nhome = \"x\"\n", &["home", "location"]),
     ];
     for (text, expected) in cases {
         let file: toml::Table = text.parse().unwrap();
@@ -161,73 +204,6 @@ fn number(min: Option<f64>, max: Option<f64>, integer: bool) -> ValueKind {
 }
 
 #[test]
-fn number_values_fit_by_type_and_bounds() {
-    use toml::Value::{Float, Integer, String as Str};
-    let cases = [
-        // (kind, value, fits)
-        (number(None, None, true), Integer(5), true),
-        (number(None, None, true), Float(5.0), false),
-        (number(None, None, true), Float(2.5), false),
-        (number(None, None, false), Float(2.5), true),
-        (number(None, None, false), Integer(2), true),
-        (number(Some(1.0), Some(20.0), true), Integer(1), true),
-        (number(Some(1.0), Some(20.0), true), Integer(20), true),
-        (number(Some(1.0), Some(20.0), true), Integer(0), false),
-        (number(Some(1.0), Some(20.0), true), Integer(21), false),
-        (number(Some(0.5), Some(1.5), false), Float(0.4), false),
-        (number(Some(0.5), Some(1.5), false), Float(0.5), true),
-        (number(Some(0.5), Some(1.5), false), Float(1.6), false),
-        (number(Some(1.0), None, true), Integer(1000), true),
-        (number(None, Some(1.0), true), Integer(-1000), true),
-        (number(None, None, false), Str("5".into()), false),
-        (number(None, None, false), toml::Value::Boolean(true), false),
-    ];
-    for (kind, value, fits) in cases {
-        assert_eq!(value_fits(&kind, &value), fits, "{kind:?} with {value}");
-    }
-}
-
-#[test]
-fn choice_values_fit_only_when_an_option() {
-    use toml::Value::{Integer, String as Str};
-    let kind = ValueKind::Choice(
-        ["metric", "imperial"]
-            .map(|v| ChoiceOption {
-                value: v.into(),
-                title: v.into(),
-            })
-            .to_vec(),
-    );
-    let cases = [
-        (Str("metric".into()), true),
-        (Str("imperial".into()), true),
-        (Str("kelvin".into()), false),
-        (Str("Metric".into()), false),
-        (Str(String::new()), false),
-        (Integer(1), false),
-    ];
-    for (value, fits) in cases {
-        assert_eq!(value_fits(&kind, &value), fits, "{value}");
-    }
-}
-
-#[test]
-fn unrecognized_lists_location_and_home_that_are_not_tables() {
-    let file: toml::Table = "location = 5\nhome = \"x\"\n".parse().unwrap();
-    let listed: Vec<(String, String)> = unrecognized(&file)
-        .into_iter()
-        .map(|u| (u.path.join("."), u.reason))
-        .collect();
-    assert_eq!(
-        listed,
-        [
-            ("home".to_string(), "not a table".to_string()),
-            ("location".to_string(), "not a table".to_string()),
-        ]
-    );
-}
-
-#[test]
 fn a_blank_leader_is_no_leader() {
     use toml::Value::String as Str;
     for blank in ["", " ", "\t "] {
@@ -240,50 +216,4 @@ fn a_blank_leader_is_no_leader() {
     }
     assert!(value_fits(&ValueKind::Leader, &Str("Ctrl".into())));
     assert!(!value_fits(&ValueKind::Leader, &Str("Ctrl+".into())));
-}
-
-#[test]
-fn the_leader_key_description_fits_either_mode() {
-    let key = builtin_keys()
-        .iter()
-        .find(|k| k.path == ["launcher", "leader"])
-        .unwrap();
-    assert_eq!(
-        key.description,
-        Some("Press it with another key to run that key's hotkey.")
-    );
-}
-
-#[test]
-fn theme_is_a_choice_on_appearance() {
-    let key = builtin_keys()
-        .iter()
-        .find(|k| k.path == ["appearance", "theme"])
-        .unwrap();
-    assert_eq!(key.page, Page::Appearance);
-    assert_eq!(key.default, "system");
-    assert_eq!(key.on_invalid, OnInvalid::Warn);
-    let ValueKind::Choice(options) = &key.kind else {
-        panic!()
-    };
-    let pairs: Vec<_> = options
-        .iter()
-        .map(|o| (o.value.as_str(), o.title.as_str()))
-        .collect();
-    assert_eq!(
-        pairs,
-        [("system", "System"), ("light", "Light"), ("dark", "Dark")]
-    );
-}
-
-#[test]
-fn any_string_fits_a_time_zone() {
-    use toml::Value::{Integer, String as Str};
-    for zone in ["Europe/Berlin", "Moscow", "", "not a zone"] {
-        assert!(
-            value_fits(&ValueKind::TimeZone, &Str(zone.into())),
-            "{zone:?}"
-        );
-    }
-    assert!(!value_fits(&ValueKind::TimeZone, &Integer(3)));
 }

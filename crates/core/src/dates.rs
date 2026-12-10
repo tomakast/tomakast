@@ -46,6 +46,8 @@ mod tests {
         let at = |y, mo, d, h, mi| tz.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp();
         let now = at(2026, 11, 22, 14, 5);
         let cases = [
+            // 0 is a time the index could not read: no date at all.
+            (0, ""),
             (at(2026, 11, 22, 14, 5), "Today 14:05"),
             (at(2026, 11, 22, 0, 30), "Today 00:30"),
             (at(2026, 11, 21, 23, 59), "Yesterday"),
@@ -69,11 +71,5 @@ mod tests {
             modified_label(at(2026, 12, 30, 22, 0), new_year, &tz),
             "30 Dec 2026"
         );
-    }
-
-    #[test]
-    fn unknown_modified_time_shows_no_date() {
-        let tz = FixedOffset::east_opt(0).unwrap();
-        assert_eq!(modified_label(0, 1_800_000_000, &tz), "");
     }
 }

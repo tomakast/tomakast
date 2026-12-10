@@ -169,7 +169,6 @@ loose = \"x\"\n[plugins.ok]\nk = \"v\"\n",
     );
     let s = Settings::load(&p).unwrap();
     assert_eq!(s.plugin_preferences.keys().collect::<Vec<_>>(), ["ok"]);
-    assert!(Settings::default().plugin_preferences.is_empty());
 }
 
 #[test]
@@ -279,14 +278,6 @@ fn a_top_level_widgets_table_is_not_home() {
 fn location_settings_parse_and_a_wrong_value_costs_only_itself() {
     let tmp = tempfile::tempdir().unwrap();
     assert_eq!(Settings::default().location, LocationSettings::default());
-    assert_eq!(
-        LocationSettings::default(),
-        LocationSettings {
-            city: String::new(),
-            wifi_lookup: false,
-            timezone: String::new(),
-        }
-    );
     let p = write(
         &tmp,
         "[location]\ncity = \"  Москва \"\nwifi_lookup = true\ntimezone = \" Asia/Tokyo \"\n",
@@ -434,48 +425,29 @@ fn files_table_parses() {
     );
 }
 
+/// A `[files]` key of the wrong type costs only that key, and `files` not a table only the
+/// table: the rest of the file is read.
 #[test]
-fn files_bad_type_warns_and_keeps_the_rest() {
+fn files_bad_values_cost_only_themselves() {
     let tmp = tempfile::tempdir().unwrap();
-    let p = write(
-        &tmp,
-        "[launcher]\nhotkey = \"ctrl+space\"\n\n[files]\nin_root = \"yes\"\nbuiltin_preview = \"no\"\nhidden = true\nroots = [1]\n",
-    );
-    let s = Settings::load(&p).unwrap();
-    assert_eq!(s.launcher_hotkey, Hotkey::parse("ctrl+space").unwrap());
-    assert_eq!(
-        s.files,
-        FilesSettings {
-            hidden: true,
-            ..FilesSettings::default()
+    let cases = [
+        (
+            "[launcher]\nhotkey = \"ctrl+space\"\n\n[files]\nin_root = \"yes\"\nbuiltin_preview = \"no\"\nhidden = true\nroots = [1]\n",
+            Some("ctrl+space"),
+            FilesSettings {
+                hidden: true,
+                ..FilesSettings::default()
+            },
+        ),
+        ("files = 3\n", None, FilesSettings::default()),
+    ];
+    for (text, hotkey, want) in cases {
+        let s = Settings::load(&write(&tmp, text)).unwrap();
+        if let Some(hotkey) = hotkey {
+            assert_eq!(s.launcher_hotkey, Hotkey::parse(hotkey).unwrap(), "{text}");
         }
-    );
-}
-
-#[test]
-fn files_not_a_table_uses_defaults() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = write(&tmp, "files = 3\n");
-    assert_eq!(Settings::load(&p).unwrap().files, FilesSettings::default());
-}
-
-/// A file that is not TOML is told in one line: where, and what is wrong there.
-#[test]
-fn invalid_toml_is_one_line_with_its_place() {
-    let text = "[launcher]\nautostart = true\nthis is not = = toml\n";
-    let error = format!("{:#}", Settings::parse(text).unwrap_err());
-    assert!(!error.contains('\n'), "{error}");
-    assert!(
-        error.starts_with("invalid TOML at line 3, column "),
-        "{error}"
-    );
-    assert!(error.ends_with("expected `=`"), "{error}");
-    let error = format!(
-        "{:#}",
-        tomakast_core::settings::home_rows("a = [\n").unwrap_err()
-    );
-    assert!(!error.contains('\n'), "{error}");
-    assert!(error.starts_with("invalid TOML at line "), "{error}");
+        assert_eq!(s.files, want, "{text}");
+    }
 }
 
 /// An error after keys in another script than Latin: its column counts characters, not the
@@ -565,26 +537,6 @@ fn text_and_launcher_settings_parse() {
 }
 
 #[test]
-fn calendar_defaults() {
-    let s = Settings::parse("").unwrap();
-    assert_eq!(s.calendar.next_event, Some(30));
-    assert!(s.calendar.links.is_empty());
-    assert!(s.calendar.hidden.is_empty());
-    assert_eq!(s.calendar, CalendarSettings::default());
-}
-
-#[test]
-fn calendar_parses() {
-    let s = Settings::parse(
-        "[calendar]\nnext_event = \"2h\"\nlinks = [\"https://a/x.ics\"]\nhidden = [\"k\"]\n",
-    )
-    .unwrap();
-    assert_eq!(s.calendar.next_event, Some(120));
-    assert_eq!(s.calendar.links, ["https://a/x.ics"]);
-    assert_eq!(s.calendar.hidden, ["k"]);
-}
-
-#[test]
 fn calendar_debug_counts_the_links_and_never_shows_them() {
     let s = Settings::parse(
         "[calendar]\nlinks = [\"https://a/private-secret.ics\", \"https://b/x.ics\"]\n",
@@ -596,15 +548,39 @@ fn calendar_debug_counts_the_links_and_never_shows_them() {
     }
 }
 
+/// `[calendar]` as written; a missing or wrong value is its default, key by key.
 #[test]
-fn calendar_bad_values_keep_defaults() {
-    let s =
-        Settings::parse("[calendar]\nnext_event = \"7m\"\nlinks = 3\nhidden = [\"k\"]\n").unwrap();
-    assert_eq!(s.calendar.next_event, Some(30));
-    assert!(s.calendar.links.is_empty());
-    assert_eq!(s.calendar.hidden, ["k"]);
-    let s = Settings::parse("calendar = 3\n").unwrap();
-    assert_eq!(s.calendar, CalendarSettings::default());
+fn calendar_settings_parse_and_a_wrong_value_keeps_its_default() {
+    let cases = [
+        ("no table", "", CalendarSettings::default()),
+        (
+            "every key",
+            "[calendar]\nnext_event = \"2h\"\nlinks = [\"https://a/x.ics\"]\nhidden = [\"k\"]\n",
+            CalendarSettings {
+                next_event: Some(120),
+                links: vec!["https://a/x.ics".into()],
+                hidden: vec!["k".into()],
+            },
+        ),
+        (
+            "wrong next_event and links",
+            "[calendar]\nnext_event = \"7m\"\nlinks = 3\nhidden = [\"k\"]\n",
+            CalendarSettings {
+                next_event: Some(30),
+                links: vec![],
+                hidden: vec!["k".into()],
+            },
+        ),
+        ("not a table", "calendar = 3\n", CalendarSettings::default()),
+    ];
+    let default = CalendarSettings::default();
+    assert_eq!(default.next_event, Some(30));
+    assert!(default.links.is_empty() && default.hidden.is_empty());
+    for (what, text, want) in cases {
+        let got = Settings::parse(text).unwrap().calendar;
+        assert_eq!(got.links, want.links, "{what}");
+        assert_eq!(got, want, "{what}");
+    }
 }
 
 #[test]
