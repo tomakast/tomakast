@@ -92,18 +92,35 @@ impl Watch {
 }
 
 struct Filter {
-    plugins_dir: PathBuf,
-    config_file: PathBuf,
+    /// The plugins folder as given, made absolute, then its real path when that differs.
+    plugins_dirs: Vec<PathBuf>,
+    /// `config.toml` in the same two forms.
+    config_files: Vec<PathBuf>,
 }
 
 impl Filter {
     /// notify makes a relative watch path absolute against the current directory before it
-    /// reports events, so the filter compares against the same absolute forms.
+    /// reports events, so the filter compares against the same absolute forms. FSEvents
+    /// (macOS) reports real paths, its symbolic links resolved (`/private/var/...` for a
+    /// folder under `/var`), so the filter knows those forms too. `config.toml` may not
+    /// exist yet: its folder's real path is used.
     fn new(plugins_dir: &Path, config_file: &Path) -> Filter {
         let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let both = |given: PathBuf, real: Option<PathBuf>| {
+            let mut forms = vec![given];
+            forms.extend(real.filter(|real| *real != forms[0]));
+            forms
+        };
+        let real_config = config_file
+            .parent()
+            .zip(config_file.file_name())
+            .and_then(|(dir, name)| Some(std::fs::canonicalize(dir).ok()?.join(name)));
         Filter {
-            plugins_dir: absolute(plugins_dir),
-            config_file: absolute(config_file),
+            plugins_dirs: both(
+                absolute(plugins_dir),
+                std::fs::canonicalize(plugins_dir).ok(),
+            ),
+            config_files: both(absolute(config_file), real_config),
         }
     }
 
@@ -124,8 +141,8 @@ impl Filter {
         ) {
             return Vec::new();
         }
-        let root_removed =
-            matches!(ev.kind, EventKind::Remove(_)) && ev.paths.contains(&self.plugins_dir);
+        let root_removed = matches!(ev.kind, EventKind::Remove(_))
+            && ev.paths.iter().any(|path| self.plugins_dirs.contains(path));
         if root_removed {
             // The scan finds the folder gone and says so; the watch on it is lost.
             return vec![Key::All];
@@ -134,10 +151,13 @@ impl Filter {
     }
 
     fn key(&self, path: &Path) -> Option<Key> {
-        if path == self.config_file {
+        if self.config_files.iter().any(|file| path == file) {
             return Some(Key::Config);
         }
-        let rel = path.strip_prefix(&self.plugins_dir).ok()?;
+        let rel = self
+            .plugins_dirs
+            .iter()
+            .find_map(|dir| path.strip_prefix(dir).ok())?;
         match rel.components().next()? {
             Component::Normal(name) => Some(Key::Folder(name.to_str()?.to_owned())),
             _ => None,
@@ -182,8 +202,8 @@ mod tests {
     #[test]
     fn events_map_to_folders_and_the_config_file() {
         let f = Filter {
-            plugins_dir: "/d/plugins".into(),
-            config_file: "/c/config.toml".into(),
+            plugins_dirs: vec!["/d/plugins".into()],
+            config_files: vec!["/c/config.toml".into()],
         };
         let event = |kind, path: &str| Ok(notify::Event::new(kind).add_path(path.into()));
         let modify = EventKind::Modify(notify::event::ModifyKind::Any);
@@ -225,5 +245,34 @@ mod tests {
             [Key::Folder("ks".into())]
         );
         assert_eq!(f.keys(event(cwd.join("home/config.toml"))), [Key::Config]);
+    }
+
+    /// Paths reached through a symbolic link match the real paths FSEvents reports (a
+    /// temporary folder under `/var` on macOS is `/private/var`), and still the given ones.
+    #[cfg(unix)]
+    #[test]
+    fn paths_through_a_link_match_the_real_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(real.join("plugins")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let f = Filter::new(&link.join("plugins"), &link.join("config.toml"));
+        let real = std::fs::canonicalize(&real).unwrap();
+        let modify = EventKind::Modify(notify::event::ModifyKind::Any);
+        let event = |kind, path: PathBuf| Ok(notify::Event::new(kind).add_path(path));
+        for home in [&real, &link] {
+            assert_eq!(
+                f.keys(event(modify, home.join("plugins/ks/plugin.toml"))),
+                [Key::Folder("ks".into())],
+                "{home:?}"
+            );
+            assert_eq!(
+                f.keys(event(modify, home.join("config.toml"))),
+                [Key::Config]
+            );
+            let remove = EventKind::Remove(notify::event::RemoveKind::Folder);
+            assert_eq!(f.keys(event(remove, home.join("plugins"))), [Key::All]);
+        }
     }
 }

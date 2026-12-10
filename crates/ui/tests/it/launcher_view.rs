@@ -772,8 +772,12 @@ fn action_shortcut_runs_action_and_shows_chips(cx: &mut TestAppContext) {
         )]
     );
 
-    // Ctrl+K stays the panel's: the invalid shortcut is ignored.
+    // Ctrl+K stays the panel's: the invalid shortcut is ignored. On macOS the panel's key is
+    // Cmd+K, and Ctrl+K runs nothing either.
     press(cx, "ctrl-k");
+    if cfg!(target_os = "macos") {
+        press(cx, "cmd-k");
+    }
     assert!(label_of(cx, "action-panel").is_some(), "the panel opened");
     assert_eq!(chips_of(cx, 0), None);
     assert_eq!(chips_of(cx, 1).as_deref(), Some(copy_chips()));

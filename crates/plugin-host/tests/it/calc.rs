@@ -1885,7 +1885,13 @@ fn a_sheet_computes_what_search_does_across_its_lines() {
     // Opened again, the pushed pad reads the same.
     calc.close("sheet:0");
     let reopened = calc.open_calculator();
-    assert_eq!(reopened.annotations, pad.annotations);
+    // All but `now` (line 7), which may have passed into the next minute.
+    let but_now = |pad: &ScratchpadView| {
+        let mut annotations = pad.annotations.clone();
+        annotations.retain(|a| a.line != 7);
+        annotations
+    };
+    assert_eq!(but_now(&reopened), but_now(&pad));
 }
 
 #[test]

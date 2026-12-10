@@ -362,9 +362,15 @@ fn footer_shows_the_lists_footer_action_with_its_keys(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_with_footer_action).with_view_events(nothing),
     );
     assert_eq!(label(cx, "footer-primary").as_deref(), Some("⏎ Open"));
+    // The module's Ctrl is Control on macOS too (Cmd is its Super).
+    let keys = if cfg!(target_os = "macos") {
+        "⌃+G"
+    } else {
+        "Ctrl+G"
+    };
     assert_eq!(
         label(cx, "footer-extra").as_deref(),
-        Some("Ctrl+G Show as Grid")
+        Some(format!("{keys} Show as Grid").as_str())
     );
     assert!(label(cx, "footer-actions").is_some());
 }

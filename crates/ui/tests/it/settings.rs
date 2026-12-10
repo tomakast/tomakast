@@ -4658,7 +4658,8 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
 }
 
 /// The sidebar and the page keep one grid: the entries stand as far from the sidebar's edges as
-/// the boxes from the page's, and the first entry starts on the first box's line.
+/// the boxes from the page's, and the first entry starts on the first box's line (on macOS, a
+/// margin under the search field).
 #[gpui_kit::test]
 fn the_sidebar_and_the_page_share_one_margin(cx: &mut TestAppContext) {
     let _s = setup(cx, "");
@@ -4691,11 +4692,22 @@ fn the_sidebar_and_the_page_share_one_margin(cx: &mut TestAppContext) {
         "the page's right margin"
     );
     assert_eq!(group.top() - page.top(), margin, "the page's top margin");
-    assert_eq!(
-        entry.top(),
-        group.top(),
-        "the first entry and the first box"
-    );
+    if cfg!(target_os = "macos") {
+        // The search field has a row of its own under the traffic lights' strip (see
+        // `settings::frame`): the entries start a margin under it.
+        let search = on_window(cx, |window, _| window.find("settings-search-area").bounds());
+        assert_eq!(
+            entry.top(),
+            search.bottom() + margin,
+            "the first entry and the search field"
+        );
+    } else {
+        assert_eq!(
+            entry.top(),
+            group.top(),
+            "the first entry and the first box"
+        );
+    }
 }
 
 /// Presses the mouse on the page's bottom right corner, where no control is, and lets go.

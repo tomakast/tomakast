@@ -1,7 +1,6 @@
 use std::path::Path;
 use tomakast_platform::set_autostart_in;
 
-#[cfg(target_os = "linux")]
 #[test]
 fn autostart_writes_and_removes_desktop_file() {
     let tmp = tempfile::tempdir().unwrap();

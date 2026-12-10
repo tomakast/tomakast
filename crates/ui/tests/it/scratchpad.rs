@@ -28,6 +28,20 @@ use font_recorder::{FontRecorder, families_of, features_of};
 
 const DEBOUNCE: Duration = Duration::from_millis(30);
 
+/// The action panel's key: Ctrl+K, Cmd+K on macOS.
+const MENU_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+
+/// The key that runs a pad's first action: Ctrl+Enter, Cmd+Enter on macOS.
+const SUBMIT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
+
 fn items() -> Vec<Item> {
     vec![Item {
         id: ItemId::new("fake", "pad"),
@@ -598,7 +612,7 @@ fn pad_actions_run_from_the_panel_not_from_enter(cx: &mut TestAppContext) {
     deliver(cx, &core);
     assert!(chosen(&events).is_empty(), "Enter ran a pad action");
 
-    press(cx, "ctrl-k");
+    press(cx, MENU_KEY);
     assert!(label_of(cx, "action-panel").is_some(), "the panel opens");
     press(cx, "enter");
     deliver(cx, &core);
@@ -861,7 +875,7 @@ fn ctrl_enter_runs_the_pads_first_action(cx: &mut TestAppContext) {
         FakeModule::new(items(), push_pad_with_actions).with_view_events(nothing),
     );
     press(cx, "end");
-    press(cx, "ctrl-enter");
+    press(cx, SUBMIT_KEY);
     wait(cx, DEBOUNCE);
     deliver(cx, &core);
     assert_eq!(
@@ -887,7 +901,7 @@ fn pad_action_sends_the_waiting_edit_first(cx: &mut TestAppContext) {
     press(cx, "end");
     type_text(cx, "x");
     // Within the debounce: the edit is still waiting when the action runs.
-    press(cx, "ctrl-enter");
+    press(cx, SUBMIT_KEY);
     // Two answers: the edit's and the action's.
     deliver(cx, &core);
     deliver(cx, &core);
@@ -902,7 +916,7 @@ fn pad_action_sends_the_waiting_edit_first(cx: &mut TestAppContext) {
 
     // From the panel too.
     type_text(cx, "y");
-    press(cx, "ctrl-k");
+    press(cx, MENU_KEY);
     press(cx, "enter");
     deliver(cx, &core);
     deliver(cx, &core);
@@ -1344,7 +1358,7 @@ fn the_first_pad_action_shows_ctrl_enter(cx: &mut TestAppContext) {
         cx,
         FakeModule::new(items(), push_toolbar_with_actions).with_view_events(nothing),
     );
-    press(cx, "ctrl-k");
+    press(cx, MENU_KEY);
     let keys = |cx: &mut TestAppContext, ix: usize| {
         let w = window(cx);
         cx.update_window(w, |_, window, cx| {
@@ -1387,12 +1401,12 @@ fn an_action_named_as_a_button_opens_its_menu(cx: &mut TestAppContext) {
         cx,
         FakeModule::new(items(), push_toolbar_with_actions).with_view_events(nothing),
     );
-    press(cx, "ctrl-k");
+    press(cx, MENU_KEY);
     press(cx, "down");
     press(cx, "enter");
     assert_eq!(menu_rows(cx), ["German", "English", "French"]);
     press(cx, "escape");
-    press(cx, "ctrl-k");
+    press(cx, MENU_KEY);
     press(cx, "ctrl-p");
     assert_eq!(menu_rows(cx), ["German", "English", "French"]);
     assert!(chosen(&events).is_empty(), "nothing went to the module");

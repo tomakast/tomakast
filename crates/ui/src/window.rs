@@ -856,7 +856,9 @@ fn give_back_focus(cx: &mut App) {
     let settings_open = cx
         .try_global::<crate::settings::SettingsController>()
         .is_some_and(|c| c.is_open());
-    if !settings_open {
+    // gpui's test platform has no `hide` (it panics `not implemented`), and there is no other
+    // app to give the focus back to.
+    if !settings_open && !cx.is_test() {
         cx.hide();
     }
 }
