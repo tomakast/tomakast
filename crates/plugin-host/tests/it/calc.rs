@@ -381,7 +381,9 @@ fn colours_copy_in_every_form_and_show_a_swatch() {
         ANSWER,
         &[("result", "#ffa500"), ("input", "orange in hex")],
     )]);
-    home.render(ANSWER).expect("the Home tile's frame");
+    let frame = home.render(ANSWER).expect("the Home tile's frame");
+    // The colour is named.
+    assert_eq!(texts(&frame)[3], "Color · orange");
     let effects = home.widget_event(ANSWER, action("copy-hsl")).unwrap();
     assert_eq!(effects, [Effect::CopyText("hsl(38.8, 100%, 50%)".into())]);
 
@@ -513,7 +515,14 @@ fn text_changed_annotates_and_saves() {
     let pad = updated_pad(&calc.type_text("sheet:0", 3, text));
     assert_eq!(pad.id.0, "sheet:0");
     assert_eq!(pad.revision, 3, "the update answers the event's revision");
-    assert_eq!(pad.annotations.first(), Some(&note(0, "2")));
+    // One annotation per non-empty line; errors are marked.
+    let lines: Vec<_> = pad
+        .annotations
+        .iter()
+        .map(|a| (a.line, a.is_error))
+        .collect();
+    assert_eq!(lines, [(0, false), (2, true), (3, true)]);
+    assert_eq!(pad.annotations[0].text, "2");
     // Saved at once: the text, when, and the sheet as current and newest.
     assert_eq!(calc.get("sheet:0").as_deref(), Some(text));
     let edited: i64 = calc.get("sheet-edited:0").unwrap().parse().unwrap();

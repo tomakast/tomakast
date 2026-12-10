@@ -60,6 +60,11 @@ fn search_roundtrip() {
     assert_eq!(item.id.as_str(), "kitchen-sink/echo");
     assert_eq!(item.kind, ItemKind::Command);
     assert_eq!(item.source.as_deref(), Some(NAME));
+    // Every field the plugin sent arrives.
+    assert_eq!(item.title, "hi there");
+    assert_eq!(item.subtitle.as_deref(), Some("a subtitle"));
+    assert_eq!(item.keywords, ["one", "two"]);
+    assert_eq!(item.actions[1].shortcut.as_deref(), Some("ctrl+shift+c"));
 }
 
 /// kitchen-sink implements only the SDK's `search(query)`: the core's readings reach the
@@ -128,8 +133,14 @@ fn run_receives_whole_item() {
     let meta = metadata(&effects);
     assert_eq!(meta["id"], "kitchen-sink/echo");
     assert_eq!(meta["title"], "dynamic");
+    assert_eq!(meta["subtitle"], "Some(\"a subtitle\")");
+    assert_eq!(meta["keywords"], "one,two");
     // The plugin gets its own relative path back, not the host path.
     assert_eq!(meta["icon"], "Some(Icon::PluginFile(\"icons/echo.png\"))");
+    assert_eq!(
+        meta["actions"],
+        "echo-item:Echo:None,copy:Copy:Some(\"ctrl+shift+c\")"
+    );
 }
 
 #[test]

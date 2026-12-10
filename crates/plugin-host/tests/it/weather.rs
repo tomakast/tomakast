@@ -344,8 +344,15 @@ fn a_home_tile_with_a_city_draws_that_city() {
         &[("now", Some("Berlin")), ("today", Some("Berlin"))],
     );
     wait_tile(&mut h, "now", "7°");
-    // `today` draws from the same reading: the afternoon's 7°.
-    wait_value(&mut h, "today", "7°");
+    // `today` draws from the same reading the temperatures of the morning, the afternoon, the
+    // evening and the night.
+    let today = wait_value(&mut h, "today", "7°");
+    let temperatures: Vec<&str> = today
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.ends_with('°'))
+        .collect();
+    assert_eq!(temperatures, ["2°", "7°", "5°", "5°"]);
     // On Home a city's tile copies its weather too.
     let frame = h.frame("now").unwrap();
     let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
@@ -413,33 +420,50 @@ fn sizes(h: &Harness) -> Vec<(String, WidgetSize)> {
 #[test]
 fn the_tiles_draw_in_their_sizes() {
     use WidgetSize::{Double, Quarter, Single};
-    // (case, the forecast's fixture, the Home tiles of Berlin and their size, and what each
+    // (case, the forecast's fixture, the Home tiles of Berlin, their size and what each
     // shows)
     type Case = (
         &'static str,
         &'static str,
-        &'static [(&'static str, WidgetSize, &'static str)],
+        &'static [(&'static str, WidgetSize, &'static [&'static str])],
     );
     let cases: [Case; 5] = [
         (
             "air quality and pollen as quarters",
             DAY,
             &[
-                ("air-quality", Quarter, "19"),
-                ("pollen", Quarter, "No pollen data here"),
+                ("air-quality", Quarter, &["19"]),
+                ("pollen", Quarter, &["No pollen data here"]),
             ],
         ),
         (
             "air quality and pollen as singles",
             DAY,
             &[
-                ("air-quality", Single, "19"),
-                ("pollen", Single, "No pollen data here"),
+                ("air-quality", Single, &["19"]),
+                ("pollen", Single, &["No pollen data here"]),
             ],
         ),
-        ("now as a single", FORECAST, &[("now", Single, "3°")]),
-        ("today as a single", DAY, &[("today", Single, "Afternoon")]),
-        ("today as a double", DAY, &[("today", Double, "Afternoon")]),
+        // The day's high and low, the feel, the wind and the humidity.
+        (
+            "now as a single",
+            FORECAST,
+            &[(
+                "now",
+                Single,
+                &["3°", "↑ 5°  ↓ 2°", "\u{2212}1°", "6 km/h", "81%"],
+            )],
+        ),
+        (
+            "today as a single",
+            DAY,
+            &[("today", Single, &["Afternoon"])],
+        ),
+        (
+            "today as a double",
+            DAY,
+            &[("today", Double, &["Afternoon"])],
+        ),
     ];
     for (case, forecast, tiles) in cases {
         let (responder, _) = open_meteo(Arc::new(AtomicBool::new(false)), forecast);
@@ -449,8 +473,10 @@ fn the_tiles_draw_in_their_sizes() {
             .map(|(widget, size, _)| (*widget, Some(*size), Some("Berlin")))
             .collect();
         sized_home(&mut h, &entries);
-        for (widget, _, value) in tiles {
-            wait_value(&mut h, widget, value);
+        for (widget, _, values) in tiles {
+            wait_until(&mut h, widget, |texts| {
+                values.iter().all(|value| shows(texts, value))
+            });
         }
         let want: Vec<_> = tiles
             .iter()
