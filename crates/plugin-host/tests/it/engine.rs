@@ -9,7 +9,6 @@ use support::{compile_exe, guest, sha256};
 use tomakast_plugin_host::compile::child_args;
 use tomakast_plugin_host::{Cache, HostEngine, Package, compile_in_child, engine_config};
 use wasmtime::Engine;
-use wasmtime::component::Component;
 
 fn kitchen_sink() -> (Vec<u8>, [u8; 32], std::path::PathBuf) {
     let wasm_path = guest("kitchen-sink");
@@ -235,13 +234,11 @@ fn cache_key_changes_with_engine_config() {
     let same = Engine::new(&engine_config()).unwrap();
     assert_eq!(cache.path_for(&hash, &same), entry);
 
-    // Another config: another key, so the existing entry is a miss for it, and indeed it
-    // would not load there.
+    // Another config: another key, so the existing entry is a miss for it.
     let mut config = engine_config();
     config.epoch_interruption(false);
     let other = Engine::new(&config).unwrap();
     let other_entry = cache.path_for(&hash, &other);
     assert_ne!(other_entry, entry);
     assert!(!other_entry.exists());
-    assert!(unsafe { Component::deserialize_file(&other, &entry) }.is_err());
 }

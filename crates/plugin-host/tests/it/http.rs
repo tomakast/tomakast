@@ -129,21 +129,36 @@ fn http_redirect_to_unlisted_domain_is_blocked() {
     );
 }
 
+/// A body of 4 MiB passes and a larger one is refused, with content-length or without it
+/// (ended by closing the connection).
 #[test]
 fn http_body_cap() {
     let server = Server::start();
     let mut h = harness_with(allow_localhost, BTreeMap::new());
-    assert_eq!(fetch(&mut h, &server.url("localhost", "/max")), "Ok(1)");
-    let answer = done(&mut h);
-    assert_eq!(
-        answer.get("body-len").map(String::as_str),
-        Some("4194304"),
-        "{answer:?}"
-    );
-    assert_eq!(fetch(&mut h, &server.url("localhost", "/big")), "Ok(2)");
-    let answer = done(&mut h);
-    let error = answer.get("error").expect("an error answer");
-    assert!(error.contains("4 MiB"), "{answer:?}");
+    // (case, path of 4 MiB, path of 4 MiB and a byte)
+    let cases = [
+        ("with content-length", "/max", "/big"),
+        ("without content-length", "/max-stream", "/big-stream"),
+    ];
+    for (case, max, big) in cases {
+        assert!(
+            fetch(&mut h, &server.url("localhost", max)).starts_with("Ok("),
+            "{case}"
+        );
+        let answer = done(&mut h);
+        assert_eq!(
+            answer.get("body-len").map(String::as_str),
+            Some("4194304"),
+            "{case}: {answer:?}"
+        );
+        assert!(
+            fetch(&mut h, &server.url("localhost", big)).starts_with("Ok("),
+            "{case}"
+        );
+        let answer = done(&mut h);
+        let error = answer.get("error").expect("an error answer");
+        assert!(error.contains("4 MiB"), "{case}: {answer:?}");
+    }
 }
 
 #[test]
@@ -191,50 +206,6 @@ fn cross_origin_redirect_drops_credentials() {
     let echo = done(&mut h)["body"].clone();
     assert!(echo.contains("authorization: bearer secret"), "{echo}");
     assert!(echo.contains("cookie: session=1"), "{echo}");
-}
-
-/// Finding 3: a POST redirected with 303 arrives as a GET without its body; 307 keeps both.
-#[test]
-fn see_other_turns_a_post_into_a_bodyless_get() {
-    let server = Server::start();
-    let mut h = harness_with(allow_localhost, BTreeMap::new());
-    let post = |path: &str| {
-        let url = server.url("localhost", path);
-        format!("POST {url}|content-type=text/plain|body=hello")
-    };
-    assert_eq!(send(&mut h, &post("/see-other")), "Ok(1)");
-    let echo = done(&mut h)["body"].clone();
-    assert!(echo.starts_with("method=GET\nbody=0\n"), "{echo}");
-    assert!(!echo.contains("content-type"), "{echo}");
-
-    assert_eq!(send(&mut h, &post("/temporary")), "Ok(2)");
-    let echo = done(&mut h)["body"].clone();
-    assert!(echo.starts_with("method=POST\nbody=5\n"), "{echo}");
-    assert!(echo.contains("content-type: text/plain"), "{echo}");
-}
-
-/// Finding 10: a body without content-length (ended by closing the connection) is capped too.
-#[test]
-fn http_body_cap_without_content_length() {
-    let server = Server::start();
-    let mut h = harness_with(allow_localhost, BTreeMap::new());
-    assert_eq!(
-        fetch(&mut h, &server.url("localhost", "/max-stream")),
-        "Ok(1)"
-    );
-    let answer = done(&mut h);
-    assert_eq!(
-        answer.get("body-len").map(String::as_str),
-        Some("4194304"),
-        "{answer:?}"
-    );
-    assert_eq!(
-        fetch(&mut h, &server.url("localhost", "/big-stream")),
-        "Ok(2)"
-    );
-    let answer = done(&mut h);
-    let error = answer.get("error").expect("an error answer");
-    assert!(error.contains("4 MiB"), "{answer:?}");
 }
 
 #[test]

@@ -8,36 +8,36 @@ use std::time::Duration;
 
 use support::harness::*;
 use tomakast_core::{Effect, ToastKind};
-use tomakast_plugin_host::{PluginEvents, SUPPORTED_API_VERSIONS, api_version};
+use tomakast_plugin_host::{PluginEvents, api_version};
 use wasmtime::component::Component;
 
-/// The plugin was refused for `reason`: one error toast that names the plugin and says what
+/// The plugin was refused (in `case`) for `reason`: one error toast that names the plugin and says what
 /// it was built for, one unload request, no `init` (its commands are never indexed). Returns
 /// the toast's message.
-fn assert_refused(h: &mut Harness, reason: &str) -> String {
+fn assert_refused(h: &mut Harness, case: &str, reason: &str) -> String {
     let toast = h.toast();
-    assert_eq!(toast.kind, ToastKind::Error, "{toast:?}");
-    assert!(toast.title.contains(NAME), "{toast:?}");
+    assert_eq!(toast.kind, ToastKind::Error, "{case}: {toast:?}");
+    assert!(toast.title.contains(NAME), "{case}: {toast:?}");
     let message = toast.message.clone().unwrap_or_default();
-    assert!(message.contains(reason), "{toast:?}");
+    assert!(message.contains(reason), "{case}: {toast:?}");
     match h.broken_event() {
         PluginEvents::Broken { id, reason: r, .. } => {
-            assert_eq!(id, ID);
-            assert!(r.contains(reason), "{r}");
+            assert_eq!(id, ID, "{case}");
+            assert!(r.contains(reason), "{case}: {r}");
         }
-        other => panic!("unexpected {other:?}"),
+        other => panic!("{case}: unexpected {other:?}"),
     }
     h.settle(Duration::from_millis(100));
-    assert!(h.take_toast().is_none(), "a second toast");
+    assert!(h.take_toast().is_none(), "{case}: a second toast");
     assert!(
         h.indexed("Say hello").is_none(),
-        "a refused plugin runs nothing"
+        "{case}: a refused plugin runs nothing"
     );
     assert!(
         !h.unsolicited
             .iter()
             .any(|e| matches!(e, Effect::ReplaceItems(_))),
-        "init ran: {:?}",
+        "{case}: init ran: {:?}",
         h.unsolicited
     );
     message
@@ -77,48 +77,43 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// A component built for an API this host does not run, or for another one than its
+/// `plugin.toml` names, is refused before `init`. (`Manifest::parse` refuses an api this host
+/// does not run, so the disagreeing manifest is edited after parsing: what a manifest for a
+/// future host that runs both versions would say.)
 #[test]
-fn matching_version_loads() {
-    let (host, component, _) = loaded();
-    // The kitchen-sink is built through the SDK, which records the WIT 0.1.0 it wraps.
-    assert_eq!(
-        api_version(component, host.engine()).unwrap().as_deref(),
-        Some("0.1.0")
-    );
-    assert!(SUPPORTED_API_VERSIONS.contains(&"0.1.0"));
-    let mut h = harness();
-    let effects = h.run("kitchen-sink/hello", "run").unwrap();
-    assert!(
-        matches!(&effects[..], [Effect::Toast(t)] if t.title == "hello"),
-        "{effects:?}"
-    );
-    h.settle(Duration::from_millis(50));
-    assert!(h.take_toast().is_none(), "no refusal toast");
-}
-
-/// The component is built for 0.1.0 but `plugin.toml` says another version. (`Manifest::parse`
-/// refuses an api this host does not run, so the manifest is edited after parsing: what a
-/// manifest for a future host that runs both versions would say.)
-#[test]
-fn manifest_and_component_disagree_is_refused() {
-    let (_, component, _) = loaded();
-    let mut h = started(component, |package| package.manifest.api = "0.2.0".into());
-    let message = assert_refused(&mut h, "built for API 0.1.0");
-    assert!(message.contains(r#"api = "0.2.0""#), "{message}");
-}
-
-#[test]
-fn unsupported_version_is_refused() {
-    let component = built_for_0_2_0();
+fn a_version_mismatch_is_refused() {
     let host = &loaded().0;
+    let future = built_for_0_2_0();
     assert_eq!(
-        api_version(&component, host.engine()).unwrap().as_deref(),
+        api_version(&future, host.engine()).unwrap().as_deref(),
         Some("0.2.0")
     );
-    let mut h = started(&component, |_| {});
-    let message = assert_refused(&mut h, "built for API 0.2.0");
-    assert!(
-        message.contains("0.1.0"),
-        "names what this host runs: {message}"
-    );
+    // (case, component, the manifest's api if edited, the refusal's reason, also in the message)
+    let cases: [(&str, &Component, Option<&str>, &str, &str); 2] = [
+        (
+            "the component is built for 0.1.0, plugin.toml says 0.2.0",
+            &loaded().1,
+            Some("0.2.0"),
+            "built for API 0.1.0",
+            r#"api = "0.2.0""#,
+        ),
+        // The message names what this host runs.
+        (
+            "the component is built for 0.2.0",
+            &future,
+            None,
+            "built for API 0.2.0",
+            "0.1.0",
+        ),
+    ];
+    for (case, component, api, reason, also) in cases {
+        let mut h = started(component, |package| {
+            if let Some(api) = api {
+                package.manifest.api = api.into();
+            }
+        });
+        let message = assert_refused(&mut h, case, reason);
+        assert!(message.contains(also), "{case}: {message}");
+    }
 }

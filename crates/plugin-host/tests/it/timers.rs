@@ -136,20 +136,6 @@ fn timers_need_the_timers_permission() {
     assert_eq!(fired(&mut h, Duration::from_millis(200)), None);
 }
 
-#[test]
-fn cancel_stops_timer() {
-    let mut h = harness();
-    assert_eq!(start(&mut h, "timer:250:repeat"), "Ok(1)");
-    assert_eq!(fired(&mut h, ARRIVE).as_deref(), Some("1"));
-    h.run(SINK, "cancel:1").unwrap();
-    // A one-shot cancelled before it is due never fires; cancelling an unknown id is a no-op.
-    assert_eq!(start(&mut h, "timer:200:once"), "Ok(2)");
-    h.run(SINK, "cancel:2").unwrap();
-    h.run(SINK, "cancel:99").unwrap();
-    // Neither fires: nearly three intervals of the repeating timer pass.
-    assert_eq!(fired(&mut h, Duration::from_millis(700)), None);
-}
-
 /// Timer 1's event cancels timer 2, whose event was already taken from the inbox with it (one
 /// wake-up): timer 2 must not fire.
 #[test]

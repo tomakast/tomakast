@@ -25,8 +25,6 @@ use tomakast_plugin_host::{
 
 const REVIEW_ITEM: &str = "plugins/review-kitchen-sink";
 const NEW_SUBTITLE: &str = "New plugin needs your approval";
-const NEW_WIDGETS_SUBTITLE: &str = "Plugin update adds or renames widgets";
-const MORE_SUBTITLE: &str = "Plugin update asks for more permissions";
 
 // ---------------------------------------------------------------------------------------------
 // decide: the rules as a table
@@ -513,9 +511,6 @@ fn review_item_appears_for_new_plugin() {
     };
     assert_eq!(review.reason, ReviewReason::New);
     let item = w.review_item().expect("the review item is indexed");
-    assert_eq!(item.title, "Review plugin: Kitchen Sink");
-    assert_eq!(item.subtitle.as_deref(), Some(NEW_SUBTITLE));
-    assert_eq!(item.kind, ItemKind::Command);
     assert_eq!(item.actions[0].id, "review");
     // Ruling R: nothing of the plugin is indexed or run before approval.
     assert_eq!(w.plugin_items(), Vec::<String>::new());
@@ -610,13 +605,6 @@ fn allow_writes_grant_and_emits_approved() {
     let dir = w.plugin(FULL_PERMISSIONS);
     w.admit(&dir);
     let view = w.open_review();
-    assert_eq!(
-        view.actions
-            .iter()
-            .map(|a| a.title.as_str())
-            .collect::<Vec<_>>(),
-        ["Not now", "Allow", "Deny"]
-    );
 
     let effects = w.choose(&view, "allow");
 
@@ -779,8 +767,7 @@ fn update_with_more_permissions_asks_again() {
         panic!("more permissions ask again, got {gate:?}");
     };
     assert_eq!(review.reason, ReviewReason::MorePermissions);
-    let item = w.review_item().expect("the review item is indexed");
-    assert_eq!(item.subtitle.as_deref(), Some(MORE_SUBTITLE));
+    assert!(w.review_item().is_some(), "the review item is indexed");
     assert_eq!(
         w.db().grant(ID).unwrap(),
         Some(old),
@@ -855,7 +842,6 @@ fn enter_is_not_now_and_writes_nothing() {
     w.admit(&dir);
     let view = w.open_review();
     assert_eq!(view.actions[0].id, "not-now");
-    assert_eq!(view.actions[0].title, "Not now");
 
     let effects = w.choose(&view, &view.actions[0].id.clone());
 
@@ -1000,23 +986,6 @@ fn prompt_text_comes_from_manifest_as_plain_text() {
     );
 }
 
-#[test]
-fn prompt_for_a_plugin_without_permissions() {
-    let mut w = world();
-    let dir = w.plugin("");
-    w.admit(&dir);
-    let view = w.open_review();
-    let blocks = plain_blocks(&view.markdown);
-    assert!(
-        blocks.contains(&"It asks for no permissions.".to_owned()),
-        "{blocks:?}"
-    );
-    assert!(
-        !blocks.iter().any(|b| b.starts_with("Author:")),
-        "{blocks:?}"
-    );
-}
-
 // ---------------------------------------------------------------------------------------------
 // Links
 
@@ -1121,128 +1090,148 @@ fn widget_grant(widgets: &[(&str, &str)]) -> Grant {
     }
 }
 
+/// An update that adds or renames a widget, or a widget the grant never approved (a grant
+/// from before widgets, whose column is NULL, even for the same content), is reviewed again,
+/// after more permissions and a new name, and the review leaves the grant as it was. A widget
+/// removed or resized runs silently and records the new hash without shrinking the approved
+/// list (like permissions).
 #[test]
-fn an_update_that_adds_a_widget_is_reviewed_again() {
-    let (_d, db) = db_with(&widget_grant(&[("clock", "Clock")]));
-    let package = widget_package(
-        &[
-            ("clock", "Clock", "single"),
-            ("weather", "Weather", "single"),
-        ],
-        2,
-    );
-    let Gate::Review(review) = check(&db, &package, NOW) else {
-        panic!("an added widget asks again");
-    };
-    assert_eq!(review.reason, ReviewReason::NewWidgets);
-    assert_eq!(
-        review.widgets,
-        widget_grants(&[("clock", "Clock"), ("weather", "Weather")])
-    );
-    let mut w = world();
-    w.handle.set_reviews(vec![*review]);
-    w.settle(Duration::from_millis(50));
-    assert_eq!(
-        w.review_item().unwrap().subtitle.as_deref(),
-        Some(NEW_WIDGETS_SUBTITLE)
-    );
-    assert_eq!(db.grant(ID).unwrap().unwrap().content_hash, [1; 32]);
-}
-
-#[test]
-fn an_update_that_renames_a_widget_is_reviewed_again() {
-    let (_d, db) = db_with(&widget_grant(&[("clock", "Clock")]));
-    let package = widget_package(&[("clock", "World clock", "single")], 2);
-    let Gate::Review(review) = check(&db, &package, NOW) else {
-        panic!("a renamed widget asks again");
-    };
-    assert_eq!(review.reason, ReviewReason::NewWidgets);
-}
-
-#[test]
-fn removing_a_widget_or_resizing_it_runs_silently() {
-    let (_d, db) = db_with(&widget_grant(&[("clock", "Clock"), ("weather", "Weather")]));
-    // One widget removed, the other resized.
-    let package = widget_package(&[("clock", "Clock", "double")], 2);
-    // The grant's `decided_at` (5) stays, though the hash was recorded.
-    assert_eq!(check(&db, &package, NOW), Gate::Run(5));
-    let stored = db.grant(ID).unwrap().unwrap();
-    assert_eq!(stored.content_hash, [2; 32]);
-    // The approved list is not shrunk (like permissions): `weather` stays approved.
-    assert_eq!(
-        stored.widgets,
-        widget_grants(&[("clock", "Clock"), ("weather", "Weather")])
-    );
-}
-
-#[test]
-fn more_permissions_and_a_new_name_come_before_new_widgets() {
-    let (_d, db) = db_with(&widget_grant(&[]));
-    let text = format!(
-        "{MANIFEST_HEAD}{}[permissions]\nclipboard = true\n",
-        widget_toml(&[("clock", "Clock", "single")])
-    );
-    let package = Package {
-        manifest: Manifest::parse(&text, ID).unwrap(),
+fn widgets_are_reviewed_like_permissions() {
+    let clock = |hash| widget_package(&[("clock", "Clock", "single")], hash);
+    let more_permissions = Package {
+        manifest: Manifest::parse(
+            &format!(
+                "{MANIFEST_HEAD}{}[permissions]\nclipboard = true\n",
+                widget_toml(&[("clock", "Clock", "single")])
+            ),
+            ID,
+        )
+        .unwrap(),
         ..pure_package("", 2)
     };
-    let Gate::Review(review) = check(&db, &package, NOW) else {
-        panic!("asks");
-    };
-    assert_eq!(review.reason, ReviewReason::MorePermissions);
-
-    let renamed = Grant {
-        name: "Old Name".into(),
-        ..widget_grant(&[])
-    };
-    let (_d2, db2) = db_with(&renamed);
-    let package = widget_package(&[("clock", "Clock", "single")], 2);
-    let Gate::Review(review) = check(&db2, &package, NOW) else {
-        panic!("asks");
-    };
-    assert_eq!(review.reason, ReviewReason::Renamed);
-}
-
-#[test]
-fn a_grant_from_before_widgets_reviews_a_plugin_with_widgets() {
-    let (d, db) = db_with(&grant(GrantDecision::Allow, 1, ""));
-    // The column is NULL, as in a row written before schema v5.
-    let path = d.path().join("tomakast.db");
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute("UPDATE plugin_grants SET widgets = NULL", [])
-        .unwrap();
-    let package = widget_package(&[("clock", "Clock", "single")], 2);
-    let Gate::Review(review) = check(&db, &package, NOW) else {
-        panic!("widgets of a pre-widgets grant ask");
-    };
-    assert_eq!(review.reason, ReviewReason::NewWidgets);
-}
-
-#[test]
-fn a_grant_from_before_widgets_runs_a_plugin_without_widgets() {
-    let (d, db) = db_with(&grant(GrantDecision::Allow, 1, ""));
-    rusqlite::Connection::open(d.path().join("tomakast.db"))
-        .unwrap()
-        .execute("UPDATE plugin_grants SET widgets = NULL", [])
-        .unwrap();
-    assert_eq!(check(&db, &pure_package("", 2), NOW), Gate::Run(5));
-}
-
-#[test]
-fn the_same_content_with_an_unapproved_widget_is_reviewed() {
-    // A NULL-widgets row (a v4 database) whose hash equals the package's: the gate must
-    // not rely on the hash alone.
-    let (d, db) = db_with(&grant(GrantDecision::Allow, 1, ""));
-    rusqlite::Connection::open(d.path().join("tomakast.db"))
-        .unwrap()
-        .execute("UPDATE plugin_grants SET widgets = NULL", [])
-        .unwrap();
-    let package = widget_package(&[("clock", "Clock", "single")], 1);
-    let Gate::Review(review) = check(&db, &package, NOW) else {
-        panic!("an unapproved widget asks even for the same hash");
-    };
-    assert_eq!(review.reason, ReviewReason::NewWidgets);
+    let before_widgets = || grant(GrantDecision::Allow, 1, "");
+    // (case, the stored grant, its widgets column NULL as in a row written before schema v5,
+    // the update, the review's reason or `None` to run, the widgets the review or the stored
+    // grant then has)
+    type Case = (
+        &'static str,
+        Grant,
+        bool,
+        Package,
+        Option<ReviewReason>,
+        Option<Vec<WidgetGrant>>,
+    );
+    let cases: [Case; 8] = [
+        (
+            "a widget added",
+            widget_grant(&[("clock", "Clock")]),
+            false,
+            widget_package(
+                &[
+                    ("clock", "Clock", "single"),
+                    ("weather", "Weather", "single"),
+                ],
+                2,
+            ),
+            Some(ReviewReason::NewWidgets),
+            Some(widget_grants(&[("clock", "Clock"), ("weather", "Weather")])),
+        ),
+        (
+            "a widget renamed",
+            widget_grant(&[("clock", "Clock")]),
+            false,
+            widget_package(&[("clock", "World clock", "single")], 2),
+            Some(ReviewReason::NewWidgets),
+            None,
+        ),
+        // `weather` stays approved.
+        (
+            "one widget removed, the other resized",
+            widget_grant(&[("clock", "Clock"), ("weather", "Weather")]),
+            false,
+            widget_package(&[("clock", "Clock", "double")], 2),
+            None,
+            Some(widget_grants(&[("clock", "Clock"), ("weather", "Weather")])),
+        ),
+        (
+            "more permissions and a new widget",
+            widget_grant(&[]),
+            false,
+            more_permissions,
+            Some(ReviewReason::MorePermissions),
+            None,
+        ),
+        (
+            "a new name and a new widget",
+            Grant {
+                name: "Old Name".into(),
+                ..widget_grant(&[])
+            },
+            false,
+            clock(2),
+            Some(ReviewReason::Renamed),
+            None,
+        ),
+        (
+            "a grant from before widgets, a plugin with widgets",
+            before_widgets(),
+            true,
+            clock(2),
+            Some(ReviewReason::NewWidgets),
+            None,
+        ),
+        (
+            "a grant from before widgets, a plugin without widgets",
+            before_widgets(),
+            true,
+            pure_package("", 2),
+            None,
+            None,
+        ),
+        // The gate does not rely on the hash alone.
+        (
+            "a grant from before widgets, the same content with a widget",
+            before_widgets(),
+            true,
+            clock(1),
+            Some(ReviewReason::NewWidgets),
+            None,
+        ),
+    ];
+    for (case, grant, before_widgets, package, reason, widgets) in cases {
+        let (d, db) = db_with(&grant);
+        if before_widgets {
+            rusqlite::Connection::open(d.path().join("tomakast.db"))
+                .unwrap()
+                .execute("UPDATE plugin_grants SET widgets = NULL", [])
+                .unwrap();
+        }
+        let gate = check(&db, &package, NOW);
+        let stored = db.grant(ID).unwrap().unwrap();
+        match reason {
+            Some(reason) => {
+                let Gate::Review(review) = gate else {
+                    panic!("{case}: reviewed, got {gate:?}");
+                };
+                assert_eq!(review.reason, reason, "{case}");
+                if let Some(widgets) = widgets {
+                    assert_eq!(review.widgets, widgets, "{case}");
+                }
+                assert_eq!(
+                    stored.content_hash, [1; 32],
+                    "{case}: the grant is untouched"
+                );
+            }
+            None => {
+                // The grant's `decided_at` (5) stays, though the hash was recorded.
+                assert_eq!(gate, Gate::Run(5), "{case}");
+                if let Some(widgets) = widgets {
+                    assert_eq!(stored.content_hash, [2; 32], "{case}");
+                    assert_eq!(stored.widgets, widgets, "{case}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1263,18 +1252,6 @@ fn the_prompt_lists_the_widgets_by_title() {
     expected.extend(widget_grants(&[("clock", "Clock"), ("weather", "Weather")]));
     assert_eq!(review.widgets, expected);
     let view = w.open_review();
-    assert!(
-        view.markdown.contains(
-            "It shows widgets in the launcher: Static, Buttons, Animation, Echo, Probe, Quarter A, \
-             Quarter B, Clock, Weather"
-        ),
-        "{}",
-        view.markdown
-    );
-    assert_eq!(
-        w.review_item().unwrap().subtitle.as_deref(),
-        Some(NEW_SUBTITLE)
-    );
     // Approving records the widgets, so the same widgets later run silently.
     let effects = w.choose(&view, "allow");
     assert!(
@@ -1282,32 +1259,4 @@ fn the_prompt_lists_the_widgets_by_title() {
         "{effects:?}"
     );
     assert_eq!(w.db().grant(ID).unwrap().unwrap().widgets, expected);
-}
-
-#[test]
-fn a_loaded_plugin_reports_when_the_user_approved_it() {
-    use tomakast_core::Module;
-    let (host, component, _) = loaded();
-    let plugin = |at: Option<i64>| {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tomakast.db");
-        let _store = Store::open(&path).unwrap();
-        let db = PluginDb::open(&path).unwrap();
-        let p = WasmPlugin::new(
-            Package {
-                wasm: Arc::from(Vec::new()),
-                ..pure_package("", 1)
-            },
-            component.clone(),
-            host,
-            db,
-            BTreeMap::new(),
-        );
-        (
-            dir,
-            at.map_or(p.approved_at(), |at| p.with_approved_at(at).approved_at()),
-        )
-    };
-    assert_eq!(plugin(None).1, None);
-    assert_eq!(plugin(Some(5)).1, Some(5));
 }

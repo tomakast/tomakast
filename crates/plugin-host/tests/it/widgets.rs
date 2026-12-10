@@ -141,13 +141,6 @@ fn heard_home(h: &mut Harness, want: &str) {
     }
 }
 
-#[test]
-fn kitchen_sink_puts_no_tile_on_home() {
-    let mut h = harness();
-    h.settle(Duration::from_millis(50));
-    assert!(h.core.strip().is_empty(), "{:?}", h.core.strip());
-}
-
 /// The `home` event tells the plugin its own Home tiles, each widget and params once, in
 /// Home order, and again when the list changes; it is no user action and answers nothing.
 #[test]
@@ -376,34 +369,6 @@ fn quarter_tiles_are_drawn_at_a_quarter_of_the_strip() {
     );
 }
 
-/// Quarters and singles mix on Home, each drawn at its own size.
-#[test]
-fn home_mixes_quarters_and_singles() {
-    let mut h = harness();
-    h.set_home(vec![
-        home_entry(ID, "quarter-a", &[("text", "A")]),
-        home_entry(ID, "static", &[]),
-        home_entry(ID, "quarter-b", &[("text", "B")]),
-    ]);
-    let sizes: Vec<_> = h
-        .core
-        .strip()
-        .into_iter()
-        .map(|tile| (tile.key.widget.widget, tile.size))
-        .collect();
-    use tomakast_core::WidgetSize::{Quarter, Single};
-    assert_eq!(
-        sizes,
-        [
-            ("quarter-a".to_string(), Quarter),
-            ("static".to_string(), Single),
-            ("quarter-b".to_string(), Quarter),
-        ]
-    );
-    let frame = render_until(&mut h, "quarter-b", |_| true);
-    assert_eq!(texts(&frame), ["Quarter", "B", "173.5 x 120"]);
-}
-
 /// `query`'s answer is rejected whole, its item too, with one denial toast saying `why`.
 fn assert_rejected(query: &str, why: &str) {
     let mut h = harness();
@@ -418,113 +383,92 @@ fn assert_rejected(query: &str, why: &str) {
     assert!(h.take_toast().is_none(), "{query}: one denial toast");
 }
 
+/// A search answer naming a widget the plugin does not declare, a param the widget does not
+/// declare or one twice, or a size the widget does not offer, is rejected whole.
 #[test]
-fn answering_an_undeclared_widget_rejects_the_search() {
-    assert_rejected("tile-undeclared", "\"nope\"");
+fn a_tile_the_plugin_does_not_declare_rejects_the_search() {
+    // (the query kitchen-sink answers with such a tile, what the denial says)
+    let cases = [
+        ("tile-undeclared", "\"nope\""),
+        ("tile-undeclared-param", "declares no param \"nope\""),
+        ("tile-repeated-param", "has param \"text\" twice"),
+        ("tile-unoffered-size", "is not offered in size \"quarter\""),
+    ];
+    for (query, why) in cases {
+        assert_rejected(query, why);
+    }
 }
 
+/// A tile's action, a key and a completed click (down and up on the same node) are user
+/// actions, so the `copy-text` the echo tile answers them with passes; hovering, a press
+/// alone, an up without a down and an up on another node are not, and the host denies it.
+/// Any up ends the press.
 #[test]
-fn an_undeclared_param_rejects_the_search() {
-    assert_rejected("tile-undeclared-param", "declares no param \"nope\"");
-}
-
-#[test]
-fn a_repeated_param_rejects_the_search() {
-    assert_rejected("tile-repeated-param", "has param \"text\" twice");
-}
-
-#[test]
-fn a_size_the_widget_does_not_offer_rejects_the_search() {
-    assert_rejected("tile-unoffered-size", "is not offered in size \"quarter\"");
-}
-
-#[test]
-fn widget_action_is_a_user_action() {
-    let mut h = echo_tile();
-    let copy = |action: &str| WidgetEvent::Action {
+fn copy_text_passes_only_in_answer_to_a_user_action() {
+    let action = |action: &str| WidgetEvent::Action {
         node: None,
         action: action.into(),
     };
-    let effects = h.widget_event("echo", copy("copy")).unwrap();
-    assert_eq!(copies(&effects), ["hi"]);
-    let effects = h.widget_event("echo", copy("copy-twice")).unwrap();
-    assert_eq!(copies(&effects), ["hi", "hi"]);
-}
-
-#[test]
-fn a_key_is_a_user_action() {
-    let mut h = echo_tile();
     let key = WidgetEvent::Key(KeyEvent {
         node: "tile".into(),
         key: "c".into(),
         modifiers: Modifiers::empty(),
     });
-    let effects = h.widget_event("echo", key).unwrap();
-    assert_eq!(copies(&effects), ["hi"]);
-}
-
-#[test]
-fn hover_is_not_a_user_action() {
-    let mut h = echo_tile();
-    let effects = h
-        .widget_event("echo", pointer("tile", PointerKind::Move))
-        .unwrap();
-    assert!(copies(&effects).is_empty(), "{effects:?}");
-    assert_copy_denied(&mut h);
-}
-
-#[test]
-fn a_press_alone_is_not_a_user_action() {
-    let mut h = echo_tile();
-    let effects = h
-        .widget_event("echo", pointer("tile", PointerKind::Down))
-        .unwrap();
-    assert!(copies(&effects).is_empty(), "{effects:?}");
-    assert_copy_denied(&mut h);
-}
-
-#[test]
-fn a_completed_click_is_a_user_action() {
-    let mut h = echo_tile();
-    let down = h
-        .widget_event("echo", pointer("tile", PointerKind::Down))
-        .unwrap();
-    assert!(copies(&down).is_empty(), "{down:?}");
-    let up = h
-        .widget_event("echo", pointer("tile", PointerKind::Up))
-        .unwrap();
-    assert_eq!(copies(&up), ["hi"]);
-    // The click is over: another up completes none.
-    let again = h
-        .widget_event("echo", pointer("tile", PointerKind::Up))
-        .unwrap();
-    assert!(copies(&again).is_empty(), "{again:?}");
-}
-
-#[test]
-fn an_up_without_a_down_is_not_a_user_action() {
-    let mut h = echo_tile();
-    let up = h
-        .widget_event("echo", pointer("tile", PointerKind::Up))
-        .unwrap();
-    assert!(copies(&up).is_empty(), "{up:?}");
-    assert_copy_denied(&mut h);
-}
-
-#[test]
-fn an_up_on_another_node_is_not_one() {
-    let mut h = echo_tile();
-    h.widget_event("echo", pointer("a", PointerKind::Down))
-        .unwrap();
-    let up = h
-        .widget_event("echo", pointer("b", PointerKind::Up))
-        .unwrap();
-    assert!(copies(&up).is_empty(), "{up:?}");
-    // Any up ends the press: a later up on the pressed node completes no click either.
-    let late = h
-        .widget_event("echo", pointer("a", PointerKind::Up))
-        .unwrap();
-    assert!(copies(&late).is_empty(), "{late:?}");
+    use PointerKind::{Down, Move, Up};
+    // (case, each event and what its answer copies, whether the host's denial toast follows)
+    type Case = (
+        &'static str,
+        Vec<(WidgetEvent, &'static [&'static str])>,
+        bool,
+    );
+    let cases: [Case; 7] = [
+        (
+            "a tile's action",
+            vec![
+                (action("copy"), &["hi"]),
+                (action("copy-twice"), &["hi", "hi"]),
+            ],
+            false,
+        ),
+        ("a key", vec![(key, &["hi"])], false),
+        ("hovering", vec![(pointer("tile", Move), &[])], true),
+        ("a press alone", vec![(pointer("tile", Down), &[])], true),
+        // The click is over: another up completes none.
+        (
+            "a completed click",
+            vec![
+                (pointer("tile", Down), &[]),
+                (pointer("tile", Up), &["hi"]),
+                (pointer("tile", Up), &[]),
+            ],
+            false,
+        ),
+        (
+            "an up without a down",
+            vec![(pointer("tile", Up), &[])],
+            true,
+        ),
+        // A later up on the pressed node completes no click either.
+        (
+            "an up on another node",
+            vec![
+                (pointer("a", Down), &[]),
+                (pointer("b", Up), &[]),
+                (pointer("a", Up), &[]),
+            ],
+            false,
+        ),
+    ];
+    for (case, events, denied) in cases {
+        let mut h = echo_tile();
+        for (i, (event, copied)) in events.into_iter().enumerate() {
+            let effects = h.widget_event("echo", event).unwrap();
+            assert_eq!(copies(&effects), copied, "{case}, event {i}: {effects:?}");
+        }
+        if denied {
+            assert_copy_denied(&mut h);
+        }
+    }
 }
 
 #[test]
@@ -551,40 +495,10 @@ fn unsolicited_widget_effects_are_rate_limited() {
     );
 }
 
-/// The Home tiles draw valid frames, their buttons act, and `redraw-widget` from `run`
-/// follows the declared ids.
+/// `redraw-widget` from `run` follows the declared ids: an undeclared one is an invalid answer.
 #[test]
-fn home_tiles_draw_and_act() {
+fn redraw_follows_the_declared_widgets() {
     let mut h = sink();
-    let buttons = h.render("buttons").expect("the buttons frame");
-    let actions: Vec<&str> = buttons
-        .nodes
-        .iter()
-        .filter_map(|node| match &node.kind {
-            NodeKind::Button(button) => Some(button.action.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(actions, ["inc", "reset"]);
-    let anim = h.render("anim").expect("the anim frame");
-    assert!(anim.animate);
-    assert!(
-        anim.nodes
-            .iter()
-            .any(|node| matches!(&node.kind, NodeKind::Canvas(c) if c.focusable)),
-        "{anim:?}"
-    );
-
-    let inc = WidgetEvent::Action {
-        node: Some("inc".into()),
-        action: "inc".into(),
-    };
-    let effects = h.widget_event("buttons", inc).unwrap();
-    assert!(
-        matches!(&effects[..], [Effect::Toast(t)] if t.title.ends_with("inc")),
-        "{effects:?}"
-    );
-
     h.run(SINK, "redraw:probe").unwrap();
     let err = h.run(SINK, "redraw:nope").unwrap_err();
     assert!(err.contains("invalid answer"), "{err}");

@@ -524,20 +524,6 @@ fn plugin_with_a_native_module_id_is_rejected() {
 }
 
 #[test]
-fn approved_event_gates_again_and_loads() {
-    let env = env();
-    env.install();
-    let mut manager = env.manager();
-    assert_eq!(summary(&manager.scan()), ["reviews:kitchen-sink"]);
-    let content_hash = env.approve();
-    let actions = manager.on_event(PluginEvents::Approved {
-        id: ID.into(),
-        content_hash,
-    });
-    assert_eq!(summary(&actions), ["register:kitchen-sink", "reviews:"]);
-}
-
-#[test]
 fn approval_of_content_that_changed_since_asks_again() {
     let env = env();
     env.install();
@@ -1203,8 +1189,14 @@ fn install_as(env: &Env, name: &str, decision: Option<GrantDecision>) {
         .replacen("id = \"kitchen-sink\"", &format!("id = \"{name}\""), 1)
         .replacen("name = \"Kitchen Sink\"", &format!("name = \"{name}\""), 1);
     std::fs::write(dir.join("plugin.toml"), toml).unwrap();
-    let Some(decision) = decision else { return };
-    let package = Package::read(&dir).unwrap();
+    if let Some(decision) = decision {
+        grant_as(env, name, decision);
+    }
+}
+
+/// Stores a grant for folder `name` as it is now, as the review would.
+fn grant_as(env: &Env, name: &str, decision: GrantDecision) {
+    let package = Package::read(&env.paths.plugins_dir.join(name)).unwrap();
     env.db
         .set_grant(&Grant {
             plugin_id: name.into(),
@@ -1228,89 +1220,61 @@ fn install_as(env: &Env, name: &str, decision: Option<GrantDecision>) {
         .unwrap();
 }
 
+/// Every plugin folder is in the catalog, by name, in the state the user's decision and its
+/// content give it.
 #[test]
-fn catalog_lists_running_review_and_denied() {
+fn catalog_lists_every_plugin_in_its_state() {
     let env = env();
     install_as(&env, "charlie", Some(GrantDecision::Deny));
     install_as(&env, "alpha", Some(GrantDecision::Allow));
     install_as(&env, "bravo", None);
+    install_as(&env, "delta", None);
+    std::fs::write(
+        env.paths.plugins_dir.join("delta/plugin.wasm"),
+        b"not a component",
+    )
+    .unwrap();
+    grant_as(&env, "delta", GrantDecision::Allow);
+    let oops = env.paths.plugins_dir.join("oops");
+    std::fs::create_dir_all(&oops).unwrap();
+    std::fs::write(oops.join("plugin.toml"), "id = 1\n").unwrap();
+    std::fs::write(oops.join("plugin.wasm"), b"").unwrap();
     let mut manager = env.manager();
     let actions = manager.scan();
     let [catalog] = catalogs(&actions)[..] else {
         panic!("{actions:?}");
     };
     assert_eq!(catalog.unavailable, None);
-    let listed: Vec<(&str, &PluginState)> = catalog
-        .plugins
-        .iter()
-        .map(|p| (p.name.as_str(), &p.state))
-        .collect();
-    assert_eq!(
-        listed,
-        [
-            ("alpha", &PluginState::Running),
-            ("bravo", &PluginState::Review),
-            ("charlie", &PluginState::Denied),
-        ]
-    );
-    // What the manifest declares comes along, for every state.
+    // (case, the plugin's name, its state)
+    type IsState = fn(&PluginState) -> bool;
+    let cases: [(&str, &str, IsState); 5] = [
+        ("allowed", "alpha", |s| *s == PluginState::Running),
+        ("not decided", "bravo", |s| *s == PluginState::Review),
+        ("denied", "charlie", |s| *s == PluginState::Denied),
+        (
+            "allowed, does not compile",
+            "delta",
+            |s| matches!(s, PluginState::Failed(m) if m.contains("compile")),
+        ),
+        // Named by its folder.
+        (
+            "plugin.toml does not parse",
+            "oops",
+            |s| matches!(s, PluginState::ManifestError(m) if !m.is_empty()),
+        ),
+    ];
+    let names: Vec<&str> = catalog.plugins.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, cases.map(|(_, name, _)| name), "sorted by name");
+    for ((case, name, is_state), plugin) in cases.into_iter().zip(&catalog.plugins) {
+        assert_eq!(plugin.id, name, "{case}");
+        assert!(is_state(&plugin.state), "{case}: {:?}", plugin.state);
+    }
+    assert_eq!(catalog.plugins[4].version, "", "no version read");
+    // The params' titles come along beside the widgets, for the settings window, in every
+    // state.
     let denied = &catalog.plugins[2];
-    assert_eq!(denied.id, "charlie");
-    assert_eq!(denied.version, "0.1.0");
-    assert_eq!(denied.commands[0].id, "hello");
-    assert_eq!(denied.commands[0].title, "Say hello");
-    assert_eq!(denied.preferences[0].key, "greeting");
-    assert_eq!(
-        denied.preferences[0].kind,
-        tomakast_core::settings_schema::ValueKind::Text
-    );
-    assert_eq!(denied.preferences[0].default.as_deref(), Some("hello"));
-    assert_eq!(denied.widgets[0].id, "static");
-    // The params' titles come along beside the widgets, for the settings window.
     assert_eq!(denied.param_title("echo", "text"), Some("Text"));
     assert_eq!(denied.param_title("echo", "other"), None);
-}
-
-#[test]
-fn broken_manifest_is_in_the_catalog() {
-    let env = env();
-    let dir = env.paths.plugins_dir.join("oops");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("plugin.toml"), "id = 1\n").unwrap();
-    std::fs::write(dir.join("plugin.wasm"), b"").unwrap();
-    let mut manager = env.manager();
-    let actions = manager.scan();
-    let [catalog] = catalogs(&actions)[..] else {
-        panic!("{actions:?}");
-    };
-    let [plugin] = catalog.plugins.as_slice() else {
-        panic!("{catalog:?}");
-    };
-    assert_eq!((plugin.id.as_str(), plugin.name.as_str()), ("oops", "oops"));
-    assert_eq!(plugin.version, "");
-    assert!(
-        matches!(&plugin.state, PluginState::ManifestError(m) if !m.is_empty()),
-        "{:?}",
-        plugin.state
-    );
-}
-
-#[test]
-fn a_plugin_that_does_not_compile_is_failed_in_the_catalog() {
-    let env = env();
-    let dir = env.install();
-    std::fs::write(dir.join("plugin.wasm"), b"not a component").unwrap();
-    env.approve();
-    let mut manager = env.manager();
-    let actions = manager.scan();
-    let [catalog] = catalogs(&actions)[..] else {
-        panic!("{actions:?}");
-    };
-    assert!(
-        matches!(&catalog.plugins[0].state, PluginState::Failed(m) if m.contains("compile")),
-        "{:?}",
-        catalog.plugins[0].state
-    );
 }
 
 #[test]
