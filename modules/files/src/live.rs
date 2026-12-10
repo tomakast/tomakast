@@ -63,6 +63,8 @@ pub(crate) struct Options {
     pub poll_every: Duration,
     /// A batch of watcher events is applied once none has come for this long.
     pub debounce: Duration,
+    /// See `READERS_TURN`.
+    pub readers_turn: Duration,
     /// Builds a fresh index (a test may hold it back to look at the old one meanwhile).
     pub walk: Box<dyn Fn(&Rules) -> FileIndex + Send>,
     /// Called once, on the thread, right after the first index is in place: the snapshot
@@ -73,6 +75,9 @@ pub(crate) struct Options {
     /// Pretends the system has watches for only this many folders.
     #[cfg(test)]
     pub fake_watch_limit: Option<usize>,
+    /// Called with each chunk's number of a large insert while it holds the write lock.
+    #[cfg(test)]
+    pub in_chunk: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 impl Default for Options {
@@ -83,11 +88,14 @@ impl Default for Options {
             rewalk_every: Duration::from_secs(30 * 60),
             poll_every: Duration::from_secs(30 * 60),
             debounce: Duration::from_millis(200),
+            readers_turn: READERS_TURN,
             walk: Box::new(FileIndex::walk),
             on_first_walk: None,
             snapshot: None,
             #[cfg(test)]
             fake_watch_limit: None,
+            #[cfg(test)]
+            in_chunk: None,
         }
     }
 }
@@ -702,9 +710,14 @@ impl Worker {
                     self.write().remove(path);
                 }
                 Upsert::Insert(found) => {
-                    for chunk in found.chunks(INSERT_CHUNK) {
+                    for (_n, chunk) in found.chunks(INSERT_CHUNK).enumerate() {
                         self.let_readers_in();
-                        self.write().insert_found(chunk);
+                        let mut index = self.write();
+                        #[cfg(test)]
+                        if let Some(hook) = &self.opts.in_chunk {
+                            hook(_n);
+                        }
+                        index.insert_found(chunk);
                     }
                 }
             }
@@ -828,7 +841,7 @@ impl Worker {
 
     /// Waits (briefly) until the searches that asked for the index meanwhile have it.
     fn let_readers_in(&self) {
-        let until = Instant::now() + READERS_TURN;
+        let until = Instant::now() + self.opts.readers_turn;
         while self.waiting.load(Ordering::SeqCst) > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_micros(50));
         }
@@ -1660,51 +1673,51 @@ mod tests {
 
     #[test]
     fn big_new_folder_does_not_block_readers() {
-        const FILES: usize = 20_000;
+        // Five write locks of `INSERT_CHUNK` entries.
+        const FILES: usize = 300;
         let env = Env::new();
         touch(&env.path("seed.txt"));
         // Made outside the home folder, then moved in at once.
         let staging = env.home.parent().unwrap().join("staging");
         for i in 0..FILES {
-            touch(&staging.join(format!("d{}/file-{i}.txt", i % 100)));
+            touch(&staging.join(format!("d{}/file-{i}.txt", i % 3)));
         }
-        let live = env.start(test_options());
+        let (holding_tx, holding) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel::<()>();
+        let (holding_tx, go_rx) = (Mutex::new(holding_tx), Mutex::new(go_rx));
+        let live = env.start(Options {
+            // Whatever the machine's load, a waiting read is let in before the next chunk.
+            readers_turn: PATIENCE,
+            // The second chunk of the insert waits, under its write lock, for the test.
+            in_chunk: Some(Box::new(move |n| {
+                if n == 1 {
+                    let _ = holding_tx.lock().unwrap().send(());
+                    let _ = go_rx.lock().unwrap().recv_timeout(PATIENCE);
+                }
+            })),
+            ..test_options()
+        });
         wait_for("first walk", || has(&live, &env.path("seed.txt")));
         let before = live.read(|i| i.len());
 
-        let done = Arc::new(AtomicBool::new(false));
-        let reader = std::thread::spawn({
-            let (live, done) = (live.clone(), done.clone());
-            move || {
-                let mut waits = Vec::new();
-                while !done.load(Ordering::SeqCst) {
-                    let asked = Instant::now();
-                    waits.push(live.read(|_| asked.elapsed()));
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                waits
-            }
-        });
         fs::rename(&staging, env.path("big")).unwrap();
-        // The folder, its 100 subfolders and the files.
-        let want = before + 1 + 100 + FILES;
+        holding
+            .recv_timeout(PATIENCE)
+            .expect("the insert took a second write lock");
+        // A search comes while the second chunk goes in.
+        let reader = std::thread::spawn({
+            let live = live.clone();
+            move || live.read(|i| i.len())
+        });
+        wait_for("the search waiting", || {
+            live.waiting.load(Ordering::SeqCst) == 1
+        });
+        go.send(()).unwrap();
+        // It gets the index after that chunk, before the next one.
+        assert_eq!(reader.join().unwrap(), before + 2 * INSERT_CHUNK);
+        // The folder, its 3 subfolders and the files.
+        let want = before + 1 + 3 + FILES;
         wait_for("all of big indexed", || live.read(|i| i.len()) == want);
-        done.store(true, Ordering::SeqCst);
-        let mut waits = reader.join().unwrap();
-        waits.sort_unstable();
-        let slow = waits
-            .iter()
-            .filter(|w| **w >= Duration::from_millis(50))
-            .count();
-        let worst = waits.last().copied().unwrap_or_default();
-        // A read held up for the whole insert waits hundreds of milliseconds. One slow read
-        // is let pass: on a machine loaded far past its cores, either thread can be taken off
-        // the CPU for that long, lock or not.
-        assert!(
-            slow <= 1 && worst < Duration::from_millis(200),
-            "{slow} of {} reads waited 50 ms or more, the longest {worst:?}",
-            waits.len()
-        );
     }
 
     #[test]
