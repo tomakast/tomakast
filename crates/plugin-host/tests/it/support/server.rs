@@ -91,6 +91,12 @@ fn serve(stream: TcpStream, port: u16) {
             format!("location: http://127.0.0.1:{port}/echo\r\n"),
             Vec::new(),
         ),
+        "/see-other" => ("303 See Other", "location: /echo\r\n".into(), Vec::new()),
+        "/temporary" => (
+            "307 Temporary Redirect",
+            "location: /echo\r\n".into(),
+            Vec::new(),
+        ),
         "/hello" => ("200 OK", "x-test: yes\r\n".into(), b"hello".to_vec()),
         "/redirect-in" => ("302 Found", "location: /hello\r\n".into(), Vec::new()),
         "/redirect-out" => (

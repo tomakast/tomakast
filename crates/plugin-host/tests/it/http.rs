@@ -208,6 +208,26 @@ fn cross_origin_redirect_drops_credentials() {
     assert!(echo.contains("cookie: session=1"), "{echo}");
 }
 
+/// Finding 3: a POST redirected with 303 arrives as a GET without its body; 307 keeps both.
+#[test]
+fn see_other_turns_a_post_into_a_bodyless_get() {
+    let server = Server::start();
+    let mut h = harness_with(allow_localhost, BTreeMap::new());
+    let post = |path: &str| {
+        let url = server.url("localhost", path);
+        format!("POST {url}|content-type=text/plain|body=hello")
+    };
+    assert_eq!(send(&mut h, &post("/see-other")), "Ok(1)");
+    let echo = done(&mut h)["body"].clone();
+    assert!(echo.starts_with("method=GET\nbody=0\n"), "{echo}");
+    assert!(!echo.contains("content-type"), "{echo}");
+
+    assert_eq!(send(&mut h, &post("/temporary")), "Ok(2)");
+    let echo = done(&mut h)["body"].clone();
+    assert!(echo.starts_with("method=POST\nbody=5\n"), "{echo}");
+    assert!(echo.contains("content-type: text/plain"), "{echo}");
+}
+
 #[test]
 fn a_test_responder_answers_only_allowed_requests() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
