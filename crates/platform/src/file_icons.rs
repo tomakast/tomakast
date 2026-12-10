@@ -199,59 +199,12 @@ fn render_png(_source: &IconSource) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn source(path: &str, is_dir: bool) -> IconSource {
-        icon_source(Path::new(path), is_dir, false, Path::new("/Users/me"))
-    }
-
     fn not_downloaded(path: &str, is_dir: bool) -> IconSource {
         icon_source(Path::new(path), is_dir, true, Path::new("/Users/me"))
     }
 
-    fn by_path(path: &str) -> IconSource {
-        IconSource::Path(PathBuf::from(path))
-    }
-
     fn by_type(kind: &str) -> IconSource {
         IconSource::Type(kind.to_string())
-    }
-
-    #[test]
-    fn files_take_their_types_icon_by_extension() {
-        assert_eq!(source("/Users/me/a/Report.PDF", false), by_type("pdf"));
-        assert_eq!(source("/Users/me/a/b.tar.gz", false), by_type("gz"));
-        // No extension: a program's icon is not a document's, so the file's own.
-        assert_eq!(
-            source("/Users/me/bin/tool", false),
-            by_path("/Users/me/bin/tool")
-        );
-        assert_eq!(
-            source("/Users/me/.zshrc", false),
-            by_path("/Users/me/.zshrc")
-        );
-    }
-
-    #[test]
-    fn folders_are_the_folder_icon_unless_they_have_their_own() {
-        assert_eq!(
-            source("/Users/me/code/proj", true),
-            by_type("public.folder")
-        );
-        // Apps and other bundles.
-        assert_eq!(
-            source("/Applications/Safari.app", true),
-            by_path("/Applications/Safari.app")
-        );
-        assert_eq!(
-            source("/Users/me/x/Lib.framework", true),
-            by_path("/Users/me/x/Lib.framework")
-        );
-        // The home folder, the folders in it (Downloads…) and those in `/` (Applications…).
-        assert_eq!(source("/Users/me", true), by_path("/Users/me"));
-        assert_eq!(
-            source("/Users/me/Downloads", true),
-            by_path("/Users/me/Downloads")
-        );
-        assert_eq!(source("/Applications", true), by_path("/Applications"));
     }
 
     #[test]

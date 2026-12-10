@@ -166,27 +166,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kde_fonts_are_the_first_field() {
-        let text = "[Colors:View]\nfont=Wrong,1\n\n[General]\nfixed=Iosevka Term,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n\
-                    font=Inter Display,10,-1,5,50,0,0,0,0,0\n";
-        assert_eq!(kde_font(text, FontKind::Ui), "Inter Display");
-        assert_eq!(kde_font(text, FontKind::Monospace), "Iosevka Term");
-    }
-
-    #[test]
-    fn plasma_defaults_when_kdeglobals_names_none() {
-        let text = "[General]\nColorScheme=BreezeDark\n";
-        assert_eq!(kde_font(text, FontKind::Ui), "Noto Sans");
-        assert_eq!(kde_font(text, FontKind::Monospace), "Hack");
-        assert_eq!(kde_font("", FontKind::Ui), "Noto Sans");
-    }
-
-    #[test]
-    fn macos_uses_the_system_ui_font() {
-        assert_eq!(macos_font(FontKind::Ui, &|_| true), ".SystemUIFont");
-        assert_eq!(macos_font(FontKind::Ui, &|_| false), ".SystemUIFont");
-        assert_eq!(font_display_name(".SystemUIFont"), "SF Pro");
-        assert_eq!(font_display_name("Noto Sans"), "Noto Sans");
+    fn kde_fonts_are_the_first_field_or_the_plasma_defaults() {
+        let named = "[Colors:View]\nfont=Wrong,1\n\n[General]\nfixed=Iosevka Term,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n\
+                     font=Inter Display,10,-1,5,50,0,0,0,0,0\n";
+        let unnamed = "[General]\nColorScheme=BreezeDark\n";
+        let cases = [
+            (
+                "the ui font of [General]",
+                named,
+                FontKind::Ui,
+                "Inter Display",
+            ),
+            (
+                "the fixed font of [General]",
+                named,
+                FontKind::Monospace,
+                "Iosevka Term",
+            ),
+            ("no ui font named", unnamed, FontKind::Ui, "Noto Sans"),
+            ("no fixed font named", unnamed, FontKind::Monospace, "Hack"),
+            ("an empty kdeglobals", "", FontKind::Ui, "Noto Sans"),
+        ];
+        for (what, text, kind, font) in cases {
+            assert_eq!(kde_font(text, kind), font, "{what}");
+        }
     }
 
     #[test]

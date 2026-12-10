@@ -115,12 +115,13 @@ mod tests {
     use super::file_uri;
 
     #[test]
-    fn file_uri_escapes_spaces() {
-        assert_eq!(file_uri(Path::new("/a b/c.toml")), "file:///a%20b/c.toml");
-    }
-
-    #[test]
-    fn file_uri_escapes_non_ascii_bytes() {
-        assert_eq!(file_uri(Path::new("/é")), "file:///%C3%A9");
+    fn file_uri_escapes_what_a_uri_cannot_carry() {
+        let cases = [
+            ("a space", "/a b/c.toml", "file:///a%20b/c.toml"),
+            ("non-ascii bytes", "/é", "file:///%C3%A9"),
+        ];
+        for (what, path, uri) in cases {
+            assert_eq!(file_uri(Path::new(path)), uri, "{what}");
+        }
     }
 }

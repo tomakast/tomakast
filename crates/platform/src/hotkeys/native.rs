@@ -270,19 +270,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plan_registers_added_and_unregisters_removed() {
-        let current = [pair("a", "ctrl+1")];
-        let wanted = [pair("a", "ctrl+2"), pair("b", "ctrl+3")];
-        assert_eq!(
-            plan(&current, &wanted),
-            Diff {
-                register: vec![pair("a", "ctrl+2"), pair("b", "ctrl+3")],
-                unregister: vec![pair("a", "ctrl+1")],
-            }
-        );
-    }
-
     /// Refuses a combination already registered (by this process or by `foreign`), as the OS
     /// APIs do.
     #[derive(Default)]

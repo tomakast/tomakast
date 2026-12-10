@@ -84,51 +84,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_when_keys_are_missing() {
-        assert_eq!(
-            kwin_buttons("[org.kde.kdecoration2]\n"),
-            (vec![], vec![Min, Max, Close])
-        );
-        assert_eq!(kwin_buttons(""), (vec![], vec![Min, Max, Close]));
-    }
-
-    #[test]
-    fn only_right_set() {
-        assert_eq!(
-            kwin_buttons("[org.kde.kdecoration2]\nButtonsOnRight=HIAX\n"),
-            (vec![], vec![Min, Max, Close])
-        );
-    }
-
-    #[test]
-    fn left_side_close() {
-        assert_eq!(
-            kwin_buttons("[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n"),
-            (vec![Close, Min, Max], vec![])
-        );
-    }
-
-    #[test]
-    fn unknown_letters_dropped() {
-        assert_eq!(
-            kwin_buttons("[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight=MSBFHLIAX\n"),
-            (vec![], vec![Min, Max, Close])
-        );
-    }
-
-    #[test]
-    fn duplicates_dropped() {
-        // Close set on the left leaves the default right side without it.
-        assert_eq!(
-            kwin_buttons("[org.kde.kdecoration2]\nButtonsOnLeft=XX\n"),
-            (vec![Close], vec![Min, Max])
-        );
-    }
-
-    #[test]
-    fn other_groups_ignored() {
-        let text = "[Windows]\nButtonsOnLeft=X\n\n[org.kde.kdecoration2]\n BorderSize = Normal \n \
-                    ButtonsOnLeft = I \n[Plugins]\nButtonsOnRight=X\n";
-        assert_eq!(kwin_buttons(text), (vec![Min], vec![Max, Close]));
+    fn kwin_buttons_are_read_from_the_decoration_group() {
+        let cases = [
+            (
+                "the group without the keys",
+                "[org.kde.kdecoration2]\n",
+                (vec![], vec![Min, Max, Close]),
+            ),
+            ("no group at all", "", (vec![], vec![Min, Max, Close])),
+            (
+                "only the right side set",
+                "[org.kde.kdecoration2]\nButtonsOnRight=HIAX\n",
+                (vec![], vec![Min, Max, Close]),
+            ),
+            (
+                "close on the left",
+                "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n",
+                (vec![Close, Min, Max], vec![]),
+            ),
+            (
+                "unknown letters",
+                "[org.kde.kdecoration2]\nButtonsOnLeft=\nButtonsOnRight=MSBFHLIAX\n",
+                (vec![], vec![Min, Max, Close]),
+            ),
+            (
+                // Close set on the left leaves the default right side without it.
+                "a button placed twice",
+                "[org.kde.kdecoration2]\nButtonsOnLeft=XX\n",
+                (vec![Close], vec![Min, Max]),
+            ),
+            (
+                "keys of other groups",
+                "[Windows]\nButtonsOnLeft=X\n\n[org.kde.kdecoration2]\n BorderSize = Normal \n \
+                 ButtonsOnLeft = I \n[Plugins]\nButtonsOnRight=X\n",
+                (vec![Min], vec![Max, Close]),
+            ),
+        ];
+        for (what, text, buttons) in cases {
+            assert_eq!(kwin_buttons(text), buttons, "{what}");
+        }
     }
 }
