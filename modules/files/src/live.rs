@@ -710,13 +710,10 @@ impl Worker {
                     self.write().remove(path);
                 }
                 Upsert::Insert(found) => {
-                    for (_n, chunk) in found.chunks(INSERT_CHUNK).enumerate() {
+                    for (n, chunk) in found.chunks(INSERT_CHUNK).enumerate() {
                         self.let_readers_in();
                         let mut index = self.write();
-                        #[cfg(test)]
-                        if let Some(hook) = &self.opts.in_chunk {
-                            hook(_n);
-                        }
+                        self.in_chunk(n);
                         index.insert_found(chunk);
                     }
                 }
@@ -837,6 +834,14 @@ impl Worker {
             self.seen.lock().unwrap().watchers += 1;
         }
         folder_watcher(self.tx.clone())
+    }
+
+    /// Chunk `n` of an insert is going in: the tests' hook, if any, runs under the write lock.
+    fn in_chunk(&self, _n: usize) {
+        #[cfg(test)]
+        if let Some(hook) = &self.opts.in_chunk {
+            hook(_n);
+        }
     }
 
     /// Waits (briefly) until the searches that asked for the index meanwhile have it.
