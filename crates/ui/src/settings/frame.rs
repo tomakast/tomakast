@@ -999,6 +999,8 @@ mod tests {
             (Platform::MacOs, "", ControlStyle::None),
             (Platform::Windows, "KDE", Windows),
             (Platform::Linux, "KDE", Breeze),
+            // KDE wins over a GTK desktop in the same list.
+            (Platform::Linux, "GNOME:KDE", Breeze),
             (Platform::Linux, "Hyprland", Breeze),
             (Platform::Linux, "", Breeze),
             (Platform::Linux, "ubuntu:GNOME", Adwaita),
