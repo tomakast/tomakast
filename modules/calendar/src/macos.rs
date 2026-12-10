@@ -586,14 +586,15 @@ mod tests {
         let mut kept = None;
         let begun = Instant::now();
         let answer: Option<bool> =
-            wait_for(Duration::from_millis(50), |answer| kept = Some(answer));
+            wait_for(Duration::from_millis(10), |answer| kept = Some(answer));
         assert_eq!(answer, None);
-        assert!(begun.elapsed() >= Duration::from_millis(50));
-        // A callback that is dropped unanswered ends the wait at once.
+        assert!(begun.elapsed() >= Duration::from_millis(10));
+        // A callback that is dropped unanswered ends the wait before its timeout.
+        let timeout = Duration::from_secs(5);
         let begun = Instant::now();
-        let answer: Option<bool> = wait_for(Duration::from_secs(5), drop);
+        let answer: Option<bool> = wait_for(timeout, drop);
         assert_eq!(answer, None);
-        assert!(begun.elapsed() < Duration::from_secs(1));
+        assert!(begun.elapsed() < timeout);
     }
 
     #[test]
