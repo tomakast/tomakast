@@ -347,7 +347,8 @@ fn toggle_hides_and_shows_and_show_does_nothing_while_open(cx: &mut TestAppConte
         cx.run_until_parked();
     };
 
-    toggle_at(cx);
+    cx.update(|cx| cx.update_global::<LauncherController, _>(|c, cx| c.toggle(cx)));
+    cx.run_until_parked();
     assert!(!is_visible(cx));
     toggle_at(cx);
     assert!(is_visible(cx));
