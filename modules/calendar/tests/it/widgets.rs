@@ -337,7 +337,7 @@ fn today_tile_lists_what_fits() {
     let mut s = setup(events);
     let frame = draw(&mut s.cal, "today", &context(355., 120.));
     let fit = rows_that_fit(120.);
-    assert!((2..6).contains(&fit), "{fit}");
+    assert_eq!(fit, 4);
     let titles: Vec<_> = texts(&frame)
         .into_iter()
         .filter(|t| t.starts_with("Event"))
@@ -645,11 +645,6 @@ fn next_tile_columns_fit_the_height() {
             assert!(total <= fits, "{total} px of {fits} at width {}", ctx.width);
         }
     }
-}
-
-#[test]
-fn rows_fit_pinned() {
-    assert_eq!(rows_that_fit(120.), 4);
 }
 
 #[test]

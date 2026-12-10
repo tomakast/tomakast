@@ -255,7 +255,8 @@ mod tests {
         let port = serve_once(redirect);
         let err = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), true).unwrap_err();
         assert_eq!(err, FetchError::Unreachable);
-        assert!(reached.recv_timeout(Duration::from_millis(300)).is_err());
+        // Refused before any second hop: one would have connected before the error returned.
+        assert!(reached.recv_timeout(Duration::from_millis(50)).is_err());
     }
 
     #[test]

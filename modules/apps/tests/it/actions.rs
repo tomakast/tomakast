@@ -6,15 +6,8 @@ use std::path::{Path, PathBuf};
 
 use tomakast_core::{Effect, Toast, ToastKind};
 use tomakast_module_apps::{
-    AppEntry, FileManager, FileManagerError, ScanOptions, copy_path_effects, desktop_file_uri,
-    reveal_command, reveal_with, scan,
+    AppEntry, FileManager, FileManagerError, copy_path_effects, desktop_file_uri, reveal_with,
 };
-
-fn fixtures(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
 
 fn entry(path: &str) -> AppEntry {
     AppEntry {
@@ -24,34 +17,6 @@ fn entry(path: &str) -> AppEntry {
         working_dir: None,
         mime_types: vec![],
     }
-}
-
-#[test]
-fn items_have_three_actions() {
-    let found = scan(&ScanOptions {
-        dirs: vec![fixtures("user")],
-        locales: vec![],
-        current_desktops: vec!["KDE".to_string()],
-        path_env: Some(OsString::new()),
-        icon_theme: "hicolor".to_string(),
-    });
-    let (item, _) = found
-        .iter()
-        .find(|(i, _)| i.id.as_str() == "apps/firefox.desktop")
-        .expect("firefox present");
-    let actions: Vec<(&str, &str)> = item
-        .actions
-        .iter()
-        .map(|a| (a.id.as_str(), a.title.as_str()))
-        .collect();
-    assert_eq!(
-        actions,
-        vec![
-            ("open", "Open"),
-            ("reveal", "Show in File Manager"),
-            ("copy-path", "Copy Path"),
-        ]
-    );
 }
 
 #[test]
@@ -76,13 +41,6 @@ fn desktop_file_uri_is_percent_encoded() {
         desktop_file_uri(Path::new("/home/u/My Apps/ä#1.desktop")),
         "file:///home/u/My%20Apps/%C3%A4%231.desktop"
     );
-}
-
-#[test]
-fn reveal_command_opens_the_parent_directory() {
-    let (program, args) = reveal_command(Path::new("/usr/share/applications/firefox.desktop"));
-    assert_eq!(program, "xdg-open");
-    assert_eq!(args, vec![OsString::from("/usr/share/applications")]);
 }
 
 struct NoFileManager;

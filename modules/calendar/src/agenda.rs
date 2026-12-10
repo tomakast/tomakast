@@ -164,31 +164,31 @@ mod tests {
         occ("a", at("2026-12-09T10:00:00Z"), at("2026-12-09T10:30:00Z"))
     }
 
+    /// An event is next from the lead time before its start until ten minutes after it, or
+    /// its end if sooner; never with the lead off.
     #[test]
-    fn next_shows_from_lead_time() {
-        let all = [standup()];
-        assert!(next_events(&all, mins(&all[0], -31), Some(30)).is_empty());
-        assert_eq!(next_events(&all, mins(&all[0], -30), Some(30)).len(), 1);
-    }
-
-    #[test]
-    fn next_hides_ten_minutes_after_start() {
-        let all = [standup()];
-        assert_eq!(next_events(&all, mins(&all[0], 9), Some(30)).len(), 1);
-        assert!(next_events(&all, mins(&all[0], 10), Some(30)).is_empty());
-        let short = [occ(
-            "s",
-            at("2026-12-09T10:00:00Z"),
-            at("2026-12-09T10:05:00Z"),
-        )];
-        assert_eq!(next_events(&short, mins(&short[0], 4), Some(30)).len(), 1);
-        assert!(next_events(&short, mins(&short[0], 5), Some(30)).is_empty());
-    }
-
-    #[test]
-    fn next_off_shows_nothing() {
-        let all = [standup()];
-        assert!(next_events(&all, mins(&all[0], 0), None).is_empty());
+    fn next_shows_from_the_lead_time_until_ten_minutes_in() {
+        let short = occ("s", at("2026-12-09T10:00:00Z"), at("2026-12-09T10:05:00Z"));
+        // (event, minutes from its start, lead, shown)
+        let cases = [
+            (standup(), -31, Some(30), false),
+            (standup(), -30, Some(30), true),
+            (standup(), 9, Some(30), true),
+            (standup(), 10, Some(30), false),
+            (short.clone(), 4, Some(30), true),
+            (short, 5, Some(30), false),
+            (standup(), 0, None, false),
+        ];
+        for (event, minutes, lead, shown) in cases {
+            let now = mins(&event, minutes);
+            let next = next_events(std::slice::from_ref(&event), now, lead);
+            assert_eq!(
+                next.len(),
+                usize::from(shown),
+                "{} at {minutes} min, lead {lead:?}",
+                event.title
+            );
+        }
     }
 
     #[test]

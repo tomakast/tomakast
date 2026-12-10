@@ -744,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn new_function_names_are_soft() {
+    fn function_names_stay_free_for_variables() {
         assert_eq!(
             run("sum = 3\nsum + 1\nexp = 2\nexp * 3\nmax = 10\nmax(1, 2) + max\n2 sum\nsum(1, 2)"),
             ["sum = 3", "4", "exp = 2", "6", "max = 10", "12", "6", "3"]
@@ -754,14 +754,14 @@ mod tests {
     }
 
     #[test]
-    fn new_function_names_take_a_bare_number() {
+    fn function_names_take_a_bare_number() {
         table(&[
             ("cbrt 27", "3"),
             ("log2 8", "3"),
             ("exp 0", "1"),
             ("asin 1 in deg", "90 deg"),
             ("sinh 0", "0"),
-            // After an old name the number before `in` is still inches.
+            // After `abs` and `floor` the number before `in` is inches; `in hex` converts.
             ("abs 12 in cm", "30.48 cm"),
             ("floor 12.5 in cm", "30.48 cm"),
             ("sqrt 16 in hex", "0x4"),
@@ -1249,13 +1249,16 @@ mod tests {
     }
 
     #[test]
-    fn new_unit_names_stay_free_for_variables() {
+    fn unit_names_stay_free_for_variables() {
         assert_eq!(
             run("hours = 40\nrate = 50\nhours * rate"),
             ["hours = 40", "rate = 50", "2000"]
         );
         assert_eq!(run("year = 2026\nyear + 1"), ["year = 2026", "2027"]);
         assert_eq!(run("c = 3\nc * 2\n10 c in f"), ["c = 3", "6", "50 °F"]);
+        assert_eq!(run("W = 3\nx = 5\nW + x"), ["W = 3", "x = 5", "8"]);
+        assert_eq!(run("bar = 2\nbar * 3"), ["bar = 2", "6"]);
+        assert_eq!(one("2 bar in psi"), "29.00754755 psi");
         table(&[
             ("hours", "error: 'hours' is a unit; put a number before it"),
             (
@@ -1666,7 +1669,7 @@ mod tests {
                 "workdays = 1 h\nworkdays in min",
                 ["workdays = 1 h", "60 min"],
             ),
-            // The variable is no date: `in` is the conversion it was on main.
+            // The variable is no date: `in` is a conversion.
             (
                 "friday = 3\nfriday in 2 weeks",
                 ["friday = 3", "error: expected a unit after 'in'"],
@@ -2709,7 +2712,7 @@ mod tests {
     }
 
     #[test]
-    fn new_units_make_each_other() {
+    fn energy_power_and_data_units_make_each_other() {
         table(&[
             ("2 kW * 3 h", "6 kWh"),
             ("3 h * 2 kW", "6 kWh"),
@@ -2738,27 +2741,19 @@ mod tests {
         assert_eq!(one("10 st in kg"), "63.5029318 kg");
     }
 
+    /// No unit name or alias is also a currency, a month or a time zone, but the listed
+    /// ones: the soft-names ruling keeps the unit after a number.
     #[test]
-    fn new_names_are_soft() {
-        assert_eq!(run("W = 3\nx = 5\nW + x"), ["W = 3", "x = 5", "8"]);
-        assert_eq!(run("bar = 2\nbar * 3"), ["bar = 2", "6"]);
-        assert_eq!(one("2 bar in psi"), "29.00754755 psi");
-    }
-
-    /// No unit name or alias is also a currency, a month or a time zone, but those that
-    /// were already: the soft-names ruling keeps the unit after a number, and these stay
-    /// as they were.
-    #[test]
-    fn unit_names_collide_with_nothing_new() {
-        // `GB` is also the IANA link for Britain; `Gb` (gigabit) and `gb` (gigabyte) join
-        // it, and `now in gb` is still Britain (a date converted to a data unit that names a
+    fn unit_names_are_no_currency_month_or_zone() {
+        // `GB` is also the IANA link for Britain, and so are `Gb` (gigabit) and `gb`
+        // (gigabyte): `now in gb` is Britain (a date converted to a data unit that names a
         // zone is in that zone).
-        const OLD: &[&str] = &[
+        const KNOWN: &[&str] = &[
             "cup", "t", "ton", "tons", "min", "in", "c", "C", "GB", "Gb", "gb",
         ];
         let clashes: Vec<_> = units::all_names()
             .into_iter()
-            .filter(|n| !OLD.contains(n))
+            .filter(|n| !KNOWN.contains(n))
             .filter(|n| {
                 currency::lookup(n).is_some()
                     || time::month(&n.to_lowercase()).is_some()
@@ -2779,15 +2774,15 @@ mod tests {
         ]);
     }
 
-    /// Final review: lines that worked before this branch keep their answers, units and all.
+    /// Fuel use, length, area and volume multiply and divide into m, m2 and l, never into an
+    /// operand's unit (as energy and data do) or a unit of another kind.
     #[test]
-    fn old_unit_arithmetic_keeps_its_answers() {
+    fn length_area_and_volume_arithmetic_answers_in_m_m2_and_l() {
         table(&[
-            // Fuel: a trip's fuel and a tank's range, as before `L/100km` was one unit.
+            // Fuel: a trip's fuel and a tank's range.
             ("8 l/100km * 250 km", "20 l"),
             ("6.5 l/100km * 400 km in l", "26 l"),
             ("50 l / (8 l/100km)", "625 km"),
-            // Only the new kinds take an operand's unit.
             ("1 l / 1 cm2", "10 m"),
             ("2 l / 50 cm2", "0.4 m"),
             ("1 cm * 1 m2", "10 l"),
@@ -2796,20 +2791,16 @@ mod tests {
             ("1 cm * 1 mm2", "0.00001 l"),
             ("1 ha * 1 m", "10000000 l"),
             ("1 km2 * 1 m", "1000000000 l"),
-            // Units added by this branch are not chosen for old kinds.
             ("1 kn * 1 h", "1852 m"),
             ("1 m * 1 cm2", "0.1 l"),
             ("1 mm2 / 1 m", "0.000001 m"),
             ("1 m3 / 1 km2", "0.000001 m"),
-            // The new kinds still do.
-            ("10 MB/s * 1 min", "600 MB"),
-            ("2 kW * 3 h", "6 kWh"),
         ]);
         assert_eq!(run("x = 8 l/100km\nx * 300 km")[1], "24 l");
     }
 
     #[test]
-    fn colour_review_minors() {
+    fn hue_angles_and_colours_before_a_comment() {
         // Only a hue takes an angle; hsl's lightness does not.
         assert_eq!(one("hsl(0, 100%, 1 rad)"), "error: hsl needs plain numbers");
         assert_eq!(one("hsl(1 rad, 100%, 50%) in hex"), "#fff400");
@@ -3156,8 +3147,8 @@ mod tests {
             eval_query("time from St. Louis to Chicago by car", &ctx()),
             Some(Value::Route(_))
         ));
-        // A dot or an apostrophe stays an error elsewhere, and names no variable. A dot no
-        // letter follows is no part of the word: the error is the one it was on main.
+        // A dot or an apostrophe is an error elsewhere, and names no variable. A dot no
+        // letter follows is no part of the word: an unexpected character.
         table(&[
             ("2 km.", "error: unexpected character '.'"),
             ("pi.", "error: unexpected character '.'"),
@@ -3544,9 +3535,10 @@ mod tests {
         );
     }
 
-    /// The rows of the review that had no test.
+    /// A negative discount, a month ago, years past 9999, `prev` after a fraction and a
+    /// scientific number, and `ago` and `from` as variables.
     #[test]
-    fn review_coverage_rows() {
+    fn corners_of_phrases_dates_and_prev() {
         table(&[
             ("-20% off 80", "96"),
             ("1 month ago", "Mon, 19 Oct 2026"),

@@ -1158,9 +1158,11 @@ mod tests {
         }
     }
 
+    /// The machine's git config left out, and a short debounce: the tests wait on each one.
     fn test_options() -> Options {
         Options {
             global_ignore: false,
+            debounce: Duration::from_millis(20),
             ..Options::default()
         }
     }
@@ -1794,7 +1796,12 @@ mod tests {
         }
         let env = Env::new();
         touch(&env.path("seed.txt"));
-        let live = env.start(test_options());
+        // The default debounce: with the short one of the other tests, this test failed once
+        // on macOS under heavy load (cause not found).
+        let live = env.start(Options {
+            debounce: Options::default().debounce,
+            ..test_options()
+        });
         wait_for("first walk", || has(&live, &env.path("seed.txt")));
 
         // Can be looked at but neither read nor watched, like another user's 0700 folder.

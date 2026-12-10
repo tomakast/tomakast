@@ -36,9 +36,19 @@ fn scan_basic_entry() {
     assert_eq!(item.subtitle.as_deref(), Some("Web Browser"));
     assert_eq!(entry.exec, vec!["firefox"]);
     assert!(!entry.terminal);
-    assert_eq!(item.actions.len(), 3);
-    assert_eq!(item.actions[0].id, "open");
-    assert_eq!(item.actions[0].title, "Open");
+    let actions: Vec<(&str, &str)> = item
+        .actions
+        .iter()
+        .map(|a| (a.id.as_str(), a.title.as_str()))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("open", "Open"),
+            ("reveal", "Show in File Manager"),
+            ("copy-path", "Copy Path"),
+        ]
+    );
     for kw in ["internet", "www", "Web Browser", "firefox"] {
         assert!(
             item.keywords.iter().any(|k| k == kw),

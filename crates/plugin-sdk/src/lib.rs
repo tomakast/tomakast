@@ -261,7 +261,6 @@ mod tests {
             .unwrap()
             .items;
         assert_eq!(items.len(), 1);
-        assert!(items[0].title.contains("firefox"), "{}", items[0].title);
         assert_eq!(items[0].title, "ашкуащч: 2 readings, first firefox");
     }
 
