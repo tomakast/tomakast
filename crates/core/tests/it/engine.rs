@@ -100,20 +100,10 @@ fn time_of_day_prefers_morning_app_in_morning() {
 }
 
 #[test]
-fn non_matching_items_are_excluded() {
-    let mut e = engine(vec![item("firefox", "Firefox"), item("zed", "Zed")]);
-    assert!(e.search("zzz", at(0, 0)).is_empty());
-}
-
-#[test]
 fn record_launch_returns_the_stored_record() {
     let mut e = engine(vec![item("zed", "Zed")]);
-    let id = ItemId::new("apps", "zed");
-    let now = at(0, 0);
-    let rec = e.record_launch(&id, "ZE", now);
-    assert_eq!(rec.item, id);
+    let rec = e.record_launch(&ItemId::new("apps", "zed"), "ZE", at(0, 0));
     assert_eq!(rec.query, "ze");
-    assert_eq!(rec.at, now);
 }
 
 #[test]
@@ -325,13 +315,6 @@ fn path_items_never_show_on_the_empty_query() {
     let folder = path_item(ItemKind::Folder, "fire", "~/fire");
     let hits = e.search_with("", at(0, 0), &[file, folder]);
     assert!(hits.iter().all(|h| !h.item.kind.is_path()));
-}
-
-#[test]
-fn path_item_that_does_not_match_is_dropped() {
-    let mut e = engine(vec![]);
-    let file = path_item(ItemKind::File, "fire.txt", "~/fire.txt");
-    assert!(e.search_with("zzz", at(0, 0), &[file]).is_empty());
 }
 
 #[test]

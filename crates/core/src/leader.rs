@@ -252,36 +252,33 @@ mod tests {
     }
 
     #[test]
-    fn auto_repeat_runs_once() {
+    fn a_repeat_while_held_does_nothing() {
         let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Hold);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(
-            m.on(key("leader+f"), t0, &b),
-            [LeaderEffect::Run(id("apps/ff"))]
-        );
         let repeat = LeaderInput::Key {
             hotkey: Some(hk("leader+f")),
             repeat: true,
         };
-        assert_eq!(m.on(repeat, t0, &b), []);
-    }
-
-    #[test]
-    fn leader_repeat_while_held_is_ignored() {
-        let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Hold);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.on(LeaderInput::Pressed, t0, &b), []);
-        assert!(m.is_open());
-    }
-
-    #[test]
-    fn release_before_open_closes_at_once() {
-        let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Hold);
-        assert_eq!(m.on(LeaderInput::Pressed, t0, &b), [LeaderEffect::Open]);
-        assert_eq!(m.on(LeaderInput::Released, t0, &b), [LeaderEffect::Close]);
+        let cases = [
+            (
+                "an auto-repeated key runs its item once",
+                vec![
+                    (key("leader+f"), vec![LeaderEffect::Run(id("apps/ff"))]),
+                    (repeat, vec![]),
+                ],
+            ),
+            (
+                "the leader pressed again",
+                vec![(LeaderInput::Pressed, vec![])],
+            ),
+        ];
+        for (what, steps) in cases {
+            let mut m = LeaderMachine::new(LeaderMode::Hold);
+            m.on(LeaderInput::Pressed, t0, &b);
+            for (input, effects) in steps {
+                assert_eq!(m.on(input, t0, &b), effects, "{what}");
+            }
+            assert!(m.is_open(), "{what}");
+        }
     }
 
     #[test]
@@ -299,36 +296,51 @@ mod tests {
     }
 
     #[test]
-    fn tap_unknown_key_or_escape_closes() {
+    fn what_closes_the_leader_window() {
         let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Tap);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.on(key("leader+x"), t0, &b), [LeaderEffect::Close]);
-        m.on(LeaderInput::Pressed, t0, &b);
-        let none = LeaderInput::Key {
+        let no_hotkey = LeaderInput::Key {
             hotkey: None,
             repeat: false,
         };
-        assert_eq!(m.on(none, t0, &b), [LeaderEffect::Close]);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.on(LeaderInput::Escape, t0, &b), [LeaderEffect::Close]);
-        assert!(!m.is_open());
-    }
-
-    #[test]
-    fn escape_closes_hold() {
-        let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Hold);
-        m.on(LeaderInput::Pressed, t0, &b);
-        assert_eq!(m.on(LeaderInput::Escape, t0, &b), [LeaderEffect::Close]);
-    }
-
-    #[test]
-    fn tap_leader_again_closes() {
-        let t0 = Instant::now();
-        let mut m = LeaderMachine::new(LeaderMode::Tap);
-        assert_eq!(m.on(LeaderInput::Pressed, t0, &b), [LeaderEffect::Open]);
-        assert_eq!(m.on(LeaderInput::Pressed, t0, &b), [LeaderEffect::Close]);
+        let cases = [
+            ("escape while held", LeaderMode::Hold, LeaderInput::Escape),
+            (
+                "focus lost while held",
+                LeaderMode::Hold,
+                LeaderInput::FocusLost,
+            ),
+            (
+                "focus lost while armed",
+                LeaderMode::Tap,
+                LeaderInput::FocusLost,
+            ),
+            (
+                "the leader again while armed",
+                LeaderMode::Tap,
+                LeaderInput::Pressed,
+            ),
+            (
+                "an unbound key while armed",
+                LeaderMode::Tap,
+                key("leader+x"),
+            ),
+            (
+                "a key that is no hotkey while armed",
+                LeaderMode::Tap,
+                no_hotkey,
+            ),
+            ("escape while armed", LeaderMode::Tap, LeaderInput::Escape),
+        ];
+        for (what, mode, input) in cases {
+            let mut m = LeaderMachine::new(mode);
+            assert_eq!(
+                m.on(LeaderInput::Pressed, t0, &b),
+                [LeaderEffect::Open],
+                "{what}"
+            );
+            assert_eq!(m.on(input, t0, &b), [LeaderEffect::Close], "{what}");
+            assert!(!m.is_open(), "{what}");
+        }
     }
 
     #[test]
@@ -358,17 +370,6 @@ mod tests {
         m.on(key("leader+x"), t3, &b);
         assert_eq!(m.deadline(), Some(t3 + SAFETY_CLOSE));
         assert_eq!(m.on(LeaderInput::Tick, t0 + Duration::from_secs(5), &b), []);
-    }
-
-    #[test]
-    fn focus_lost_closes() {
-        let t0 = Instant::now();
-        for mode in [LeaderMode::Hold, LeaderMode::Tap] {
-            let mut m = LeaderMachine::new(mode);
-            m.on(LeaderInput::Pressed, t0, &b);
-            assert_eq!(m.on(LeaderInput::FocusLost, t0, &b), [LeaderEffect::Close]);
-            assert!(!m.is_open());
-        }
     }
 
     #[test]

@@ -350,6 +350,7 @@ fn frame_bytes_counts_strings_images_and_items() {
     assert_eq!(frame_bytes(&p), 2 * 16 + 16 + 3 * 16);
 }
 
+/// A module's plain list of items answers with those items, no widgets, and is not busy.
 #[test]
 fn a_list_of_items_is_a_search_answer_without_widgets() {
     let item = Item {
@@ -369,6 +370,7 @@ fn a_list_of_items_is_a_search_answer_without_widgets() {
     let answer = SearchAnswer::from(vec![item.clone()]);
     assert_eq!(answer.items, vec![item]);
     assert_eq!(answer.widgets, vec![]);
+    assert!(!answer.busy);
 }
 
 #[test]

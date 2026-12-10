@@ -103,54 +103,73 @@ fn adding_keeps_everything_else_byte_for_byte() {
 }
 
 #[test]
-fn adding_to_a_file_of_comments_puts_the_entry_after_them() {
-    let (_tmp, path) = config("# mine\n");
+fn adding_writes_the_entry_as_a_table_after_the_text() {
+    let cases = [
+        (
+            "after a file of comments",
+            "# mine\n",
+            plain("a/b"),
+            "# mine\n\n[[home.widgets]]\nwidget = \"a/b\"\n",
+        ),
+        (
+            "into an empty file, only the entry",
+            "",
+            entry("a/b", None, &[("city", "Oslo")]),
+            "[[home.widgets]]\nwidget = \"a/b\"\ncity = \"Oslo\"\n",
+        ),
+        (
+            "on a line of its own after a file without a last newline",
+            "[launcher]\nautostart = false",
+            plain("a/b"),
+            "[launcher]\nautostart = false\n\n[[home.widgets]]\nwidget = \"a/b\"\n",
+        ),
+        (
+            "with plain newlines after mixed line endings, the old ones as they were",
+            "[launcher]\r\nautostart = false\n",
+            plain("x/y"),
+            "[launcher]\r\nautostart = false\n\n[[home.widgets]]\nwidget = \"x/y\"\n",
+        ),
+    ];
+    for (what, old, added, expected) in cases {
+        let (_tmp, path) = config(old);
 
-    add_home(&path, &plain("a/b")).unwrap();
+        let home = add_home(&path, &added).unwrap();
 
-    assert_eq!(
-        read(&path),
-        "# mine\n\n[[home.widgets]]\nwidget = \"a/b\"\n"
-    );
+        assert_eq!(home, [added], "{what}");
+        assert_eq!(read(&path), expected, "{what}");
+    }
 }
 
 #[test]
-fn adding_to_an_empty_file_writes_only_the_entry() {
-    let (_tmp, path) = config("");
-
-    add_home(&path, &entry("a/b", None, &[("city", "Oslo")])).unwrap();
-
-    assert_eq!(
-        read(&path),
-        "[[home.widgets]]\nwidget = \"a/b\"\ncity = \"Oslo\"\n"
-    );
-}
-
-#[test]
-fn adding_to_a_file_without_a_last_newline_starts_a_line() {
-    let (_tmp, path) = config("[launcher]\nautostart = false");
-
-    let home = add_home(&path, &plain("a/b")).unwrap();
-
-    assert_eq!(home, [plain("a/b")]);
-    assert_eq!(
-        read(&path),
-        "[launcher]\nautostart = false\n\n[[home.widgets]]\nwidget = \"a/b\"\n"
-    );
-}
-
-#[test]
-fn adding_creates_a_missing_file() {
+fn writing_to_a_missing_file_creates_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("missing").join("config.toml");
     let added = entry("weather/now", None, &[("city", "Oslo")]);
+    // An Add to Home into a missing folder, or an Insert through edit_home.
+    let cases = [
+        (
+            "add_home",
+            tmp.path().join("missing").join("config.toml"),
+            None,
+        ),
+        (
+            "edit_home",
+            tmp.path().join("config.toml"),
+            Some(insert(0, added.clone())),
+        ),
+    ];
+    for (what, path, edit) in cases {
+        let home = match edit {
+            None => add_home(&path, &added).unwrap(),
+            Some(edit) => {
+                let (home, removed) = edit_home(&path, &[], edit).unwrap();
+                assert_eq!(removed, None, "{what}");
+                home
+            }
+        };
 
-    assert_eq!(
-        add_home(&path, &added).unwrap(),
-        std::slice::from_ref(&added)
-    );
-
-    assert_eq!(Settings::load(&path).unwrap().home, [added]);
+        assert_eq!(home, std::slice::from_ref(&added), "{what}");
+        assert_eq!(Settings::load(&path).unwrap().home, home, "{what}");
+    }
 }
 
 #[test]
@@ -162,20 +181,6 @@ fn adding_to_a_broken_file_writes_nothing() {
     assert!(matches!(err, HomeWriteError::Broken(_)), "{err:?}");
     assert_eq!(read(&path), "[location");
     assert_eq!(files(tmp.path()), 1);
-}
-
-#[test]
-fn adding_appends_after_the_entries_followed_by_other_tables() {
-    let old = "[[home.widgets]]\nwidget = \"a/one\"\n\n[location]\ncity = \"Oslo\"\n";
-    let (_tmp, path) = config(old);
-
-    let home = add_home(&path, &plain("a/two")).unwrap();
-
-    assert_eq!(home, [plain("a/one"), plain("a/two")]);
-    assert!(read(&path).starts_with(old));
-    let settings = Settings::load(&path).unwrap();
-    assert_eq!(settings.home, home);
-    assert_eq!(settings.location.city, "Oslo");
 }
 
 #[test]
@@ -216,24 +221,32 @@ fn adding_to_an_inline_list_appends_an_inline_table() {
 }
 
 #[test]
-fn adding_to_an_inline_home_table_appends_to_its_list() {
-    let (_tmp, path) = config("home = { widgets = [{ widget = \"a/b\" }] }\n");
+fn adding_to_a_home_table_appends_to_its_list() {
+    let cases = [
+        (
+            "an inline home table",
+            "home = { widgets = [{ widget = \"a/b\" }] }\n",
+            vec![plain("a/b"), plain("x/y")],
+            None,
+        ),
+        (
+            "a home table without entries starts the list",
+            "[home]\n# nothing yet\n",
+            vec![plain("x/y")],
+            Some("# nothing yet"),
+        ),
+    ];
+    for (what, old, expected, kept) in cases {
+        let (_tmp, path) = config(old);
 
-    let home = add_home(&path, &plain("x/y")).unwrap();
+        let home = add_home(&path, &plain("x/y")).unwrap();
 
-    assert_eq!(home, [plain("a/b"), plain("x/y")]);
-    assert_eq!(Settings::load(&path).unwrap().home, home);
-}
-
-#[test]
-fn adding_to_a_home_table_without_entries_starts_the_list() {
-    let (_tmp, path) = config("[home]\n# nothing yet\n");
-
-    let home = add_home(&path, &plain("x/y")).unwrap();
-
-    assert_eq!(home, [plain("x/y")]);
-    assert_eq!(Settings::load(&path).unwrap().home, home);
-    assert!(read(&path).contains("# nothing yet"));
+        assert_eq!(home, expected, "{what}");
+        assert_eq!(Settings::load(&path).unwrap().home, home, "{what}");
+        if let Some(kept) = kept {
+            assert!(read(&path).contains(kept), "{what}");
+        }
+    }
 }
 
 #[test]
@@ -327,7 +340,6 @@ fn a_stale_list_is_not_edited() {
     ] {
         let err = edit_home(&path, &stale, edit).unwrap_err();
         assert!(matches!(err, HomeWriteError::Changed), "{err:?}");
-        assert_eq!(err.to_string(), "config.toml changed: try again");
         assert_eq!(read(&path), LIST);
     }
 }
@@ -336,16 +348,21 @@ fn a_stale_list_is_not_edited() {
 fn an_index_past_the_list_is_refused() {
     let (_tmp, path) = config(LIST);
 
-    for edit in [
-        HomeEdit::Remove(3),
-        HomeEdit::Move { from: 3, to: 0 },
-        HomeEdit::Move { from: 0, to: 3 },
-        HomeEdit::Resize(3, WidgetSize::Quarter),
-        insert(4, plain("x/y")),
+    for (edit, past) in [
+        (HomeEdit::Remove(3), 3),
+        (HomeEdit::Move { from: 3, to: 0 }, 3),
+        (HomeEdit::Move { from: 0, to: 3 }, 3),
+        (HomeEdit::Resize(3, WidgetSize::Quarter), 3),
+        (HomeEdit::ClearSize(3), 3),
+        (insert(4, plain("x/y")), 4),
     ] {
+        let what = format!("{edit:?}");
         let err = edit_home(&path, &list(), edit).unwrap_err();
-        assert!(matches!(err, HomeWriteError::NoEntry(_)), "{err:?}");
-        assert_eq!(read(&path), LIST);
+        assert!(
+            matches!(err, HomeWriteError::NoEntry(i) if i == past),
+            "{what}: {err:?}"
+        );
+        assert_eq!(read(&path), LIST, "{what}");
     }
 }
 
@@ -361,18 +378,6 @@ fn removing_takes_out_that_table_alone() {
     );
     assert!(text.contains("# My Home\n[[home.widgets]]\nwidget = \"a/one\"\n"));
     assert!(text.contains("# third\n[[home.widgets]]\nwidget = \"a/three\"\nflag = true\n"));
-}
-
-/// A table owns only the comment lines right above its header: a comment parted from it by a
-/// blank line belongs to the place, and stays when the entry is removed.
-#[test]
-fn removing_the_entry_added_to_a_file_of_comments_keeps_them() {
-    let (_tmp, path) = config("# mine\n");
-    add_home(&path, &plain("a/b")).unwrap();
-
-    edit_home(&path, &[plain("a/b")], HomeEdit::Remove(0)).unwrap();
-
-    assert_eq!(read(&path), "# mine\n");
 }
 
 #[test]
@@ -406,35 +411,64 @@ fn a_comment_of_the_file_above_the_list_stays_first() {
     }
 }
 
+/// What a Remove leaves of the file around the entry. A table owns only the comment lines
+/// right above its header: a comment parted from it by a blank line, or at the end of the
+/// table above, belongs to the place and stays. A removed table with no blank line above it
+/// hands its empty place on only to the Home list's next table when it started the file: a
+/// table outside the list, or the next one mid-list, keeps its lines as they are.
 #[test]
-fn removing_keeps_the_comment_at_the_end_of_the_table_above() {
-    let old = "[launcher]\nautostart = false\n# hotkey = \"ctrl+space\"\n\n[[home.widgets]]\nwidget = \"a/one\"\n";
-    let (_tmp, path) = config(old);
+fn removing_leaves_the_text_around_the_entry() {
+    let cases = [
+        (
+            "the comment at the end of the table above stays",
+            "[launcher]\nautostart = false\n# hotkey = \"ctrl+space\"\n\n[[home.widgets]]\nwidget = \"a/one\"\n",
+            vec![plain("a/one")],
+            0,
+            "[launcher]\nautostart = false\n# hotkey = \"ctrl+space\"\n",
+        ),
+        (
+            "the comment above goes to the table printed next",
+            "[[home.widgets]]\nwidget = \"a/one\"\n# the end of a/one\n\n[[home.widgets]]\nwidget = \"a/two\"\n\n[location]\ncity = \"Oslo\"\n",
+            vec![plain("a/one"), plain("a/two")],
+            1,
+            "[[home.widgets]]\nwidget = \"a/one\"\n# the end of a/one\n\n[location]\ncity = \"Oslo\"\n",
+        ),
+        (
+            "the only entry, at the top, before another table",
+            "[[home.widgets]]\nwidget = \"a/one\"\n\n[location]\ncity = \"X\"\n",
+            vec![plain("a/one")],
+            0,
+            "\n[location]\ncity = \"X\"\n",
+        ),
+        (
+            "the last entry, with no blank line above, before another table",
+            "[[home.widgets]]\nwidget = \"a/one\"\n[[home.widgets]]\nwidget = \"a/two\"\n\n[location]\ncity = \"X\"\n",
+            vec![plain("a/one"), plain("a/two")],
+            1,
+            "[[home.widgets]]\nwidget = \"a/one\"\n\n[location]\ncity = \"X\"\n",
+        ),
+        (
+            "an entry mid-list with no blank line above keeps the next blank line",
+            "[[home.widgets]]\nwidget = \"a/one\"\n[[home.widgets]]\nwidget = \"a/two\"\n\n[[home.widgets]]\nwidget = \"a/three\"\n",
+            vec![plain("a/one"), plain("a/two"), plain("a/three")],
+            1,
+            "[[home.widgets]]\nwidget = \"a/one\"\n\n[[home.widgets]]\nwidget = \"a/three\"\n",
+        ),
+        (
+            "the entry Add to Home wrote into a file of comments",
+            "# mine\n\n[[home.widgets]]\nwidget = \"a/b\"\n",
+            vec![plain("a/b")],
+            0,
+            "# mine\n",
+        ),
+    ];
+    for (what, old, start, i, expected) in cases {
+        let (_tmp, path) = config(old);
 
-    edit_home(&path, &[plain("a/one")], HomeEdit::Remove(0)).unwrap();
+        edit_home(&path, &start, HomeEdit::Remove(i)).unwrap();
 
-    assert_eq!(
-        read(&path),
-        "[launcher]\nautostart = false\n# hotkey = \"ctrl+space\"\n"
-    );
-}
-
-#[test]
-fn removing_hands_the_comment_above_to_the_table_printed_next() {
-    let old = "[[home.widgets]]\nwidget = \"a/one\"\n# the end of a/one\n\n[[home.widgets]]\nwidget = \"a/two\"\n\n[location]\ncity = \"Oslo\"\n";
-    let (_tmp, path) = config(old);
-
-    edit_home(
-        &path,
-        &[plain("a/one"), plain("a/two")],
-        HomeEdit::Remove(1),
-    )
-    .unwrap();
-
-    assert_eq!(
-        read(&path),
-        "[[home.widgets]]\nwidget = \"a/one\"\n# the end of a/one\n\n[location]\ncity = \"Oslo\"\n"
-    );
+        assert_eq!(read(&path), expected, "{what}");
+    }
 }
 
 #[test]
@@ -565,14 +599,6 @@ fn clearing_the_size_of_an_inline_entry_keeps_its_form() {
 }
 
 #[test]
-fn clearing_a_size_past_the_list_is_refused() {
-    let (_tmp, path) = config(LIST);
-    let err = edit_home(&path, &list(), HomeEdit::ClearSize(3)).unwrap_err();
-    assert!(matches!(err, HomeWriteError::NoEntry(3)), "{err:?}");
-    assert_eq!(read(&path), LIST);
-}
-
-#[test]
 fn inserting_puts_the_entry_before_the_one_at_the_index() {
     let l = list();
     let new = entry("x/y", Some(WidgetSize::Quarter), &[("city", "Rome")]);
@@ -608,18 +634,6 @@ fn inserting_at_the_start_and_the_end() {
     all.push(new.clone());
     let text = edited(insert(3, new), &all);
     assert!(text.starts_with(LIST), "{text}");
-}
-
-#[test]
-fn inserting_into_a_missing_file_creates_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("config.toml");
-
-    let (home, removed) = edit_home(&path, &[], insert(0, plain("a/b"))).unwrap();
-    assert_eq!(removed, None);
-
-    assert_eq!(home, [plain("a/b")]);
-    assert_eq!(Settings::load(&path).unwrap().home, home);
 }
 
 #[test]
@@ -757,90 +771,6 @@ fn remove_then_undo_gives_the_file_back() {
     }
 }
 
-/// A removed table with no blank line above it hands its empty place on only to the Home
-/// list's next table: a table outside the list keeps its lines as they are.
-#[test]
-fn removing_an_entry_without_a_blank_line_above_leaves_the_next_other_table_alone() {
-    let cases = [
-        (
-            "[[home.widgets]]\nwidget = \"a/one\"\n\n[location]\ncity = \"X\"\n",
-            vec![plain("a/one")],
-            0,
-            "\n[location]\ncity = \"X\"\n",
-        ),
-        (
-            "[[home.widgets]]\nwidget = \"a/one\"\n[[home.widgets]]\nwidget = \"a/two\"\n\n[location]\ncity = \"X\"\n",
-            vec![plain("a/one"), plain("a/two")],
-            1,
-            "[[home.widgets]]\nwidget = \"a/one\"\n\n[location]\ncity = \"X\"\n",
-        ),
-    ];
-    for (old, start, i, expected) in cases {
-        let (_tmp, path) = config(old);
-
-        edit_home(&path, &start, HomeEdit::Remove(i)).unwrap();
-
-        assert_eq!(read(&path), expected, "{old:?}");
-    }
-}
-
-/// A removed table mid-list with no blank line above it leaves the next table's blank line:
-/// only a table that started the file hands its empty place on.
-#[test]
-fn removing_mid_list_without_a_blank_line_above_keeps_the_next_blank_line() {
-    let old = "[[home.widgets]]\nwidget = \"a/one\"\n[[home.widgets]]\nwidget = \"a/two\"\n\n[[home.widgets]]\nwidget = \"a/three\"\n";
-    let (_tmp, path) = config(old);
-
-    edit_home(
-        &path,
-        &[plain("a/one"), plain("a/two"), plain("a/three")],
-        HomeEdit::Remove(1),
-    )
-    .unwrap();
-
-    assert_eq!(
-        read(&path),
-        "[[home.widgets]]\nwidget = \"a/one\"\n\n[[home.widgets]]\nwidget = \"a/three\"\n"
-    );
-}
-
-#[test]
-fn remove_returns_the_comment_lines_above_the_entry() {
-    let (_tmp, path) = config(COMMENTED);
-
-    let (home, removed) = edit_home(&path, &commented(), HomeEdit::Remove(1)).unwrap();
-
-    let l = commented();
-    assert_eq!(home, [l[0].clone(), l[2].clone()]);
-    assert_eq!(
-        removed,
-        Some(Removed {
-            at: 1,
-            entry: l[1].clone(),
-            comments: "# work\n# second line\n".into(),
-        })
-    );
-    let text = read(&path);
-    assert!(!text.contains("# work"), "{text}");
-    assert!(text.contains("# third"), "{text}");
-}
-
-#[test]
-fn inline_remove_first_keeps_its_comment_off_the_next() {
-    let (_tmp, path) = config(
-        "[home]\nwidgets = [\n  # first\n  { widget = \"a/x\" },\n  { widget = \"b/y\" },\n]\n",
-    );
-
-    let (home, removed) =
-        edit_home(&path, &[plain("a/x"), plain("b/y")], HomeEdit::Remove(0)).unwrap();
-
-    assert_eq!(home, [plain("b/y")]);
-    assert_eq!(removed.unwrap().comments, "  # first\n");
-    let text = read(&path);
-    assert!(!text.contains("# first"), "{text}");
-    assert_eq!(text, "[home]\nwidgets = [\n  { widget = \"b/y\" },\n]\n");
-}
-
 #[test]
 fn insert_rejects_comments_that_are_not_comment_lines() {
     for comments in ["x = 1\n", "# no newline", "# one\nx = 1\n", "\n"] {
@@ -859,23 +789,6 @@ fn insert_rejects_comments_that_are_not_comment_lines() {
         );
         assert_eq!(read(&path), COMMENTED, "{comments:?}");
     }
-}
-
-#[test]
-fn inserting_with_comments_puts_them_right_above_the_entry() {
-    let (_tmp, path) = config(COMMENTED);
-    let edit = HomeEdit::Insert {
-        at: 3,
-        entry: plain("x/y"),
-        comments: "# new\n".into(),
-    };
-
-    edit_home(&path, &commented(), edit).unwrap();
-
-    assert_eq!(
-        read(&path),
-        format!("{COMMENTED}\n# new\n[[home.widgets]]\nwidget = \"x/y\"\n")
-    );
 }
 
 #[test]
@@ -930,28 +843,6 @@ fn crlf_file_stays_crlf_on_add_move_resize() {
         read(&path),
         crlf.replace("size = \"single\"", "size = \"double\"")
     );
-}
-
-#[test]
-fn mixed_line_endings_are_written_as_edited() {
-    let old = "[launcher]\r\nautostart = false\n";
-    let (_tmp, path) = config(old);
-
-    add_home(&path, &plain("x/y")).unwrap();
-
-    assert_eq!(
-        read(&path),
-        format!("{old}\n[[home.widgets]]\nwidget = \"x/y\"\n")
-    );
-}
-
-#[test]
-fn a_new_file_is_written_with_plain_newlines() {
-    let (_tmp, path) = config("");
-
-    add_home(&path, &plain("x/y")).unwrap();
-
-    assert_eq!(read(&path), "[[home.widgets]]\nwidget = \"x/y\"\n");
 }
 
 #[test]

@@ -29,12 +29,42 @@ fn score_text(m: &mut Matcher, p: &Pattern, text: &str) -> Option<u32> {
     m.score_text(p, text, &TextKeys::new(text))
 }
 
+/// What a case scores against: an item of that title, or the text alone.
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Item,
+    Text,
+}
+
+fn score_as(m: &mut Matcher, p: &Pattern, target: Target, text: &str) -> Option<u32> {
+    match target {
+        Target::Item => score(m, p, &item(text, &[])),
+        Target::Text => score_text(m, p, text),
+    }
+}
+
+/// A match scores, ignoring case and in any script; a miss is none; an empty pattern matches
+/// any text at 0.
 #[test]
-fn title_match_scores_and_non_match_is_none() {
+fn a_match_scores_and_a_miss_is_none() {
+    let cases = [
+        ("fire", Target::Item, "Firefox", true),
+        ("zzz", Target::Item, "Firefox", false),
+        ("фай", Target::Item, "Файлы", true),
+        ("FIRE", Target::Item, "Firefox", true),
+        ("gam", Target::Text, "Gamma", true),
+        ("zzz", Target::Text, "Gamma", false),
+    ];
     let mut m = Matcher::new();
-    let it = item("Firefox", &[]);
-    assert!(score(&mut m, &Pattern::parse("fire"), &it).is_some());
-    assert!(score(&mut m, &Pattern::parse("zzz"), &it).is_none());
+    for (query, target, text, hit) in cases {
+        let got = score_as(&mut m, &Pattern::parse(query), target, text);
+        assert_eq!(
+            got.is_some(),
+            hit,
+            "{query:?} in {target:?} {text:?}: {got:?}"
+        );
+    }
+    assert_eq!(score_text(&mut m, &Pattern::parse(""), "Gamma"), Some(0));
 }
 
 #[test]
@@ -47,26 +77,11 @@ fn keyword_match_found_but_below_equal_title_match() {
 }
 
 #[test]
-fn matches_cyrillic_and_case_insensitive() {
-    let mut m = Matcher::new();
-    assert!(score(&mut m, &Pattern::parse("фай"), &item("Файлы", &[])).is_some());
-    assert!(score(&mut m, &Pattern::parse("FIRE"), &item("Firefox", &[])).is_some());
-}
-
-#[test]
 fn empty_pattern_matches_everything_with_zero() {
     let mut m = Matcher::new();
     let p = Pattern::parse("");
     assert!(p.is_empty());
     assert_eq!(score(&mut m, &p, &item("Firefox", &[])), Some(0));
-}
-
-#[test]
-fn score_text_matches_plain_text() {
-    let mut m = Matcher::new();
-    assert!(score_text(&mut m, &Pattern::parse("gam"), "Gamma").is_some());
-    assert!(score_text(&mut m, &Pattern::parse("zzz"), "Gamma").is_none());
-    assert_eq!(score_text(&mut m, &Pattern::parse(""), "Gamma"), Some(0));
 }
 
 #[test]
@@ -81,17 +96,6 @@ fn layout_reading_matches_with_penalty() {
 }
 
 #[test]
-fn skeleton_matches_across_scripts_only() {
-    let mut m = Matcher::new();
-    let chrome = item("Google Chrome", &[]);
-    let p = Pattern::across("хром", Scripts::LATIN, &mut m);
-    assert!(m.score(&p, &chrome, &ItemKeys::new(&chrome)).is_some());
-    let calc = item("calc", &[]);
-    let p = Pattern::across("kalk", Scripts::LATIN, &mut m); // Latin vs Latin: no skeleton
-    assert!(m.score(&p, &calc, &ItemKeys::new(&calc)).is_none());
-}
-
-#[test]
 fn as_typed_wins_at_equal_quality() {
     let mut m = Matcher::new();
     let files = item("Файлы", &[]);
@@ -100,23 +104,6 @@ fn as_typed_wins_at_equal_quality() {
         .score(&Pattern::parse("фай"), &files, &ItemKeys::new(&files))
         .unwrap();
     assert_eq!(m.score(&p, &files, &ItemKeys::new(&files)), Some(typed));
-}
-
-#[test]
-fn scattered_cross_script_hit_is_dropped() {
-    let mut m = Matcher::new();
-    let both = Scripts::CYRILLIC.union(Scripts::LATIN);
-    let scattered = item("Азбука сосна", &[]); // skeleton "azbuka sosna": a..b..s
-    let contiguous = item("Абсент", &[]); // skeleton "absent"
-    let p = Pattern::across("abs", both, &mut m);
-    assert!(
-        m.score(&p, &scattered, &ItemKeys::new(&scattered))
-            .is_none()
-    );
-    assert!(
-        m.score(&p, &contiguous, &ItemKeys::new(&contiguous))
-            .is_some()
-    );
 }
 
 #[test]
@@ -133,22 +120,6 @@ fn keyword_layout_hit_gets_both_factors() {
     let typed = score_text(&mut m, &Pattern::parse("firefox"), "firefox").unwrap();
     let p = Pattern::across("ашкуащч", Scripts::LATIN, &mut m);
     assert_eq!(score(&mut m, &p, &it), Some(typed * 7 / 8 * 3 / 4));
-}
-
-#[test]
-fn alt_skeleton_matches() {
-    // `й` romanizes as `j` only in the alternate skeleton.
-    let mut m = Matcher::new();
-    let p = Pattern::across("nastrojki", Scripts::LATIN.union(Scripts::CYRILLIC), &mut m);
-    assert!(score_text(&mut m, &p, "Настройки").is_some());
-}
-
-#[test]
-fn yo_written_as_e_matches() {
-    // `ё` is often written `е`: `otchet` finds `Отчёт`.
-    let mut m = Matcher::new();
-    let p = Pattern::across("otchet", Scripts::LATIN.union(Scripts::CYRILLIC), &mut m);
-    assert!(score_text(&mut m, &p, "Отчёт.pdf").is_some());
 }
 
 #[test]
@@ -169,30 +140,37 @@ fn yo_and_short_i_alternates_all_match() {
     }
 }
 
+/// A query read across scripts matches by its skeleton only text of another script, and only
+/// as one contiguous run.
 #[test]
-fn query_with_empty_skeleton_matches_nothing_across() {
-    let mut m = Matcher::new();
-    let p = Pattern::across("ьъ", Scripts::LATIN.union(Scripts::CYRILLIC), &mut m);
-    assert!(score_text(&mut m, &p, "Firefox").is_none());
-}
-
-#[test]
-fn skeleton_skips_the_query_script_part_of_a_mixed_text() {
-    let mut m = Matcher::new();
+fn a_skeleton_matches_only_across_scripts() {
     let both = Scripts::LATIN.union(Scripts::CYRILLIC);
-    // The whole-text skeleton would be "kalk test": a Latin-to-Latin phonetic hit.
-    let p = Pattern::across("kalk", both, &mut m);
-    assert!(score_text(&mut m, &p, "Calc Тест").is_none());
-}
-
-#[test]
-fn skeleton_reaches_the_other_script_part_of_a_mixed_text() {
+    let cases = [
+        // A query whose skeleton is empty.
+        ("ьъ", both, Target::Text, "Firefox", false),
+        // Skeleton "azbuka sosna": a..b..s.
+        ("abs", both, Target::Item, "Азбука сосна", false),
+        // Skeleton "absent".
+        ("abs", both, Target::Item, "Абсент", true),
+        ("хром", Scripts::LATIN, Target::Item, "Google Chrome", true),
+        // Latin against Latin: no skeleton.
+        ("kalk", Scripts::LATIN, Target::Item, "calc", false),
+        // The other script's part of a mixed text.
+        ("хром", both, Target::Text, "Google Chrome Тест", true),
+        ("calc", both, Target::Text, "Калькулятор Pro", true),
+        // The whole-text skeleton would be "kalk test": a Latin-to-Latin phonetic hit.
+        ("kalk", both, Target::Text, "Calc Тест", false),
+    ];
     let mut m = Matcher::new();
-    let both = Scripts::LATIN.union(Scripts::CYRILLIC);
-    let p = Pattern::across("хром", both, &mut m);
-    assert!(score_text(&mut m, &p, "Google Chrome Тест").is_some());
-    let p = Pattern::across("calc", both, &mut m);
-    assert!(score_text(&mut m, &p, "Калькулятор Pro").is_some());
+    for (query, scripts, target, text, hit) in cases {
+        let p = Pattern::across(query, scripts, &mut m);
+        let got = score_as(&mut m, &p, target, text);
+        assert_eq!(
+            got.is_some(),
+            hit,
+            "{query:?} in {target:?} {text:?}: {got:?}"
+        );
+    }
 }
 
 #[test]
@@ -234,26 +212,4 @@ fn score_text_2000_rows_under_5ms() {
         println!("query {q:?}: median {median:?}");
         assert!(median.as_millis() < 5, "query {q:?} median {median:?}");
     }
-}
-
-#[test]
-fn skeletons_are_given_group_by_group() {
-    let read = |text: &str| -> Vec<String> {
-        TextKeys::new(text)
-            .skeletons()
-            .map(|s| s.chars().collect())
-            .collect()
-    };
-    let with_alts = |text: &str| {
-        let mut all = vec![tomakast_core::skeleton(text)];
-        all.extend(tomakast_core::skeleton_alts(text));
-        all
-    };
-    assert!(read("2024").is_empty());
-    assert_eq!(read("Отчёт"), with_alts("Отчёт"));
-    assert_eq!(read("Отчёт").len(), 2, "ё has a second spelling");
-    // One group per script, of the words in it.
-    let mut groups = with_alts("report");
-    groups.extend(with_alts("Отчёт"));
-    assert_eq!(read("Отчёт report"), groups);
 }

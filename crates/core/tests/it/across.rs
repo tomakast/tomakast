@@ -91,6 +91,8 @@ const FIRST_HITS: &[(&str, &str)] = &[
     ("калк", "Калькулятор"),
     ("хром", "Chromium"),
     ("yandex", "Yandex Disk"),
+    // Two words typed in the wrong layout.
+    ("мшыгфд ыегвшщ", "Visual Studio Code"),
 ];
 
 fn top(hits: &[Hit], n: usize) -> String {
@@ -121,18 +123,6 @@ fn pairs_levels_0_to_3() {
         failures.is_empty(),
         "failing pairs:\n{}",
         failures.join("\n")
-    );
-}
-
-#[test]
-fn multi_word_layout_query() {
-    let mut e = engine(corpus());
-    let hits = e.search("мшыгфд ыегвшщ", now());
-    assert_eq!(
-        titles(&hits).first(),
-        Some(&"Visual Studio Code"),
-        "{}",
-        top(&hits, 5)
     );
 }
 

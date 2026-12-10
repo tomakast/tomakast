@@ -65,16 +65,6 @@ fn time_of_day_window_wraps_midnight() {
 }
 
 #[test]
-fn query_hits_use_prefix_of_recorded_query() {
-    let w = RankWeights::default();
-    let now = now();
-    let model = UsageModel::new(vec![record("FIR", now)]);
-    assert_eq!(model.stats("fi", now, &w)[&item()].query_hits, 1);
-    assert_eq!(model.stats("fo", now, &w)[&item()].query_hits, 0);
-    assert_eq!(model.stats("", now, &w)[&item()].query_hits, 0);
-}
-
-#[test]
 fn zero_usage_keeps_match_score() {
     assert_eq!(combined_score(120, 0.0, &RankWeights::default()), 120.0);
 }
@@ -87,27 +77,36 @@ fn from_unix_with_offset_computes_local_minute_and_day() {
     assert_eq!((b.local_minute, b.local_day), (1380, -1));
 }
 
+/// A typed query hits a recorded one it is a prefix of, whatever the case or the layout it
+/// was typed in; an empty query hits nothing.
 #[test]
-fn query_hits_ignore_layout() {
+fn query_hits_match_a_prefix_of_the_recorded_query() {
     let w = RankWeights::default();
     let now = now();
-    let model = UsageModel::new(vec![record("ашкуащч", now)]);
-    assert_eq!(model.stats("fire", now, &w)[&item()].query_hits, 1);
-    assert_eq!(model.stats("ашку", now, &w)[&item()].query_hits, 1);
-
-    let model = UsageModel::new(vec![record("firefox", now)]);
-    assert_eq!(model.stats("ашк", now, &w)[&item()].query_hits, 1);
-}
-
-#[test]
-fn query_hits_ignore_case_of_shift_level_letters() {
-    let w = RankWeights::default();
-    let now = now();
-    // `Х` sits on a shifted punctuation key; it must lowercase before the layout remap.
-    let model = UsageModel::new(vec![record("хром", now)]);
-    assert_eq!(model.stats("Хр", now, &w)[&item()].query_hits, 1);
-
-    let mut model = UsageModel::new(Vec::new());
-    model.push(record("хром", now));
-    assert_eq!(model.stats("Хр", now, &w)[&item()].query_hits, 1);
+    // (recorded, given to the model on creation or pushed later, typed, hits)
+    let cases = [
+        ("FIR", false, "fi", 1),
+        ("FIR", false, "fo", 0),
+        ("FIR", false, "", 0),
+        ("ашкуащч", false, "fire", 1),
+        ("ашкуащч", false, "ашку", 1),
+        ("firefox", false, "ашк", 1),
+        // `Х` sits on a shifted punctuation key; it must lowercase before the layout remap.
+        ("хром", false, "Хр", 1),
+        ("хром", true, "Хр", 1),
+    ];
+    for (recorded, pushed, typed, hits) in cases {
+        let model = if pushed {
+            let mut model = UsageModel::new(Vec::new());
+            model.push(record(recorded, now));
+            model
+        } else {
+            UsageModel::new(vec![record(recorded, now)])
+        };
+        assert_eq!(
+            model.stats(typed, now, &w)[&item()].query_hits,
+            hits,
+            "{recorded:?} pushed: {pushed}, typed {typed:?}"
+        );
+    }
 }

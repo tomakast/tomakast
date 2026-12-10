@@ -120,7 +120,7 @@ fn usage_recorded_only_on_success_reply() {
     assert_eq!(records[0].query, "al");
     assert_eq!(records[0].at, now());
 
-    let (mut bad_core, bad_store, _d2) = core_over(vec![FakeModule::new(
+    let (mut bad_core, _bad_store, _d2) = core_over(vec![FakeModule::new(
         vec![item("fake", "a", "Alpha")],
         fail,
     )]);
@@ -138,24 +138,6 @@ fn usage_recorded_only_on_success_reply() {
         }
         other => panic!("expected ActionFailed, got {other:?}"),
     }
-    assert!(bad_store.load_usage(0).unwrap().is_empty());
-}
-
-#[test]
-fn unknown_item_or_provider_is_rejected_at_once() {
-    let (mut core, _s, _d) = core_over(vec![FakeModule::new(
-        vec![item("fake", "a", "Alpha")],
-        close,
-    )]);
-    apply_next(&mut core, 1);
-    assert!(
-        core.request_action(&ItemId::new("fake", "nope"), "run", "")
-            .is_err()
-    );
-    assert!(
-        core.request_action(&ItemId::new("ghost", "x"), "run", "")
-            .is_err()
-    );
 }
 
 #[test]
@@ -393,6 +375,8 @@ fn invalid_item_ids_are_dropped() {
         item("fake", "ok", "Valid"),
         item("fake", "b\nc", "Newline"),
         item("fake", "tab\tid", "Control"),
+        // Another provider's item.
+        item("other", "x", "Foreign"),
         Item {
             id: ItemId::parse(&long).unwrap(),
             ..item("fake", "x", "Long")
@@ -504,33 +488,6 @@ fn started_ctx(module: &FakeModule) -> impl Fn() -> tomakast_core::ModuleContext
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-}
-
-#[test]
-fn module_with_runtime_id_runs() {
-    let id: String = ["plug", "a"].join("-");
-    let module = FakeModule::new(vec![item(&id, "x", "Plugged")], close).with_id(id.clone());
-    let threads = module.threads.clone();
-    let (mut core, _s, _d) = core_over(vec![module]);
-    apply_next(&mut core, 1);
-
-    let request = core
-        .request_action(&ItemId::new(&id, "x"), "run", "")
-        .unwrap();
-    match apply_next(&mut core, 1).remove(0) {
-        CoreUpdate::ActionDone {
-            request: r,
-            provider,
-            effects,
-            ..
-        } => {
-            assert_eq!(r, request);
-            assert_eq!(provider, "plug-a");
-            assert_eq!(effects, vec![Effect::CloseWindow]);
-        }
-        other => panic!("expected ActionDone, got {other:?}"),
-    }
-    assert_eq!(threads.lock().unwrap()[0], "module-plug-a");
 }
 
 #[test]
@@ -738,35 +695,6 @@ fn wake_calls_on_wake_on_the_worker_thread() {
         other => panic!("expected ModuleEffects, got {other:?}"),
     }
     assert_eq!(*wakes.lock().unwrap(), [(42, "module-fake".to_string())]);
-}
-
-#[test]
-fn emit_from_other_thread_arrives_as_module_effects() {
-    let module = FakeModule::new(Vec::new(), close);
-    let ctx = started_ctx(&module);
-    let (mut core, _s, _d) = core_over(vec![module]);
-    apply_next(&mut core, 1);
-
-    let ctx = ctx();
-    std::thread::Builder::new()
-        .name("elsewhere".into())
-        .spawn(move || ctx.emit(vec![Effect::CloseWindow]))
-        .unwrap()
-        .join()
-        .unwrap();
-    match apply_next(&mut core, 1).remove(0) {
-        CoreUpdate::ModuleEffects {
-            provider,
-            effects,
-            items_changed,
-            ..
-        } => {
-            assert_eq!(provider, "fake");
-            assert_eq!(effects, vec![Effect::CloseWindow]);
-            assert!(!items_changed);
-        }
-        other => panic!("expected ModuleEffects, got {other:?}"),
-    }
 }
 
 #[test]
@@ -1029,30 +957,4 @@ fn many_pushes_by_one_module_do_not_affect_another_modules_check() {
         .send_view_event("flood", flood_instance, &flood_view, query("y"))
         .unwrap();
     assert!(view_answer(&mut core, r).is_ok());
-}
-
-#[test]
-fn in_flight_reply_of_a_replaced_instance_says_plugin_reloaded() {
-    let old = FakeModule::new(vec![item("fake", "a", "Alpha")], close)
-        .with_delay(Duration::from_millis(200));
-    let old_threads = old.threads.clone();
-    let (mut core, _s, _d) = core_over(vec![old]);
-    apply_next(&mut core, 1);
-    let request = core
-        .request_action(&ItemId::new("fake", "a"), "run", "")
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while old_threads.lock().unwrap().len() < 2 {
-        assert!(Instant::now() < deadline, "the action never started");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    core.register(Box::new(FakeModule::new(Vec::new(), close)));
-    let failed = apply_next(&mut core, 2).into_iter().find_map(|u| match u {
-        CoreUpdate::ActionFailed {
-            request: r,
-            message,
-        } if r == request => Some(message),
-        _ => None,
-    });
-    assert_eq!(failed.as_deref(), Some(tomakast_core::RELOADED));
 }

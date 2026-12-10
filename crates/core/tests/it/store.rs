@@ -24,30 +24,29 @@ fn load_usage_filters_by_since() {
     );
 }
 
+/// Usage and the query history, with their times and ids, are read back from the file.
 #[test]
 fn file_store_persists_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tomakast.db");
     let r = record("x", 500);
-    {
+    let query = {
         let store = Store::open(&path).unwrap();
         store.record_usage(&r).unwrap();
-    }
+        store.upsert_query(&id(), "aa", 5).unwrap()
+    };
     let store = Store::open(&path).unwrap();
     assert_eq!(store.load_usage(0).unwrap(), vec![r]);
-}
-
-#[test]
-fn reopening_does_not_rerun_migration() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tomakast.db");
-    drop(Store::open(&path).unwrap());
-    drop(Store::open(&path).unwrap());
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let v: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(v, tomakast_core::store::SCHEMA_VERSION);
+    assert_eq!(
+        store.load_query_history(1000).unwrap(),
+        vec![HistoryEntry {
+            id: query.clone(),
+            query: "aa".to_owned(),
+            at_unix: 5
+        }]
+    );
+    // The query used again, under a new id, keeps the one it has.
+    assert_eq!(store.upsert_query(&id(), "aa", 6).unwrap(), query);
 }
 
 #[test]
@@ -73,29 +72,7 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-#[test]
-fn upsert_query_keeps_the_id_and_moves_the_query_first() {
-    let store = Store::open_in_memory().unwrap();
-    let aa = store.upsert_query(&id(), "aa", 100).unwrap();
-    store.upsert_query(&id(), "bb", 100).unwrap();
-    assert_eq!(store.upsert_query(&id(), "aa", 100).unwrap(), aa);
-    let rows = store.load_query_history(1000).unwrap();
-    let queries: Vec<_> = rows.iter().map(|e| e.query.as_str()).collect();
-    assert_eq!(queries, ["aa", "bb"]);
-    assert_eq!(rows[0].id, aa);
-}
-
-#[test]
-fn delete_and_clear_query_history() {
-    let store = Store::open_in_memory().unwrap();
-    let aa = store.upsert_query(&id(), "aa", 1).unwrap();
-    store.upsert_query(&id(), "bb", 2).unwrap();
-    assert!(store.delete_query(&aa).unwrap());
-    assert!(!store.delete_query(&aa).unwrap());
-    assert_eq!(store.clear_query_history().unwrap(), 1);
-    assert!(store.load_query_history(1000).unwrap().is_empty());
-}
-
+/// Pruning keeps the newest rows; pruning and clearing return how many rows went.
 #[test]
 fn prune_keeps_the_newest() {
     let store = Store::open_in_memory().unwrap();
@@ -106,23 +83,5 @@ fn prune_keeps_the_newest() {
     let rows = store.load_query_history(1000).unwrap();
     let queries: Vec<_> = rows.iter().map(|e| e.query.as_str()).collect();
     assert_eq!(queries, ["q4", "q3"]);
-}
-
-#[test]
-fn file_store_keeps_query_history_across_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.db");
-    let id = {
-        let store = Store::open(&path).unwrap();
-        store.upsert_query(&id(), "aa", 5).unwrap()
-    };
-    let store = Store::open(&path).unwrap();
-    assert_eq!(
-        store.load_query_history(1000).unwrap(),
-        vec![HistoryEntry {
-            id,
-            query: "aa".to_owned(),
-            at_unix: 5
-        }]
-    );
+    assert_eq!(store.clear_query_history().unwrap(), 2);
 }

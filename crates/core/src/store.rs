@@ -228,38 +228,77 @@ mod tests {
     }
 
     #[test]
-    fn store_migrates_v1_to_v5_keeping_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(SCHEMA_V1).unwrap();
-            conn.pragma_update(None, "user_version", 1).unwrap();
-            conn.execute(
-                "INSERT INTO usage(id, item_id, query, at_unix, local_day, local_minute, modified_at)
-                 VALUES ('u1', 'apps/firefox', 'fi', 100, 5, 60, 100)",
-                [],
-            )
-            .unwrap();
+    fn store_migrates_to_v5_keeping_usage_with_an_empty_history() {
+        type Usage<'a> = (&'a str, &'a str, &'a str, i64);
+        let cases: [(i64, &[&str], &[Usage]); 2] = [
+            (1, &[SCHEMA_V1], &[("u1", "apps/firefox", "fi", 100)]),
+            (
+                3,
+                &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3],
+                &[
+                    ("u1", "apps/firefox", "Fi", 100),
+                    ("u2", "apps/files", "files", 200),
+                ],
+            ),
+        ];
+        for (from, schemas, usage) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                for schema in schemas {
+                    conn.execute_batch(schema).unwrap();
+                }
+                conn.pragma_update(None, "user_version", from).unwrap();
+                for (id, item, query, at) in usage {
+                    conn.execute(
+                        "INSERT INTO usage(id, item_id, query, at_unix, local_day, local_minute, modified_at)
+                         VALUES (?1, ?2, ?3, ?4, 5, 60, ?4)",
+                        params![id, item, query, at],
+                    )
+                    .unwrap();
+                }
+            }
+            let store = Store::open(&path).unwrap();
+            let version: i64 = store
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 5, "from v{from}");
+            let mut rows: Vec<(String, String)> = store
+                .load_usage(0)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.id, r.item.as_str().to_owned()))
+                .collect();
+            rows.sort();
+            let want: Vec<(String, String)> = usage
+                .iter()
+                .map(|(id, item, _, _)| (id.to_string(), item.to_string()))
+                .collect();
+            assert_eq!(rows, want, "from v{from}");
+            assert!(
+                store.load_query_history(1000).unwrap().is_empty(),
+                "from v{from}"
+            );
+            let names = tables(&store.conn);
+            assert!(
+                names.contains(&"plugin_kv".to_owned()),
+                "from v{from}: {names:?}"
+            );
+            assert!(
+                names.contains(&"plugin_grants".to_owned()),
+                "from v{from}: {names:?}"
+            );
+            // A second open is a no-op.
+            drop(store);
+            let again = Store::open(&path).unwrap();
+            assert_eq!(
+                again.load_usage(0).unwrap().len(),
+                usage.len(),
+                "from v{from}"
+            );
         }
-        let store = Store::open(&path).unwrap();
-        let rows = store.load_usage(0).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "u1");
-        assert_eq!(rows[0].item.as_str(), "apps/firefox");
-        let version: i64 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 5);
-        assert!(store.load_query_history(1000).unwrap().is_empty());
-        let names = tables(&store.conn);
-        assert!(names.contains(&"plugin_kv".to_owned()), "{names:?}");
-        assert!(names.contains(&"plugin_grants".to_owned()), "{names:?}");
-        // A second open is a no-op.
-        drop(store);
-        let again = Store::open(&path).unwrap();
-        assert_eq!(again.load_usage(0).unwrap().len(), 1);
     }
 
     #[test]
@@ -288,47 +327,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!((name, author), (None, None), "an old grant knows no name");
-    }
-
-    #[test]
-    fn fresh_store_is_v5() {
-        let store = Store::open_in_memory().unwrap();
-        let version: i64 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 5);
-        assert!(tables(&store.conn).contains(&"plugin_grants".to_owned()));
-        assert!(tables(&store.conn).contains(&"query_history".to_owned()));
-    }
-
-    #[test]
-    fn store_migrates_v3_to_v4_with_an_empty_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(SCHEMA_V1).unwrap();
-            conn.execute_batch(SCHEMA_V2).unwrap();
-            conn.execute_batch(SCHEMA_V3).unwrap();
-            conn.pragma_update(None, "user_version", 3).unwrap();
-            for (id, query, at) in [("u1", "Fi", 100), ("u2", "files", 200)] {
-                conn.execute(
-                    "INSERT INTO usage(id, item_id, query, at_unix, local_day, local_minute, modified_at)
-                     VALUES (?1, ?2, ?3, ?4, 5, 60, ?4)",
-                    params![id, if id == "u1" { "apps/firefox" } else { "apps/files" }, query, at],
-                )
-                .unwrap();
-            }
-        }
-        let store = Store::open(&path).unwrap();
-        let version: i64 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 5);
-        assert_eq!(store.load_usage(0).unwrap().len(), 2);
-        assert!(store.load_query_history(1000).unwrap().is_empty());
     }
 
     #[test]
@@ -366,6 +364,14 @@ mod tests {
             (permissions.as_str(), name.as_str(), decided_at, widgets),
             ("storage = true", "P", 7, None),
             "the grant is intact and approved no widgets"
+        );
+        // A new database has the column from the start.
+        let fresh = Store::open_in_memory().unwrap();
+        assert!(
+            fresh
+                .conn
+                .prepare("SELECT widgets FROM plugin_grants")
+                .is_ok()
         );
     }
 

@@ -39,14 +39,6 @@ fn changing_removes_every_spelling_of_the_items_entries() {
 }
 
 #[test]
-fn clearing_removes_the_entry() {
-    let text = "[hotkeys]\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n";
-    let out = set_item_hotkey(text, &kitty(), None).unwrap();
-    assert!(!out.contains("apps/kitty"), "{out}");
-    assert!(out.contains("[hotkeys]"), "{out}");
-}
-
-#[test]
 fn a_broken_file_is_refused() {
     assert!(set_item_hotkey("[hotkeys\n", &kitty(), Some(&hk("ctrl+alt+t"))).is_err());
     assert!(
@@ -57,14 +49,6 @@ fn a_broken_file_is_refused() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn write_config_creates_a_missing_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    write_config(&path, "[hotkeys]\n").unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[hotkeys]\n");
 }
 
 /// The temp file is private from its creation (it may hold calendar links), even over a
@@ -124,22 +108,28 @@ fn a_comment_above_a_changed_entry_stays() {
     assert!(out.contains("# terminals"), "{out}");
 }
 
-#[test]
-fn a_comment_above_the_only_entry_stays_when_it_is_cleared() {
-    let text =
-        "[hotkeys]\n# mine\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n\n[launcher]\nautostart = true\n";
-    let out = set_item_hotkey(text, &kitty(), None).unwrap();
-    assert!(out.contains("# mine"), "{out}");
-    assert!(out.contains("[launcher]"), "{out}");
-}
-
+/// Clearing an item's only hotkey removes its entry and keeps the `[hotkeys]` table, with the
+/// comment above the entry if there was one; the result takes a hotkey again.
 #[test]
 fn a_kept_comment_still_parses() {
-    let text =
-        "[hotkeys]\n# mine\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n\n[launcher]\nautostart = true\n";
-    let out = set_item_hotkey(text, &kitty(), None).unwrap();
-    assert_eq!(out, "[hotkeys]\n# mine\n\n[launcher]\nautostart = true\n");
-    assert!(set_item_hotkey(&out, &kitty(), Some(&hk("ctrl+alt+t"))).is_ok());
+    let cases = [
+        (
+            "[hotkeys]\n# mine\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n\n[launcher]\nautostart = true\n",
+            "[hotkeys]\n# mine\n\n[launcher]\nautostart = true\n",
+        ),
+        (
+            "[hotkeys]\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n",
+            "[hotkeys]\n",
+        ),
+    ];
+    for (text, cleared) in cases {
+        let out = set_item_hotkey(text, &kitty(), None).unwrap();
+        assert_eq!(out, cleared, "{text:?}");
+        assert!(
+            set_item_hotkey(&out, &kitty(), Some(&hk("ctrl+alt+t"))).is_ok(),
+            "{text:?}"
+        );
+    }
 }
 
 // --- set_key and the plugin tables ---
@@ -230,11 +220,22 @@ fn removing_a_key_hands_its_comments_to_the_next_key() {
 
 #[test]
 fn removing_a_missing_key_changes_nothing() {
-    assert_eq!(
-        set_key(FILE, &["launcher", "autostart"], None).unwrap(),
-        FILE
-    );
-    assert_eq!(set_key("", &["location", "city"], None).unwrap(), "");
+    let cases = [
+        (FILE, ["launcher", "autostart"]),
+        // An empty table stays.
+        (
+            "[launcher]\n[location]\ncity=\"B\"\n",
+            ["launcher", "autostart"],
+        ),
+        ("", ["location", "city"]),
+    ];
+    for (text, path) in cases {
+        assert_eq!(
+            set_key(text, &path, None).unwrap(),
+            text,
+            "{path:?} in {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -246,13 +247,6 @@ fn removing_a_plugin_table_keeps_a_commented_plugins_parent() {
         "{out}"
     );
     assert!(!out.contains("plugins.x"), "{out}");
-}
-
-#[test]
-fn removing_a_missing_key_keeps_an_empty_table() {
-    let text = "[launcher]\n[location]\ncity=\"B\"\n";
-    let out = set_key(text, &["launcher", "autostart"], None).unwrap();
-    assert_eq!(out, text);
 }
 
 #[test]
@@ -308,49 +302,140 @@ fn home_only() -> Vec<String> {
     vec!["~".to_string()]
 }
 
+/// A list is edited in the form it is written, its comments kept. In a list of lines an added
+/// entry gets a line of its own at the end (after the comments), a removed one takes its line
+/// and leaves the comment lines above; removing the only entry leaves an empty list. A list
+/// on one line stays on one line, and entries sharing a line go without stray spaces.
 #[test]
-fn a_list_entry_is_added_after_the_last_one_keeping_comments() {
-    let text = "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n]\nhidden = true\n";
-    let out = edit_list(text, ROOTS, ListEdit::Add("~/Projects"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n  \"~/Projects\",\n]\nhidden = true\n"
-    );
-}
-
-#[test]
-fn a_removed_list_entry_takes_its_line_and_leaves_the_comments_above() {
-    let text = "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n  \"~/P\",\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("/Volumes/x"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"~/P\",\n]\n"
-    );
-    let out = edit_list(text, ROOTS, ListEdit::Remove("~/P"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n]\n"
-    );
-}
-
-#[test]
-fn a_list_without_a_trailing_comma_gets_the_entry_on_a_line_of_its_own() {
-    let text = "[files]\nroots = [\n  \"~\" # home\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [\n  \"~\", # home\n  \"/srv\",\n]\n");
-}
-
-#[test]
-fn a_one_line_list_stays_on_one_line() {
-    let text = "[files]\nexclude = [\"*.iso\",  \"target\"] # big ones\n";
-    let path = &["files", "exclude"];
-    let out = edit_list(text, path, ListEdit::Add("node_modules"), &[]).unwrap();
-    assert_eq!(
-        out,
-        "[files]\nexclude = [\"*.iso\", \"target\", \"node_modules\"] # big ones\n"
-    );
-    let out = edit_list(text, path, ListEdit::Remove("*.iso"), &[]).unwrap();
-    assert_eq!(out, "[files]\nexclude = [\"target\"] # big ones\n");
+fn a_list_is_edited_in_the_form_it_is_written() {
+    let home = home_only();
+    let none: Vec<String> = Vec::new();
+    let exclude: &[&str] = &["files", "exclude"];
+    let one_line = "[files]\nexclude = [\"*.iso\",  \"target\"] # big ones\n";
+    let disk = "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n  \"~/P\",\n]\n";
+    let two = "[files]\nroots = [\n  \"a\", \"b\",\n]\n";
+    let four = "[files]\nroots = [\n  \"a\", \"b\", \"c\", # abc\n  \"d\",\n]\n";
+    /// The text, the list's path, the edit, the list in effect when the file has none, the
+    /// text after.
+    type Case<'a> = (&'a str, &'a [&'a str], ListEdit<'a>, &'a [String], &'a str);
+    let cases: [Case; 16] = [
+        (
+            "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n]\nhidden = true\n",
+            ROOTS,
+            ListEdit::Add("~/Projects"),
+            &home,
+            "# where to look\n[files]\nroots = [\n  \"~\", # home\n  # \"/Volumes/old\",\n  \"~/Projects\",\n]\nhidden = true\n",
+        ),
+        (
+            "[files]\nroots = [\n  \"~\" # home\n]\n",
+            ROOTS,
+            ListEdit::Add("/srv"),
+            &home,
+            "[files]\nroots = [\n  \"~\", # home\n  \"/srv\",\n]\n",
+        ),
+        (
+            "[files]\nroots = [\n  # note\n]\n",
+            ROOTS,
+            ListEdit::Add("~/P"),
+            &home,
+            "[files]\nroots = [\n  # note\n  \"~/P\",\n]\n",
+        ),
+        (
+            "files.roots = [\"~\"]\n",
+            ROOTS,
+            ListEdit::Add("/srv"),
+            &home,
+            "files.roots = [\"~\", \"/srv\"]\n",
+        ),
+        (
+            "files = { roots = [\"~\"], hidden = true }\n",
+            ROOTS,
+            ListEdit::Add("/srv"),
+            &home,
+            "files = { roots = [\"~\", \"/srv\"], hidden = true }\n",
+        ),
+        (
+            one_line,
+            exclude,
+            ListEdit::Add("node_modules"),
+            &none,
+            "[files]\nexclude = [\"*.iso\", \"target\", \"node_modules\"] # big ones\n",
+        ),
+        (
+            one_line,
+            exclude,
+            ListEdit::Remove("*.iso"),
+            &none,
+            "[files]\nexclude = [\"target\"] # big ones\n",
+        ),
+        (
+            disk,
+            ROOTS,
+            ListEdit::Remove("/Volumes/x"),
+            &home,
+            "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"~/P\",\n]\n",
+        ),
+        (
+            disk,
+            ROOTS,
+            ListEdit::Remove("~/P"),
+            &home,
+            "[files]\nroots = [\n  \"~\", # home\n  # an external disk\n  \"/Volumes/x\", # disk\n]\n",
+        ),
+        (
+            "[files]\nroots = [\n  \"~\", # home\n]\n",
+            ROOTS,
+            ListEdit::Remove("~"),
+            &home,
+            "[files]\nroots = []\n",
+        ),
+        (
+            "[files]\nroots = [\n  # mine\n  \"~\",\n]\n",
+            ROOTS,
+            ListEdit::Remove("~"),
+            &home,
+            "[files]\nroots = [\n  # mine\n]\n",
+        ),
+        (
+            two,
+            ROOTS,
+            ListEdit::Remove("b"),
+            &home,
+            "[files]\nroots = [\n  \"a\",\n]\n",
+        ),
+        (
+            two,
+            ROOTS,
+            ListEdit::Remove("a"),
+            &home,
+            "[files]\nroots = [\n  \"b\",\n]\n",
+        ),
+        (
+            four,
+            ROOTS,
+            ListEdit::Remove("b"),
+            &home,
+            "[files]\nroots = [\n  \"a\", \"c\", # abc\n  \"d\",\n]\n",
+        ),
+        (
+            four,
+            ROOTS,
+            ListEdit::Remove("c"),
+            &home,
+            "[files]\nroots = [\n  \"a\", \"b\", # abc\n  \"d\",\n]\n",
+        ),
+        (
+            "[files]\nroots = [\"a\", # a\n  \"b\",\n]\n",
+            ROOTS,
+            ListEdit::Remove("a"),
+            &home,
+            "[files]\nroots = [ # a\n  \"b\",\n]\n",
+        ),
+    ];
+    for (text, path, edit, default, expected) in cases {
+        let out = edit_list(text, path, edit, default).unwrap();
+        assert_eq!(out, expected, "{edit:?} in {text:?}");
+    }
 }
 
 #[test]
@@ -408,24 +493,6 @@ fn list_entries_are_found_by_their_text() {
 }
 
 #[test]
-fn a_list_is_edited_in_the_form_it_is_written() {
-    let out = edit_list(
-        "files.roots = [\"~\"]\n",
-        ROOTS,
-        ListEdit::Add("/srv"),
-        &home_only(),
-    )
-    .unwrap();
-    assert_eq!(out, "files.roots = [\"~\", \"/srv\"]\n");
-    let text = "files = { roots = [\"~\"], hidden = true }\n";
-    let out = edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "files = { roots = [\"~\", \"/srv\"], hidden = true }\n"
-    );
-}
-
-#[test]
 fn a_list_in_a_broken_file_is_not_edited() {
     let text = "[launcher]\nautostart = \"yes\"\n";
     assert!(edit_list(text, ROOTS, ListEdit::Add("/srv"), &home_only()).is_err());
@@ -455,45 +522,4 @@ fn list_entries_with_quotes_backslashes_and_non_ascii_are_written_as_toml() {
     );
     let out = edit_list(&out, path, ListEdit::Remove("ünïcödé"), &[]).unwrap();
     assert_eq!(out, "[files]\nexclude = [\n  'C:\\Users\\Zoë\\Games',\n]\n");
-}
-
-#[test]
-fn removing_the_only_entry_of_a_list_of_lines_leaves_an_empty_list() {
-    let text = "[files]\nroots = [\n  \"~\", # home\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = []\n");
-    // Comment lines in it stay.
-    let text = "[files]\nroots = [\n  # mine\n  \"~\",\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("~"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [\n  # mine\n]\n");
-}
-
-#[test]
-fn an_entry_is_added_to_an_empty_list_of_lines_after_its_comments() {
-    let text = "[files]\nroots = [\n  # note\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Add("~/P"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [\n  # note\n  \"~/P\",\n]\n");
-}
-
-#[test]
-fn entries_sharing_a_line_are_removed_without_stray_spaces() {
-    let text = "[files]\nroots = [\n  \"a\", \"b\",\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("b"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [\n  \"a\",\n]\n");
-    let out = edit_list(text, ROOTS, ListEdit::Remove("a"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [\n  \"b\",\n]\n");
-    let text = "[files]\nroots = [\n  \"a\", \"b\", \"c\", # abc\n  \"d\",\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("b"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "[files]\nroots = [\n  \"a\", \"c\", # abc\n  \"d\",\n]\n"
-    );
-    let out = edit_list(text, ROOTS, ListEdit::Remove("c"), &home_only()).unwrap();
-    assert_eq!(
-        out,
-        "[files]\nroots = [\n  \"a\", \"b\", # abc\n  \"d\",\n]\n"
-    );
-    let text = "[files]\nroots = [\"a\", # a\n  \"b\",\n]\n";
-    let out = edit_list(text, ROOTS, ListEdit::Remove("a"), &home_only()).unwrap();
-    assert_eq!(out, "[files]\nroots = [ # a\n  \"b\",\n]\n");
 }

@@ -1027,17 +1027,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_place_is_its_line_and_column_in_characters() {
-        let text = "a = 1\nключ = 2\n";
-        assert_eq!(toml_place(text, 0), Some((1, 1)));
-        assert_eq!(toml_place(text, "a = 1\nключ".len()), Some((2, 5)));
-    }
-
-    #[test]
-    fn a_place_inside_a_character_or_past_the_text_has_none() {
-        let text = "ключ = 2";
-        assert_eq!(toml_place(text, 1), None);
-        assert_eq!(toml_place(text, text.len() + 1), None);
+    fn a_place_is_its_line_and_column_in_characters_or_none_off_a_character() {
+        let two_lines = "a = 1\nключ = 2\n";
+        let one_line = "ключ = 2";
+        let cases = [
+            ("the start", two_lines, 0, Some((1, 1))),
+            (
+                "after a Cyrillic key",
+                two_lines,
+                "a = 1\nключ".len(),
+                Some((2, 5)),
+            ),
+            ("inside a character", one_line, 1, None),
+            ("past the text", one_line, one_line.len() + 1, None),
+        ];
+        for (what, text, at, want) in cases {
+            assert_eq!(toml_place(text, at), want, "{what}");
+        }
         let error = toml_table("ключ").unwrap_err().to_string();
         assert!(error.starts_with("invalid TOML"), "{error}");
     }
