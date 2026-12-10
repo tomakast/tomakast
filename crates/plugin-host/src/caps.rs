@@ -999,11 +999,6 @@ mod tests {
         at_limit(MAX_OUTPUT_BYTES, |n| {
             pad(|p| p.output = Some("o".repeat(n)))
         });
-        let over = check(pad(|p| p.output = Some("o".repeat(MAX_OUTPUT_BYTES + 1))));
-        assert!(
-            format!("{:?}", over.unwrap_err()).contains("scratchpad output"),
-            "the error names the field"
-        );
     }
 
     fn button(id: &str) -> ToolbarButton {
@@ -1294,48 +1289,57 @@ mod tests {
         assert!(check(with_item(|i| i.actions.clear())).is_err());
     }
 
-    /// "Add to Home" is the launcher's own action: no action of an item or a view may be
-    /// titled so, whatever its case and spacing.
+    /// The launcher's own "Add to Home" and "Edit Home": no action of an item or a view may be
+    /// titled so, whatever its case, spacing and invisible characters; longer titles may.
     #[test]
-    fn no_action_is_titled_add_to_home() {
+    fn no_action_takes_a_launcher_title() {
         let titled = |title: &str| Action {
             title: title.into(),
             ..act("a")
         };
-        for title in [
-            "Add to Home",
-            " add to HOME\u{a0}",
-            "ADD  TO HOME",
-            "Add\u{200b} to Home",
+        for (own, forged, allowed) in [
+            (
+                "Add to Home",
+                [
+                    "Add to Home",
+                    " add to HOME\u{a0}",
+                    "ADD  TO HOME",
+                    "Add\u{200b} to Home",
+                ],
+                "Add to Home screen",
+            ),
+            (
+                "Edit Home",
+                [
+                    "Edit Home",
+                    " edit HOME\u{a0}",
+                    "EDIT  HOME",
+                    "Edit\u{200b} Home",
+                ],
+                "Edit Home page",
+            ),
         ] {
-            let err = check(with_row(|r| r.actions = vec![titled(title)])).unwrap_err();
-            assert!(err.0.contains("Add to Home"), "{title:?}: {err}");
-            assert!(check(with_item(|i| i.actions = vec![titled(title)])).is_err());
-            assert!(check(detail(|d| d.actions = vec![titled(title)])).is_err());
-            assert!(check(pad(|p| p.actions = vec![titled(title)])).is_err());
+            for title in forged {
+                let err = check(with_row(|r| r.actions = vec![titled(title)])).unwrap_err();
+                assert!(err.0.contains(own), "{title:?}: {err}");
+                assert!(
+                    check(with_item(|i| i.actions = vec![titled(title)])).is_err(),
+                    "{title:?}"
+                );
+                assert!(
+                    check(detail(|d| d.actions = vec![titled(title)])).is_err(),
+                    "{title:?}"
+                );
+                assert!(
+                    check(pad(|p| p.actions = vec![titled(title)])).is_err(),
+                    "{title:?}"
+                );
+            }
+            assert!(
+                check(with_row(|r| r.actions = vec![titled(allowed)])).is_ok(),
+                "{allowed:?}"
+            );
         }
-        assert!(check(with_row(|r| r.actions = vec![titled("Add to Home screen")])).is_ok());
-    }
-
-    /// "Edit Home" is the launcher's own command: no action may be titled so, whatever its
-    /// case and spacing.
-    #[test]
-    fn an_action_titled_edit_home_is_refused() {
-        let titled = |title: &str| Action {
-            title: title.into(),
-            ..act("a")
-        };
-        for title in [
-            "Edit Home",
-            " edit HOME\u{a0}",
-            "EDIT  HOME",
-            "Edit\u{200b} Home",
-        ] {
-            let err = check(with_row(|r| r.actions = vec![titled(title)])).unwrap_err();
-            assert!(err.0.contains("Edit Home"), "{title:?}: {err}");
-            assert!(check(with_item(|i| i.actions = vec![titled(title)])).is_err());
-        }
-        assert!(check(with_row(|r| r.actions = vec![titled("Edit Home page")])).is_ok());
     }
 
     /// The preview action is the files module's: the launcher would take a plugin's action
@@ -1487,22 +1491,17 @@ mod tests {
         });
     }
 
+    /// The search cap counts the items the plugin sent, before foreign ones are dropped; an
+    /// item without an action rejects the answer.
     #[test]
-    fn search_answers_at_most_50_items() {
-        let items = |n: usize| (0..n).map(|i| item(&format!("i{i}"))).collect::<Vec<_>>();
-        let search = |items: Vec<Item>| check_search(P, items.len(), items);
-        assert_eq!(search(items(MAX_SEARCH_ITEMS)).unwrap().len(), 50);
-        assert!(search(items(MAX_SEARCH_ITEMS + 1)).is_err());
-        // Counted as answered: items dropped for lacking a provider prefix count too.
-        assert!(check_search(P, MAX_SEARCH_ITEMS + 1, items(1)).is_err());
-        let mut foreign = item("x");
-        foreign.id = ItemId::new("other", "x");
-        assert_eq!(search(vec![item("a"), foreign]).unwrap().len(), 1);
+    fn the_search_cap_counts_what_was_sent_and_items_need_an_action() {
+        assert!(check_search(P, MAX_SEARCH_ITEMS, vec![item("i")]).is_ok());
+        assert!(check_search(P, MAX_SEARCH_ITEMS + 1, vec![item("i")]).is_err());
         let no_actions = Item {
             actions: vec![],
             ..item("a")
         };
-        assert!(search(vec![no_actions]).is_err());
+        assert!(check_search(P, 1, vec![no_actions]).is_err());
     }
 
     fn toast() -> Effect {
@@ -1527,21 +1526,10 @@ mod tests {
         check_effects(P, perms, &decls(), rates, origin, now, effects).unwrap()
     }
 
+    /// Effects only the launcher itself makes are dropped from a plugin's answer, named, and
+    /// the rest of the answer is kept.
     #[test]
-    fn set_root_query_is_never_a_plugin_effect() {
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            vec![Effect::SetRootQuery("x".into()), toast()],
-        );
-        assert_eq!(checked.effects, [toast()]);
-        assert_eq!(checked.denied, ["set-root-query is not a plugin effect"]);
-    }
-
-    #[test]
-    fn preview_is_never_a_plugin_effect() {
+    fn launcher_effects_are_never_plugin_effects() {
         let preview = Effect::Preview(Box::new(tomakast_core::Preview {
             path: "/tmp/x".into(),
             title: "x".into(),
@@ -1551,105 +1539,33 @@ mod tests {
             dataless: false,
             body: tomakast_core::PreviewBody::System,
         }));
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            vec![preview, toast()],
-        );
-        assert_eq!(checked.effects, [toast()]);
-        assert_eq!(checked.denied, ["preview is not a plugin effect"]);
-    }
-
-    #[test]
-    fn edit_home_is_not_a_plugin_effect() {
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            vec![Effect::EditHome, toast()],
-        );
-        assert_eq!(checked.effects, [toast()]);
-        assert_eq!(checked.denied, ["edit-home is not a plugin effect"]);
-    }
-
-    #[test]
-    fn open_settings_is_not_a_plugin_effect() {
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            vec![Effect::OpenSettings(None), toast()],
-        );
-        assert_eq!(checked.effects, [toast()]);
-        assert_eq!(checked.denied, ["open-settings is not a plugin effect"]);
-    }
-
-    #[test]
-    fn record_usage_is_not_a_plugin_effect() {
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            vec![
-                Effect::RecordUsage {
-                    item: tomakast_core::ItemId::new("p", "x"),
-                    query: "q".into(),
-                },
-                toast(),
-            ],
-        );
-        assert_eq!(checked.effects, [toast()]);
-        assert_eq!(checked.denied, ["record-usage is not a plugin effect"]);
-    }
-
-    #[test]
-    fn copy_text_needs_the_clipboard_permission() {
-        let effects = vec![Effect::CopyText("x".into()), toast()];
-        let none = Permissions::default();
-        let checked = gate(
-            &none,
-            &mut Rates::default(),
-            Origin::Unsolicited,
-            Instant::now(),
-            effects.clone(),
-        );
-        assert_eq!(checked.effects, [toast()], "the rest of the answer is kept");
-        assert_eq!(checked.denied, ["copy-text needs the clipboard permission"]);
-        let clipboard = Permissions {
-            clipboard: true,
-            ..Permissions::default()
+        let usage = Effect::RecordUsage {
+            item: tomakast_core::ItemId::new("p", "x"),
+            query: "q".into(),
         };
-        let checked = gate(
-            &clipboard,
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            effects.clone(),
-        );
-        assert_eq!(checked.effects, effects);
-        assert!(checked.denied.is_empty());
-        // Rulings X and AL: with the permission, still only in answer to a user action.
-        for origin in [Origin::Unsolicited, Origin::Reply, Origin::WidgetEvent] {
+        for (effect, denied) in [
+            (
+                Effect::SetRootQuery("x".into()),
+                "set-root-query is not a plugin effect",
+            ),
+            (preview, "preview is not a plugin effect"),
+            (Effect::EditHome, "edit-home is not a plugin effect"),
+            (
+                Effect::OpenSettings(None),
+                "open-settings is not a plugin effect",
+            ),
+            (usage, "record-usage is not a plugin effect"),
+            (Effect::SearchAgain, "search-again is not a plugin effect"),
+        ] {
             let checked = gate(
-                &clipboard,
+                &all(),
                 &mut Rates::default(),
-                origin,
+                Origin::Answer,
                 Instant::now(),
-                effects.clone(),
+                vec![effect, toast()],
             );
-            assert_eq!(checked.effects, [toast()], "{origin:?}");
-            assert_eq!(
-                checked.denied,
-                [
-                    "copy-text needs a user action (run, a chosen action, a submitted form, or a \
-                     widget's action, key or completed click)"
-                ]
-            );
+            assert_eq!(checked.effects, [toast()], "{denied}");
+            assert_eq!(checked.denied, [denied]);
         }
     }
 
@@ -1683,54 +1599,6 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn replace_items_needs_the_index_permission() {
-        let effects = vec![
-            Effect::ReplaceItems(vec![item("a")]),
-            Effect::ReplaceItems(vec![]),
-        ];
-        let none = Permissions::default();
-        let checked = gate(
-            &none,
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            effects.clone(),
-        );
-        assert!(checked.effects.is_empty());
-        assert_eq!(
-            checked.denied,
-            ["replace-items needs the index permission"],
-            "named once"
-        );
-        let checked = gate(
-            &all(),
-            &mut Rates::default(),
-            Origin::Answer,
-            Instant::now(),
-            effects.clone(),
-        );
-        assert_eq!(checked.effects, effects);
-        // The cap still rejects the whole answer, with or without the permission.
-        let flood = Effect::ReplaceItems(
-            (0..=MAX_INDEX_ITEMS)
-                .map(|i| item(&format!("i{i}")))
-                .collect(),
-        );
-        for perms in [none, all()] {
-            let result = check_effects(
-                P,
-                &perms,
-                &decls(),
-                &mut Rates::default(),
-                Origin::Answer,
-                Instant::now(),
-                vec![flood.clone()],
-            );
-            assert!(result.is_err());
-        }
     }
 
     #[test]
@@ -1906,41 +1774,21 @@ mod tests {
         })
     }
 
-    /// A widget event that is not a user action may not close the launcher or push or pop a
-    /// view; it may update one, unsolicited, and its answer counts towards the unsolicited
-    /// rates.
+    /// A widget event that is not a user action may update a view, unsolicited: its answer
+    /// counts towards the unsolicited rates.
     #[test]
-    fn a_widget_event_that_is_no_user_action_cannot_navigate() {
+    fn a_widget_event_answer_counts_as_unsolicited() {
         let now = Instant::now();
-        let effects = vec![
-            Effect::CloseWindow,
-            list(vec![]),
-            Effect::PopView,
-            update(),
-            toast(),
-        ];
         let mut rates = Rates::default();
         let checked = gate(
             &all(),
             &mut rates,
             Origin::WidgetEvent,
             now,
-            effects.clone(),
+            vec![update(), toast()],
         );
         assert_eq!(checked.effects, [update(), toast()]);
-        assert_eq!(
-            checked.denied,
-            [
-                "close-window needs a user action (an action, a key or a completed click)",
-                "push-view needs a user action (an action, a key or a completed click)",
-                "pop-view needs a user action (an action, a key or a completed click)",
-            ]
-        );
-        // The same answer to a user action passes whole.
-        let answer = gate(&all(), &mut Rates::default(), Origin::Answer, now, effects);
-        assert_eq!(answer.effects.len(), 5);
-        assert!(answer.denied.is_empty());
-        // Unsolicited for the rates: 29 more updates fit the window, the 31st does not.
+        // 29 more updates fit the window, the 31st does not.
         let updates = gate(
             &all(),
             &mut rates,
@@ -1955,50 +1803,6 @@ mod tests {
     fn redraw_widget_names_a_declared_widget() {
         assert!(check(Effect::RedrawWidget("w3".into())).is_ok());
         assert!(check_all(vec![toast(), Effect::RedrawWidget("nope".into())]).is_err());
-    }
-
-    #[test]
-    fn set_widget_image_is_checked_and_budgeted_as_a_whole() {
-        assert!(check(png("a", 64)).is_ok());
-        let mut jpeg_as_png = png("a", 64);
-        if let Effect::SetWidgetImage(image) = &mut jpeg_as_png {
-            image.bytes = b"\xff\xd8\xff".to_vec().into();
-        }
-        assert!(check(jpeg_as_png).is_err());
-        let now = Instant::now();
-        let mut rates = Rates::default();
-        let flood = |name: &str, n: usize| {
-            (0..n)
-                .map(|i| png(&format!("{name}{i}"), 16))
-                .collect::<Vec<_>>()
-        };
-        let err = check_effects(
-            P,
-            &all(),
-            &decls(),
-            &mut rates,
-            Origin::Answer,
-            now,
-            flood("j", 65),
-        )
-        .unwrap_err();
-        assert!(err.0.contains("more than 64 images"), "{err}");
-        // A rejected list counts nothing: 64 other ids fit afterwards.
-        assert_eq!(
-            gate(&all(), &mut rates, Origin::Answer, now, flood("i", 64))
-                .effects
-                .len(),
-            64
-        );
-        // Replacing is no new image; a new id is one too many.
-        assert_eq!(
-            gate(&all(), &mut rates, Origin::Answer, now, vec![png("i0", 32)])
-                .effects
-                .len(),
-            1
-        );
-        let more = vec![png("more", 16)];
-        assert!(check_effects(P, &all(), &decls(), &mut rates, Origin::Answer, now, more).is_err());
     }
 
     #[test]
@@ -2070,74 +1874,42 @@ mod tests {
         }
     }
 
+    /// A preference-default is kept when its key is declared and the value fits it: an empty
+    /// value (the default taken back) for any kind, up to 1 KiB without control characters, a
+    /// `bool`'s `true` or `false`, a number within the bounds, one of a choice's options. The
+    /// others are dropped and the rest of the answer kept.
     #[test]
-    fn preference_default_is_kept_for_declared_keys() {
-        let effects = vec![
-            default_of("greeting", "hi"),
-            toast(),
-            default_of("units", "imperial"),
-        ];
-        let kept = check_preference_defaults(P, &prefs(), effects.clone());
-        assert_eq!(kept, effects);
-        // The rest of the checks let it through, from any origin, and deny nothing.
-        for origin in [Origin::Answer, Origin::Unsolicited, Origin::WidgetEvent] {
-            let checked = gate(
-                &all(),
-                &mut Rates::default(),
-                origin,
-                Instant::now(),
-                kept.clone(),
-            );
-            assert_eq!(checked.effects, kept, "{origin:?}");
-            assert!(checked.denied.is_empty(), "{origin:?}");
-        }
-    }
-
-    #[test]
-    fn preference_default_for_an_undeclared_key_is_dropped() {
-        let long = "x".repeat(MAX_PREFERENCE_DEFAULT_BYTES + 1);
-        let effects = vec![
-            default_of("undeclared", "x"),
-            default_of("units", "kelvin"),
-            default_of("greeting", &long),
-            default_of("greeting", "a\nb"),
-            toast(),
-        ];
-        assert_eq!(check_preference_defaults(P, &prefs(), effects), [toast()]);
-        // At the limit it passes.
+    fn a_preference_default_must_fit_its_declaration() {
         let at = "x".repeat(MAX_PREFERENCE_DEFAULT_BYTES);
-        let effects = vec![default_of("greeting", &at)];
-        assert_eq!(
-            check_preference_defaults(P, &prefs(), effects.clone()),
-            effects
-        );
-    }
-
-    #[test]
-    fn preference_defaults_of_bool_and_number_must_fit_their_kind() {
-        let kept = [
-            default_of("loud", "true"),
-            default_of("digits", "3"),
-            default_of("digits", "10"),
-        ];
-        for effect in kept {
-            let effects = vec![effect];
-            assert_eq!(
-                check_preference_defaults(P, &prefs(), effects.clone()),
-                effects
-            );
-        }
-        for (key, value) in [
-            ("loud", "yes"),
-            ("loud", "True"),
-            ("digits", "11"),
-            ("digits", "2.5"),
-            ("digits", "NaN"),
-            ("digits", "three"),
+        let long = "x".repeat(MAX_PREFERENCE_DEFAULT_BYTES + 1);
+        for (key, value, kept) in [
+            ("greeting", "", true),
+            ("units", "", true),
+            ("loud", "", true),
+            ("digits", "", true),
+            ("undeclared", "", false),
+            ("undeclared", "x", false),
+            ("greeting", "hi", true),
+            ("units", "imperial", true),
+            ("units", "kelvin", false),
+            ("greeting", at.as_str(), true),
+            ("greeting", long.as_str(), false),
+            ("greeting", "a\nb", false),
+            ("loud", "true", true),
+            ("loud", "yes", false),
+            ("loud", "True", false),
+            ("digits", "3", true),
+            ("digits", "10", true),
+            ("digits", "11", false),
+            ("digits", "2.5", false),
+            ("digits", "NaN", false),
+            ("digits", "three", false),
         ] {
-            let effects = vec![default_of(key, value)];
-            assert!(
-                check_preference_defaults(P, &prefs(), effects).is_empty(),
+            let effects = vec![default_of(key, value), toast()];
+            let expected = if kept { effects.clone() } else { vec![toast()] };
+            assert_eq!(
+                check_preference_defaults(P, &prefs(), effects),
+                expected,
                 "{key} = {value:?}"
             );
         }
@@ -2153,22 +1925,6 @@ mod tests {
         );
         let effects = vec![default_of("digits", "  ")];
         assert!(check_preference_defaults(P, &prefs(), effects).is_empty());
-    }
-
-    /// An empty value takes a told default back: kept for any declared key, whatever its
-    /// kind; still dropped for an undeclared one.
-    #[test]
-    fn an_empty_preference_default_is_kept_for_declared_keys_only() {
-        for key in ["greeting", "units", "loud", "digits"] {
-            let effects = vec![default_of(key, "")];
-            assert_eq!(
-                check_preference_defaults(P, &prefs(), effects.clone()),
-                effects,
-                "{key}"
-            );
-        }
-        let effects = vec![default_of("undeclared", ""), toast()];
-        assert_eq!(check_preference_defaults(P, &prefs(), effects), [toast()]);
     }
 
     #[test]

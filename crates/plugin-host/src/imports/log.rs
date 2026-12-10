@@ -95,28 +95,26 @@ impl Host for HostState {
 mod tests {
     use super::*;
 
+    /// A long line is cut whole on a character boundary to the limit, escapes counted, with
+    /// `…` marking the cut.
     #[test]
     fn long_messages_are_cut_on_a_char_boundary() {
-        let ascii = "a".repeat(MAX_LOG_BYTES + 10);
-        let cleaned = clean(&ascii);
-        assert_eq!(cleaned.len(), MAX_LOG_BYTES + '…'.len_utf8());
-        // A two-byte character straddling the limit is dropped whole, without a panic.
-        let straddling = format!("{}é tail", "a".repeat(MAX_LOG_BYTES - 1));
-        let cleaned = clean(&straddling);
-        assert_eq!(cleaned, format!("{}…", "a".repeat(MAX_LOG_BYTES - 1)));
-        assert_eq!(clean("short"), "short");
-    }
-
-    #[test]
-    fn escapes_count_towards_the_limit() {
-        let lines = "\n".repeat(MAX_LOG_BYTES);
-        let cleaned = clean(&lines);
-        assert!(
-            cleaned.len() <= MAX_LOG_BYTES + '…'.len_utf8(),
-            "{}",
-            cleaned.len()
-        );
-        assert!(cleaned.starts_with("\\n\\n") && cleaned.ends_with('…'));
+        let a = |n: usize| "a".repeat(n);
+        for (message, cleaned) in [
+            (a(MAX_LOG_BYTES + 10), format!("{}…", a(MAX_LOG_BYTES))),
+            // A two-byte character straddling the limit is dropped whole, without a panic.
+            (
+                format!("{}é tail", a(MAX_LOG_BYTES - 1)),
+                format!("{}…", a(MAX_LOG_BYTES - 1)),
+            ),
+            ("short".to_string(), "short".to_string()),
+            (
+                "\n".repeat(MAX_LOG_BYTES),
+                format!("{}…", "\\n".repeat(MAX_LOG_BYTES / 2)),
+            ),
+        ] {
+            assert_eq!(clean(&message), cleaned, "{message:.20?}");
+        }
     }
 
     #[test]

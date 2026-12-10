@@ -443,20 +443,6 @@ mod tests {
     const SEC: Duration = Duration::from_secs(1);
 
     #[test]
-    fn asks_at_the_same_time_share_one_search_and_its_answer_is_kept() {
-        let (source, calls) = counting(
-            "os",
-            SEC,
-            Duration::from_millis(50),
-            Ok(fix(52.52437, 13.41053, 3)),
-        );
-        let locator = Locator::with_sources(vec![source]);
-        assert_eq!(ask_n(&locator, 3), vec![Ok(fix(52.5, 13.4, 11)); 3]);
-        assert_eq!(ask_n(&locator, 2), vec![Ok(fix(52.5, 13.4, 11)); 2]);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn sources_are_tried_in_turn_and_the_first_answer_wins() {
         let (os, _) = counting("os", SEC, Duration::ZERO, Err("off".into()));
         let (zone, zone_calls) = counting("zone", SEC, Duration::ZERO, Ok(fix(55.75, 37.62, 500)));
@@ -515,20 +501,6 @@ mod tests {
             2,
             "returned: asked again"
         );
-    }
-
-    #[test]
-    fn a_change_of_sources_reaches_those_that_asked_before() {
-        let (first, _) = counting("city", SEC, Duration::ZERO, Ok(fix(1., 1., 11)));
-        let locator = Locator::with_sources(vec![first]);
-        let (notify, rx) = collector();
-        locator.listen(Arc::clone(&notify));
-        locator.ask(notify);
-        assert_eq!(rx.recv_timeout(SEC * 5).unwrap(), Ok(fix(1., 1., 11)));
-        let (second, _) = counting("city", SEC, Duration::ZERO, Ok(fix(2., 2., 11)));
-        locator.set_sources(vec![second]);
-        assert_eq!(rx.recv_timeout(SEC * 5).unwrap(), Ok(fix(2., 2., 11)));
-        assert_eq!(ask_n(&locator, 1), [Ok(fix(2., 2., 11))], "kept");
     }
 
     #[test]

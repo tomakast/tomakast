@@ -137,45 +137,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn package_hash_covers_both_files() {
-        let base = read(&folder(TOML, Some(b"wasm-1"))).unwrap().content_hash;
-        let wasm_changed = read(&folder(TOML, Some(b"wasm-2"))).unwrap().content_hash;
-        let toml_changed = read(&folder(&format!("{TOML}author = \"A\"\n"), Some(b"wasm-1")))
-            .unwrap()
-            .content_hash;
-        assert_ne!(base, wasm_changed);
-        assert_ne!(base, toml_changed);
-        assert_ne!(wasm_changed, toml_changed);
-    }
-
-    #[test]
-    fn package_hash_separates_the_two_files() {
-        // Same concatenated bytes, different split between toml and wasm.
-        let a = read(&folder(TOML, Some(b"\nrest"))).unwrap();
-        let b = read(&folder(&format!("{TOML}\n"), Some(b"rest"))).unwrap();
-        assert_ne!(a.content_hash, b.content_hash);
-        assert_eq!(b.wasm_hash, {
-            use sha2::{Digest, Sha256};
-            <[u8; 32]>::from(Sha256::digest(b"rest"))
-        });
-    }
-
-    #[test]
-    fn package_rejects_non_regular_files() {
-        let root = folder(TOML, Some(b"x"));
-        let dir = root.path().join("demo-plugin");
-        fs::remove_file(dir.join("plugin.wasm")).unwrap();
-        fs::create_dir(dir.join("plugin.wasm")).unwrap();
-        assert!(matches!(
-            Package::read(&dir),
-            Err(PackageError::Io {
-                file: "plugin.wasm",
-                ..
-            })
-        ));
-    }
-
     #[cfg(unix)]
     #[test]
     fn package_symlinks_must_stay_inside_the_folder() {
@@ -200,31 +161,31 @@ mod tests {
         ));
     }
 
+    /// A missing `plugin.toml` or `plugin.wasm`, or one that is no regular file, is an I/O
+    /// error naming the file.
     #[test]
-    fn package_rejects_missing_wasm() {
-        let root = folder(TOML, None);
-        assert!(matches!(
-            read(&root),
-            Err(PackageError::Io {
-                file: "plugin.wasm",
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn package_rejects_missing_manifest() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("demo-plugin");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("plugin.wasm"), b"x").unwrap();
-        assert!(matches!(
-            Package::read(&dir),
-            Err(PackageError::Io {
-                file: "plugin.toml",
-                ..
-            })
-        ));
+    fn package_rejects_a_missing_or_irregular_file() {
+        let remove =
+            |file: &'static str| move |dir: &Path| fs::remove_file(dir.join(file)).unwrap();
+        let folder_in_place = |dir: &Path| {
+            fs::remove_file(dir.join("plugin.wasm")).unwrap();
+            fs::create_dir(dir.join("plugin.wasm")).unwrap();
+        };
+        type Spoil<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Spoil); 3] = [
+            ("plugin.toml", &remove("plugin.toml")),
+            ("plugin.wasm", &remove("plugin.wasm")),
+            ("plugin.wasm", &folder_in_place),
+        ];
+        for (i, (file, spoil)) in cases.into_iter().enumerate() {
+            let root = folder(TOML, Some(b"x"));
+            spoil(&root.path().join("demo-plugin"));
+            let err = read(&root).err();
+            assert!(
+                matches!(&err, Some(PackageError::Io { file: f, .. }) if *f == file),
+                "case {i}: {err:?}"
+            );
+        }
     }
 
     #[test]

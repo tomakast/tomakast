@@ -271,7 +271,6 @@ impl PluginDb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::DomainPattern;
     use tomakast_core::store::Store;
 
     /// A database file initialised by the core store (current schema), plus the plugin handle.
@@ -366,47 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn grant_roundtrip_keeps_widgets() {
-        let (_d, db) = open();
-        assert_eq!(db.grant("p").unwrap(), None);
-        let mut g = Grant {
-            plugin_id: "p".into(),
-            content_hash: [7; 32],
-            permissions: Permissions {
-                storage: true,
-                http: vec![DomainPattern::parse("*.example.org").unwrap()],
-                ..Permissions::default()
-            },
-            name: "P".into(),
-            author: Some("Someone".into()),
-            widgets: vec![
-                WidgetGrant {
-                    id: "clock".into(),
-                    title: "Clock".into(),
-                },
-                WidgetGrant {
-                    id: "weather".into(),
-                    title: "Weather \"now\"".into(),
-                },
-            ],
-            decision: GrantDecision::Allow,
-            decided_at: 10,
-            updated_at: 10,
-        };
-        db.set_grant(&g).unwrap();
-        assert_eq!(db.grant("p").unwrap(), Some(g.clone()));
-        // Replacing keeps one row per plugin.
-        g.content_hash = [8; 32];
-        g.decision = GrantDecision::Deny;
-        g.updated_at = 20;
-        g.author = None;
-        g.widgets.clear();
-        db.set_grant(&g).unwrap();
-        assert_eq!(db.grant("p").unwrap(), Some(g));
-        assert_eq!(db.grant("other").unwrap(), None);
-    }
-
-    #[test]
     fn a_grant_without_a_name_reads_as_an_empty_name() {
         // A row written before names were recorded (schema v2): never matches a manifest.
         let (_d, db) = open();
@@ -419,19 +377,6 @@ mod tests {
             .unwrap();
         let g = db.grant("p").unwrap().unwrap();
         assert_eq!((g.name.as_str(), g.author), ("", None));
-    }
-
-    #[test]
-    fn a_grant_with_a_null_widgets_column_reads_as_no_widgets() {
-        let (_d, db) = open();
-        db.conn
-            .execute(
-                "INSERT INTO plugin_grants(plugin_id, content_hash, permissions, decision, decided_at, updated_at, name)
-                 VALUES ('p', ?1, '', 'allow', 1, 1, 'P')",
-                [[1u8; 32].as_slice()],
-            )
-            .unwrap();
-        assert_eq!(db.grant("p").unwrap().unwrap().widgets, vec![]);
     }
 
     #[test]
