@@ -1502,19 +1502,6 @@ fn typing_in_a_number_field_leaves_the_file_alone(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "");
 }
 
-/// Leaving a text preference writes it.
-#[gpui_kit::test]
-fn a_text_preference_is_written_on_blur(cx: &mut TestAppContext) {
-    let s = setup(cx, "");
-    set_catalog(cx, catalog(vec![weather()]));
-    open(cx, Some(SettingsPage::Plugin("weather".into())));
-    click(cx, "Greeting");
-    press(cx, "end");
-    type_text(cx, "e");
-    assert_eq!(read(&s.config), "");
-    click(cx, "Search...");
-    assert_eq!(read(&s.config), "[plugins.weather]\ngreeting = \"Anne\"\n");
-}
 
 /// A plugin page asked for early does not pull the user away from a page they went to.
 #[gpui_kit::test]
@@ -4737,7 +4724,8 @@ fn clicking_empty_space_blurs_a_text_field(cx: &mut TestAppContext) {
     assert_eq!(value_of(cx, "Greeting").as_deref(), Some("Anne"));
 }
 
-/// The window's background taking the focus does not stop a field taking it.
+/// The window's background taking the focus does not stop a field taking it; leaving a text
+/// preference writes it.
 #[gpui_kit::test]
 fn clicking_a_field_still_focuses_it(cx: &mut TestAppContext) {
     let s = setup(cx, "");
@@ -4748,6 +4736,7 @@ fn clicking_a_field_still_focuses_it(cx: &mut TestAppContext) {
     press(cx, "end");
     type_text(cx, "e");
     assert_eq!(value_of(cx, "Greeting").as_deref(), Some("Anne"));
+    assert_eq!(read(&s.config), "", "not written while typing");
     click(cx, "Search...");
     assert_eq!(read(&s.config), "[plugins.weather]\ngreeting = \"Anne\"\n");
 }

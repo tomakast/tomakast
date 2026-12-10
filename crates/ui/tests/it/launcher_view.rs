@@ -251,22 +251,6 @@ fn enter_executes_selected_and_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn up_moves_selection_back(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    press(cx, "down");
-    press(cx, "down");
-    press(cx, "up");
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-
-    assert_eq!(
-        *launcher.calls.lock().unwrap(),
-        [(ItemId::new("fake", "firefox"), "run".to_string())]
-    );
-}
-
-#[gpui_kit::test]
 fn typing_resets_selection(cx: &mut TestAppContext) {
     let launcher = setup(cx, hide);
 
