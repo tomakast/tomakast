@@ -1502,7 +1502,6 @@ fn typing_in_a_number_field_leaves_the_file_alone(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "");
 }
 
-
 /// A plugin page asked for early does not pull the user away from a page they went to.
 #[gpui_kit::test]
 fn a_pending_plugin_page_is_dropped_once_the_user_changes_page(cx: &mut TestAppContext) {

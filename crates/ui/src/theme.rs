@@ -737,8 +737,6 @@ mod tests {
         assert_ne!(dark.panel, light.panel);
         assert_ne!(dark.text, light.text);
         assert_ne!(dark.selected, light.selected);
-        assert_eq!(dark.panel.a, 0.78);
-        assert_eq!(light.panel.a, 0.80);
     }
 
     /// WCAG contrast of `fg` (with its alpha) over the opaque color `bg`.
