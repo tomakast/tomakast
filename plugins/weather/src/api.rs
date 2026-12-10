@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn urls_encode_the_name_and_ask_for_the_units() {
+    fn urls_encode_the_name_and_the_place() {
         assert_eq!(
             geocoding_url(" New York ", "en"),
             "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=1&language=en&format=json"
@@ -548,56 +548,48 @@ mod tests {
             latitude: 52.52437,
             longitude: 13.41053,
         };
-        let metric = forecast_url(&place, Units::default());
+        let url = forecast_url(&place, Units::default());
         assert!(
-            metric.starts_with(
+            url.starts_with(
                 "https://api.open-meteo.com/v1/forecast?latitude=52.52437&longitude=13.41053&current="
             ),
-            "{metric}"
-        );
-        assert!(!metric.contains("fahrenheit"), "{metric}");
-        assert!(
-            forecast_url(&place, Units::imperial())
-                .ends_with("&temperature_unit=fahrenheit&wind_speed_unit=mph")
-        );
-    }
-
-    #[test]
-    fn forecast_url_metres_per_second() {
-        let place = Place {
-            name: "Berlin".into(),
-            latitude: 52.52437,
-            longitude: 13.41053,
-        };
-        let url = forecast_url(
-            &place,
-            Units {
-                temperature: TempUnit::Celsius,
-                wind: WindUnit::Ms,
-            },
-        );
-        assert!(url.ends_with("&wind_speed_unit=ms"), "{url}");
-        assert!(!url.contains("temperature_unit"), "{url}");
-    }
-
-    #[test]
-    fn forecast_url_knots_with_fahrenheit() {
-        let place = Place {
-            name: "Berlin".into(),
-            latitude: 52.52437,
-            longitude: 13.41053,
-        };
-        let url = forecast_url(
-            &place,
-            Units {
-                temperature: TempUnit::Fahrenheit,
-                wind: WindUnit::Kn,
-            },
-        );
-        assert!(
-            url.ends_with("&temperature_unit=fahrenheit&wind_speed_unit=kn"),
             "{url}"
         );
+    }
+
+    /// The units are asked for at the end, and only those that are not Open-Meteo's own.
+    #[test]
+    fn forecast_url_asks_for_other_units_only() {
+        let place = Place {
+            name: "Berlin".into(),
+            latitude: 52.52437,
+            longitude: 13.41053,
+        };
+        let units = |temperature, wind| Units { temperature, wind };
+        let cases = [
+            (Units::default(), ""),
+            (
+                Units::imperial(),
+                "&temperature_unit=fahrenheit&wind_speed_unit=mph",
+            ),
+            (
+                units(TempUnit::Celsius, WindUnit::Ms),
+                "&wind_speed_unit=ms",
+            ),
+            (
+                units(TempUnit::Fahrenheit, WindUnit::Kn),
+                "&temperature_unit=fahrenheit&wind_speed_unit=kn",
+            ),
+        ];
+        for (units, tail) in cases {
+            let url = forecast_url(&place, units);
+            assert!(url.ends_with(&format!("&forecast_days=7{tail}")), "{url}");
+            assert_eq!(
+                url.matches("_unit=").count(),
+                tail.matches("_unit=").count(),
+                "{url}"
+            );
+        }
     }
 
     #[test]
