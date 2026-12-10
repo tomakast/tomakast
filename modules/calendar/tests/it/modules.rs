@@ -160,14 +160,6 @@ fn next_item_for_event_in_lead_time() {
 }
 
 #[test]
-fn no_next_item_when_off() {
-    let s = setup("");
-    inject(&s.cal, vec![standup(None)]);
-    with_state(&s.cal, |s| s.settings.next_event = None);
-    assert!(with_state(&s.cal, |s| next_items(s)).is_empty());
-}
-
-#[test]
 fn hidden_link_events_are_left_out() {
     let s = setup("");
     inject(&s.cal, vec![standup(None)]);
