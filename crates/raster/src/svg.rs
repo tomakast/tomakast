@@ -408,7 +408,6 @@ fn thread_time() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// The deadline the launcher gives a raster in a debug build, four times its 16 ms.
     fn raster_deadline() -> Duration {
@@ -662,10 +661,11 @@ mod tests {
         let at = device(1436, 240);
         for svg in documents {
             let tree = tree(&svg);
-            let start = Instant::now();
+            // CPU time, as the deadline is: a loaded machine does not stretch it.
+            let clock = ThreadClock::start();
             let err = check_tree(&tree, at, placement(&tree, at, ImageFit::Fill)).unwrap_err();
             assert!(err.contains("cost"), "{err}");
-            assert!(start.elapsed() < raster_deadline(), "{:?}", start.elapsed());
+            assert!(clock.elapsed() < raster_deadline(), "{:?}", clock.elapsed());
         }
     }
 

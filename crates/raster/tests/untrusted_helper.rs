@@ -329,16 +329,23 @@ fn a_helper_that_never_reads_fails_the_job_in_time_and_frees_the_lock() {
     let fakes = Fakes::new();
     let client = Arc::new(Mutex::new(Client::new(fakes.helper("noread"))));
 
+    // Shorter than the other tests' limit: this test waits it out.
+    let limit = Duration::from_millis(100);
     let start = Instant::now();
     let held = {
         let client = client.clone();
         std::thread::spawn(move || {
             let mut client = client.lock().unwrap();
-            let outcome = client.run(&large(), LIMIT, |_| {});
+            let outcome = client.run(&large(), limit, |_| {});
             (outcome, Instant::now())
         })
     };
-    std::thread::sleep(Duration::from_millis(50));
+    // The helper started: the other thread holds the client, inside its job.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fakes.spawns("noread") == 0 {
+        assert!(Instant::now() < deadline, "the helper never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let waited = Instant::now();
     drop(client.lock().unwrap());
     let freed = waited.elapsed();
@@ -346,7 +353,7 @@ fn a_helper_that_never_reads_fails_the_job_in_time_and_frees_the_lock() {
 
     assert!(outcome.is_err());
     // The limit, a fake's start and a kill.
-    let bound = LIMIT + Duration::from_secs(1);
+    let bound = limit + Duration::from_secs(1);
     let failed = done.duration_since(start);
     assert!(failed < bound, "failed after {failed:?}");
     assert!(freed < bound, "waited {freed:?}");
