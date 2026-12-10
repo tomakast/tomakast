@@ -440,7 +440,6 @@ fn push_view_then_escape_pops(cx: &mut TestAppContext) {
     assert!(!is_visible(cx));
 }
 
-/// Review Focus 3.
 #[gpui_kit::test]
 fn escape_pops_then_hides(cx: &mut TestAppContext) {
     pushed(cx, FakeModule::new(items(), push_sub));
@@ -500,7 +499,6 @@ fn update_view_with_stale_revision_is_ignored(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["ab result"]);
 }
 
-/// Review Focus 1.
 #[gpui_kit::test]
 fn late_reply_does_not_clobber_query(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_module_list).with_view_events(echo_query);
@@ -696,7 +694,6 @@ fn update_view_clamps_the_selection_when_the_last_row_goes(cx: &mut TestAppConte
     assert_eq!(chosen_row(&events).as_deref(), Some("beta"));
 }
 
-/// Carry-over ruling (c), in a pushed view.
 #[gpui_kit::test]
 fn enter_in_a_pushed_view_is_ignored_while_its_action_is_pending(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_sub)
@@ -1107,8 +1104,8 @@ fn show_detail_renders_the_selected_rows_markdown(cx: &mut TestAppContext) {
     assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Beta"));
 }
 
-/// Carry-over ruling (b): a reply to a request of a window that was hidden
-/// must not close the window shown since.
+/// A reply to a request of a window that was hidden does not close the window
+/// shown since.
 #[gpui_kit::test]
 fn reply_for_an_earlier_window_does_not_close_the_new_one(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), hide).with_delay(Duration::from_millis(200));
@@ -1122,7 +1119,6 @@ fn reply_for_an_earlier_window_does_not_close_the_new_one(cx: &mut TestAppContex
     assert!(is_visible(cx));
 }
 
-/// Carry-over ruling (c).
 #[gpui_kit::test]
 fn enter_is_ignored_while_an_action_is_pending(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), nothing).with_delay(Duration::from_millis(50));
@@ -1143,8 +1139,8 @@ fn enter_is_ignored_while_an_action_is_pending(cx: &mut TestAppContext) {
     assert_eq!(calls.lock().unwrap().len(), 2);
 }
 
-/// Carry-over ruling (d): the previous query's dynamic rows stay until the
-/// new query's results arrive.
+/// The previous query's dynamic rows stay until the new query's results
+/// arrive...
 #[gpui_kit::test]
 fn dynamic_rows_stay_until_new_results_arrive(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), nothing).with_search(vec![item("answer", "= 42")]);
@@ -1166,7 +1162,7 @@ fn dynamic_rows_stay_until_new_results_arrive(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["= 42", "Files", "Firefox"]);
 }
 
-/// Carry-over ruling (d): ... or until the 100 ms deadline passes.
+/// ... or until the 100 ms deadline passes.
 #[gpui_kit::test]
 fn dynamic_rows_go_after_the_deadline(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), nothing).with_search(vec![item("answer", "= 42")]);
@@ -1666,7 +1662,7 @@ fn unsolicited_push_needs_open_window_and_owner_on_top(cx: &mut TestAppContext) 
     assert_eq!(header(cx).as_deref(), Some("Sub"));
 }
 
-/// Review Focus: a module replaced (a reloaded plugin) while one of its views
+/// A module replaced (a reloaded plugin) while one of its views
 /// is open. The view stays; its events reach neither the stopped instance nor
 /// the new one, and the user sees "plugin reloaded". The new instance cannot
 /// push over or update the old instance's view either.

@@ -84,7 +84,7 @@ fn pad(text: String, revision: u64, annotations: Vec<LineAnnotation>) -> Scratch
     }
 }
 
-/// Review Focus 5: a short line, an empty one, a line far wider than the
+/// A short line, an empty one, a line far wider than the
 /// view, and one after it.
 fn push_mixed_lines() -> anyhow::Result<Vec<Effect>> {
     let text = format!("1+1\n\n{}\n2*3", "9".repeat(300));
@@ -303,7 +303,6 @@ fn text_events(events: &Events) -> Vec<ViewEvent> {
         .collect()
 }
 
-/// Review Focus 5.
 #[gpui_kit::test]
 fn annotations_align_with_lines(cx: &mut TestAppContext) {
     pushed(
@@ -1066,7 +1065,7 @@ fn a_sheet_shows_no_toolbar(cx: &mut TestAppContext) {
     assert!(label_of(cx, "scratchpad-toolbar").is_none());
 }
 
-/// Review Focus 5: the waiting edit goes before the button's action.
+/// The waiting edit goes before the button's action.
 #[gpui_kit::test]
 fn plain_button_click_sends_the_action_after_the_edit(cx: &mut TestAppContext) {
     let (core, events) = pushed(
@@ -1096,7 +1095,7 @@ fn plain_button_click_sends_the_action_after_the_edit(cx: &mut TestAppContext) {
     ));
 }
 
-/// Review Focus 1: the menu sits under its button, opened by a click or by the shortcut.
+/// The menu sits under its button, opened by a click or by the shortcut.
 #[gpui_kit::test]
 fn menu_opens_under_its_button(cx: &mut TestAppContext) {
     pushed(
@@ -1123,7 +1122,7 @@ fn menu_opens_under_its_button(cx: &mut TestAppContext) {
     }
 }
 
-/// Review Focus 2: other names and the wrong layout find the language.
+/// Other names and the wrong layout find the language.
 #[gpui_kit::test]
 fn menu_filters_by_keyword_and_layout(cx: &mut TestAppContext) {
     pushed(
@@ -1168,7 +1167,7 @@ fn choosing_sends_the_option_and_the_button(cx: &mut TestAppContext) {
     );
 }
 
-/// Review Focus 4: Esc closes the menu, and the pad stays.
+/// Esc closes the menu, and the pad stays.
 #[gpui_kit::test]
 fn esc_closes_the_menu_only(cx: &mut TestAppContext) {
     pushed(
@@ -1184,7 +1183,7 @@ fn esc_closes_the_menu_only(cx: &mut TestAppContext) {
     );
 }
 
-/// Review Focus 3: an update of the pad keeps the menu open with its filter.
+/// An update of the pad keeps the menu open with its filter.
 #[gpui_kit::test]
 fn menu_survives_an_update(cx: &mut TestAppContext) {
     let (core, _) = pushed(
