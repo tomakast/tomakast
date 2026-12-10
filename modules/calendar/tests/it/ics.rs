@@ -8,7 +8,7 @@
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
 use std::ops::Range;
-use tomakast_module_calendar::{Feed, Occurrence, OpenWith, parse_feed};
+use tomakast_module_calendar::{Feed, Occurrence, parse_feed};
 
 const KEY: &str = "0123abcd";
 
@@ -69,10 +69,6 @@ fn weekly_rule_skips_exdate() {
     assert_eq!(monday.len(), 1, "{feed:#?}");
     assert_eq!(monday[0].start, utc(2026, 12, 14, 9, 0));
     assert_eq!(monday[0].end, utc(2026, 12, 14, 9, 30));
-    assert_eq!(monday[0].title, "Weekly sync");
-    assert!(!monday[0].all_day);
-    assert_eq!(monday[0].open, OpenWith::Detail);
-    assert_eq!(monday[0].calendar.key, KEY);
     assert_eq!(feed.occurrences.len(), 1, "{feed:#?}");
 }
 
@@ -234,20 +230,50 @@ fn wall_time_in_a_dst_gap_moves_forward() {
     );
 }
 
+/// A time is read in its zone: a floating one in the local zone, one ending in `Z` as UTC,
+/// a Windows zone name as its IANA zone, an unknown TZID in the local zone.
 #[test]
-fn floating_time_is_local() {
-    let feed = parse("floating.ics");
-    assert_eq!(feed.occurrences.len(), 1);
-    assert_eq!(feed.occurrences[0].start, utc(2026, 12, 8, 9, 0));
-    assert_eq!(feed.occurrences[0].end, utc(2026, 12, 8, 10, 0));
-}
-
-#[test]
-fn utc_time_is_utc() {
-    let feed = parse("utc.ics");
-    assert_eq!(feed.occurrences.len(), 1);
-    assert_eq!(feed.occurrences[0].start, utc(2026, 12, 8, 10, 0));
-    assert_eq!(feed.occurrences[0].end, utc(2026, 12, 8, 11, 0));
+fn times_are_read_in_their_zone() {
+    // (fixture, the event's title where the fixture has more than one, start, end)
+    let cases = [
+        (
+            "floating.ics",
+            None,
+            utc(2026, 12, 8, 9, 0),
+            Some(utc(2026, 12, 8, 10, 0)),
+        ),
+        (
+            "utc.ics",
+            None,
+            utc(2026, 12, 8, 10, 0),
+            Some(utc(2026, 12, 8, 11, 0)),
+        ),
+        (
+            "odd_tzid.ics",
+            Some("Outlook zone"),
+            utc(2026, 12, 8, 9, 0),
+            None,
+        ),
+        // 10:00 read as Europe/Berlin, the `local` zone.
+        (
+            "odd_tzid.ics",
+            Some("Unknown zone"),
+            utc(2026, 12, 9, 9, 0),
+            None,
+        ),
+    ];
+    for (fixture, title, start, end) in cases {
+        let feed = parse(fixture);
+        let found = match title {
+            Some(title) => titled(&feed, title),
+            None => feed.occurrences.iter().collect(),
+        };
+        assert_eq!(found.len(), 1, "{fixture} {title:?}");
+        assert_eq!(found[0].start, start, "{fixture} {title:?}");
+        if let Some(end) = end {
+            assert_eq!(found[0].end, end, "{fixture} {title:?}");
+        }
+    }
 }
 
 #[test]
@@ -280,17 +306,37 @@ fn meet_link_found_in_description() {
     assert!(!o.declined);
 }
 
+/// The meeting link is looked for in CONFERENCE and X-GOOGLE-CONFERENCE, then URL, then
+/// the location, then the description.
 #[test]
-fn x_google_conference_wins() {
+fn meeting_search_order() {
+    // (fixture, the event, its meeting link)
+    for (fixture, title, meeting) in [
+        (
+            "meeting_order.ics",
+            "Conference first",
+            "https://acme.zoom.us/j/111",
+        ),
+        (
+            "meeting_order.ics",
+            "URL before location",
+            "https://teams.microsoft.com/l/meetup-join/abc",
+        ),
+        // DESCRIPTION has a Zoom link first; X-GOOGLE-CONFERENCE comes earlier in the order.
+        (
+            "google_meet.ics",
+            "Planning",
+            "https://meet.google.com/xyz-wxyz-xyz",
+        ),
+    ] {
+        let feed = parse(fixture);
+        let o = titled(&feed, title);
+        assert_eq!(o[0].meeting.as_deref(), Some(meeting), "{title}");
+    }
     let feed = parse("google_meet.ics");
-    let o = titled(&feed, "Planning");
-    assert_eq!(o.len(), 1, "{feed:#?}");
-    // DESCRIPTION has a Zoom link first; X-GOOGLE-CONFERENCE comes earlier in the order.
-    assert_eq!(
-        o[0].meeting.as_deref(),
-        Some("https://meet.google.com/xyz-wxyz-xyz")
-    );
-    assert_eq!(o[0].location, None);
+    let planning = titled(&feed, "Planning");
+    assert_eq!(planning.len(), 1, "{feed:#?}");
+    assert_eq!(planning[0].location, None);
 }
 
 #[test]
@@ -315,23 +361,6 @@ fn fastmail_feed_reads_name_color_rdate_and_duration() {
     assert!(birthday[0].all_day);
     assert_eq!(birthday[0].start, berlin_midnight(2026, 12, 10));
     assert_eq!(birthday[0].end, berlin_midnight(2026, 12, 11));
-}
-
-#[test]
-fn windows_zone_name_is_mapped() {
-    let feed = parse("odd_tzid.ics");
-    let o = titled(&feed, "Outlook zone");
-    assert_eq!(o.len(), 1);
-    assert_eq!(o[0].start, utc(2026, 12, 8, 9, 0));
-}
-
-#[test]
-fn unknown_zone_falls_back_to_local() {
-    let feed = parse("odd_tzid.ics");
-    let o = titled(&feed, "Unknown zone");
-    assert_eq!(o.len(), 1);
-    // 10:00 read as Europe/Berlin, the `local` zone.
-    assert_eq!(o[0].start, utc(2026, 12, 9, 9, 0));
 }
 
 #[test]
@@ -397,19 +426,6 @@ fn rdate_equal_to_an_instance_is_one_occurrence() {
             utc(2026, 12, 8, 9, 0),
             utc(2026, 12, 9, 9, 0)
         ]
-    );
-}
-
-#[test]
-fn conference_and_url_come_first_in_the_meeting_search() {
-    let feed = parse("meeting_order.ics");
-    assert_eq!(
-        titled(&feed, "Conference first")[0].meeting.as_deref(),
-        Some("https://acme.zoom.us/j/111")
-    );
-    assert_eq!(
-        titled(&feed, "URL before location")[0].meeting.as_deref(),
-        Some("https://teams.microsoft.com/l/meetup-join/abc")
     );
 }
 

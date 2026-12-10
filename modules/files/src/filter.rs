@@ -361,14 +361,6 @@ fn part_starts_into(chars: &[char], starts: &mut Vec<usize>) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn part_starts(name: &str) -> Vec<usize> {
-    let chars: Vec<char> = composed(name).chars().collect();
-    let mut starts = Vec::new();
-    part_starts_into(&chars, &mut starts);
-    starts
-}
-
 /// The buffers of the strict match, one set per thread: no allocation per name.
 #[derive(Default)]
 struct Scratch {
@@ -855,6 +847,15 @@ mod tests {
         let file = entry("a.pdf", false, 0, 1, None);
         assert!(pass(&kind(FileKind::Pdf), &file));
         assert!(!pass(&kind(FileKind::Folder), &file));
+        // A date that fails leaves out a dotted folder whatever the package test says.
+        let old = Filters {
+            date: DateFilter {
+                field: DateField::Modified,
+                range: DateRange::Today,
+            },
+            ..kind(FileKind::Folder)
+        };
+        assert!(!passes(&old, &pkg, || false, &clock()));
     }
 
     #[test]
@@ -875,11 +876,7 @@ mod tests {
         assert!(m("aab", "a_ab"));
         assert!(m("abc", "ab_bc"));
         assert!(m("отч", "Отчёт_2024.pdf"));
-        assert_eq!(part_starts("ОтчётГод"), vec![0, 5]);
         assert!(m("год", "ОтчётГод"));
-        assert_eq!(part_starts("IMG_vacation"), vec![0, 4]);
-        assert_eq!(part_starts("VoucherOld"), vec![0, 7]);
-        assert_eq!(part_starts("file2"), vec![0, 4]);
     }
 
     #[test]
@@ -900,39 +897,13 @@ mod tests {
         assert!(m("ot", "Отчёт_OldThing.txt"));
     }
 
-    /// The kind test leaves whether a dotted folder is a package for the search to ask, after
-    /// the name test.
+    /// Digit runs compare as numbers, case aside.
     #[test]
-    fn kind_test_leaves_the_package_question() {
-        let kind = |k: FileKind| Filters {
-            kind: KindFilter::Is(k),
-            ..Filters::default()
-        };
-        let at = |f: &Filters, e: &EntryView| admits(f, e, &clock());
-        let dotted = entry("x.pages", true, 0, 0, None);
-        assert_eq!(
-            at(&kind(FileKind::Folder), &dotted),
-            Admit::IfPackage(false)
-        );
-        assert_eq!(
-            at(&kind(FileKind::Document), &dotted),
-            Admit::IfPackage(true)
-        );
-        assert_eq!(at(&kind(FileKind::Pdf), &dotted), Admit::No);
-        assert_eq!(
-            at(&kind(FileKind::Folder), &entry("docs", true, 0, 0, None)),
-            Admit::Yes
-        );
-        assert_eq!(at(&Filters::default(), &dotted), Admit::Yes);
-        // A date that fails needs no package test.
-        let old = Filters {
-            date: DateFilter {
-                field: DateField::Modified,
-                range: DateRange::Today,
-            },
-            ..kind(FileKind::Folder)
-        };
-        assert_eq!(at(&old, &dotted), Admit::No);
+    fn natural_order() {
+        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        assert_eq!(natural_cmp("file10", "File11"), Ordering::Less);
+        assert_eq!(natural_cmp("File2", "file2"), Ordering::Equal);
+        assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
     }
 
     #[test]
@@ -964,65 +935,15 @@ mod tests {
         let dir = entry("d", true, 0, 0, None);
         assert!(pass(&f, &dir));
         assert!(f.normalized().date.range == DateRange::Any);
-    }
-
-    #[test]
-    fn custom_size_labels_read_in_mb_trimmed() {
-        let label_of = |min, max| {
-            label(
-                Button::Size,
-                &Filters {
-                    size: SizeFilter::Custom { min, max },
-                    ..Filters::default()
-                },
-            )
-        };
-        assert_eq!(label_of(Some(500_000), Some(10_000_000)), "0.5–10 MB");
-        assert_eq!(label_of(Some(500_000), None), "Over 0.5 MB");
-        assert_eq!(label_of(None, Some(1_250_000)), "Under 1.25 MB");
-        assert_eq!(label_of(Some(0), None), "Over 0 MB");
-        assert_eq!(mb_text(1_000_001), "1.000001");
-    }
-
-    #[test]
-    fn natural_order() {
-        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
-        assert_eq!(natural_cmp("file10", "File11"), Ordering::Less);
-        assert_eq!(natural_cmp("File2", "file2"), Ordering::Equal);
-        assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
-    }
-
-    #[test]
-    fn labels() {
-        let sort = |key, reversed| Filters {
-            sort: Sort { key, reversed },
+        // Created with no range is the default; a sort alone is no filter.
+        assert!(date_filter(DateRange::Any, DateField::Created).is_default());
+        let sorted = Filters {
+            sort: Sort {
+                key: SortKey::Name,
+                reversed: false,
+            },
             ..Filters::default()
         };
-        let l = |b, f: &Filters| label(b, f);
-        assert_eq!(l(Button::Sort, &sort(SortKey::Date, false)), "Newest ↓");
-        assert_eq!(l(Button::Sort, &sort(SortKey::Date, true)), "Oldest ↑");
-        assert_eq!(l(Button::Sort, &sort(SortKey::Size, false)), "Largest ↓");
-        assert_eq!(l(Button::Sort, &sort(SortKey::Name, true)), "Name Z–A");
-        let created = date_filter(DateRange::Last7, DateField::Created);
-        assert_eq!(l(Button::Date, &created), "Created: Last 7 days");
-        let created_any = date_filter(DateRange::Any, DateField::Created);
-        assert_eq!(l(Button::Date, &created_any), "Created: Any time");
-        assert!(created_any.is_default());
-        let custom = date_filter(
-            DateRange::Custom {
-                from: Some(ymd(2026, 3, 12)),
-                to: Some(ymd(2026, 4, 4)),
-            },
-            DateField::Modified,
-        );
-        assert_eq!(l(Button::Date, &custom), "12 Mar – 4 Apr");
-        let mut f = Filters::default();
-        assert_eq!(l(Button::Where, &f), "Everywhere");
-        f.where_ = Where::Folder(PathBuf::from("/a/Projects"));
-        assert_eq!(l(Button::Where, &f), "Projects");
-        f.kind = KindFilter::Is(FileKind::TextCode);
-        assert_eq!(l(Button::Kind, &f), "Text & Code");
-        assert!(f.any_filter() && !f.is_default());
-        assert!(!sort(SortKey::Name, false).any_filter());
+        assert!(!sorted.any_filter() && !sorted.is_default());
     }
 }

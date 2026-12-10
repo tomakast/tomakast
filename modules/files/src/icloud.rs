@@ -137,19 +137,47 @@ mod tests {
         );
     }
 
+    /// No root comes from a home without iCloud Drive, a bundle without an Info.plist, a
+    /// private container, a container whose app is not installed, or one without Documents.
     #[test]
-    fn no_icloud_drive_folder_means_no_root() {
-        let home = tempfile::tempdir().unwrap();
-        assert!(cloud_roots(home.path(), &[]).is_empty());
-    }
-
-    #[test]
-    fn bundles_without_a_plist_add_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        make_drive(home.path());
-        let bundle = home.path().join("Apps/Bare.app");
-        std::fs::create_dir_all(&bundle).unwrap();
-        assert_eq!(cloud_roots(home.path(), &[bundle]).len(), 1);
+    fn what_is_no_cloud_root_is_skipped() {
+        // (case, what the home holds and the bundles it returns, roots expected)
+        let check = |case: &str, setup: &dyn Fn(&Path) -> Vec<PathBuf>, want: usize| {
+            let home = tempfile::tempdir().unwrap();
+            let bundles = setup(home.path());
+            assert_eq!(cloud_roots(home.path(), &bundles).len(), want, "{case}");
+        };
+        check("no iCloud Drive folder", &|_| Vec::new(), 0);
+        check(
+            "a bundle without an Info.plist adds nothing to iCloud Drive",
+            &|home| {
+                make_drive(home);
+                let bundle = home.join("Apps/Bare.app");
+                std::fs::create_dir_all(&bundle).unwrap();
+                vec![bundle]
+            },
+            1,
+        );
+        #[cfg(target_os = "macos")]
+        {
+            check(
+                "a private container and a container without an app",
+                &|home| {
+                    make_documents(home, "iCloud~private");
+                    make_documents(home, "iCloud~orphan");
+                    vec![app(home, "Owner", &[("iCloud.private", Some("P"), false)])]
+                },
+                0,
+            );
+            check(
+                "a container without Documents",
+                &|home| {
+                    std::fs::create_dir_all(mobile(home).join("iCloud~a")).unwrap();
+                    vec![app(home, "A", &[("iCloud.a", Some("A"), true)])]
+                },
+                0,
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -173,29 +201,6 @@ mod tests {
                 shown: "iCloud Drive › Obsidian".into(),
             }
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn private_container_and_container_without_app_are_skipped() {
-        let home = tempfile::tempdir().unwrap();
-        make_documents(home.path(), "iCloud~private");
-        make_documents(home.path(), "iCloud~orphan");
-        let owner = app(
-            home.path(),
-            "Owner",
-            &[("iCloud.private", Some("P"), false)],
-        );
-        assert!(cloud_roots(home.path(), &[owner]).is_empty());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn missing_documents_folder_is_skipped() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(mobile(home.path()).join("iCloud~a")).unwrap();
-        let owner = app(home.path(), "A", &[("iCloud.a", Some("A"), true)]);
-        assert!(cloud_roots(home.path(), &[owner]).is_empty());
     }
 
     #[cfg(target_os = "macos")]

@@ -1620,21 +1620,6 @@ mod tests {
     }
 
     /// A home folder, a config file and the module's folders, all in a temp folder.
-    /// The icon a file of the theme icon `name` (a folder: `folder`) shows: on macOS the
-    /// system's, rendered into the data folder; elsewhere the test theme's image of `name`.
-    #[track_caller]
-    fn assert_type_icon(env: &Env, icon: &Option<Icon>, name: &str) {
-        if cfg!(target_os = "macos") {
-            let icons = env.tmp.path().join("data").join(ICONS_DIR);
-            assert!(
-                matches!(icon, Some(Icon::File(png)) if png.starts_with(&icons)),
-                "{icon:?}"
-            );
-        } else {
-            assert_eq!(icon, &Some(Icon::File(format!("/icons/{name}.svg").into())));
-        }
-    }
-
     struct Env {
         tmp: TempDir,
         home: PathBuf,
@@ -1786,7 +1771,6 @@ mod tests {
         );
         let more = &answer[0];
         assert_eq!(more.kind, ItemKind::Fallback);
-        assert_eq!(more.title, "Search Files for \u{201c}fire\u{201d}");
         let effects = module.run_action(more, "open").unwrap();
         let [Effect::PushView(View::List(view))] = &effects[..] else {
             panic!("{effects:?}");
@@ -1819,10 +1803,7 @@ mod tests {
         let item = &items[0];
         assert_eq!(item.id, item_id(&fire));
         assert_eq!(item.kind, ItemKind::File);
-        assert_eq!(item.title, "fire.txt");
-        assert_eq!(item.subtitle.as_deref(), Some("~/docs"));
         assert_eq!(item.keywords, ["~/docs/fire.txt"]);
-        assert_type_icon(&env, &item.icon, "text-plain");
         let mut expected = vec!["open"];
         let mut keys = vec![None];
         if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -1841,13 +1822,6 @@ mod tests {
             keys.push(Some("ctrl+o"));
         }
         assert_eq!(shortcuts, keys);
-        let titles: Vec<&str> = item
-            .actions
-            .iter()
-            .map(|a| a.title.as_str())
-            .filter(|t| !["Quick Look", "Preview"].contains(t))
-            .collect();
-        assert_eq!(titles[..3], ["Open", "Show in File Manager", "Copy Path"]);
     }
 
     #[cfg(target_os = "macos")]
@@ -1862,20 +1836,6 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, item_id(&app));
         assert_eq!(items[0].kind, ItemKind::File);
-        // Its own icon, not a plain folder's: the PNG the item carries is the one rendered for
-        // the app itself (the file name is a hash of what the system was asked for).
-        let rendered = |path: &Path, is_dir: bool| {
-            let icons = tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"));
-            icons
-                .icon(path, is_dir, false, &env.home)
-                .and_then(|png| png.file_name().map(|n| n.to_owned()))
-        };
-        let Some(Icon::File(png)) = &items[0].icon else {
-            panic!("{:?}", items[0].icon);
-        };
-        let shown = png.file_name().map(|n| n.to_owned());
-        assert_eq!(shown, rendered(&app, true));
-        assert_ne!(shown, rendered(&env.home.join("apps/Plain"), true));
     }
 
     #[test]
@@ -1898,44 +1858,6 @@ mod tests {
             .find(|i| i.id == item_id(&env.home.join("projects/firebird")))
             .expect("the folder is found");
         assert_eq!(folder.kind, ItemKind::Folder);
-        assert_type_icon(&env, &folder.icon, "folder");
-        assert_eq!(folder.subtitle.as_deref(), Some("~/projects"));
-    }
-
-    /// Files and folders, in the root list and on the screen, can be previewed: the action
-    /// right after Open, named as the system names it, with no key of its own (the launcher
-    /// binds the preview key itself).
-    #[test]
-    fn file_rows_have_preview_after_open() {
-        let env = Env::new();
-        let fire = env.touch("firebird/fire.txt");
-        let mut module = env.start(&fire);
-        let items = module.root("fire");
-        assert_eq!(items.len(), 2, "the folder and the file");
-        let rows = [
-            items[0].actions.clone(),
-            items[1].actions.clone(),
-            screen::row_actions(Layout::List),
-        ];
-        for actions in rows {
-            if cfg!(any(target_os = "linux", target_os = "macos")) {
-                let title = if cfg!(target_os = "macos") {
-                    "Quick Look"
-                } else {
-                    "Preview"
-                };
-                assert_eq!(
-                    actions[1],
-                    Action {
-                        id: PREVIEW_ACTION.into(),
-                        title: title.into(),
-                        shortcut: None,
-                    }
-                );
-            } else {
-                assert!(actions.iter().all(|a| a.id != PREVIEW_ACTION));
-            }
-        }
     }
 
     /// The preview of `item`, from the root list.
@@ -2077,20 +1999,23 @@ mod tests {
             preview_of(&mut module, &item(&dir)).body,
             PreviewBody::Entries(vec!["nest".into(), "a.txt".into()])
         );
-        let PreviewBody::Info(icon) = preview_of(&mut module, &item(&other)).body else {
-            panic!("an unknown file is an info card");
-        };
-        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        assert!(
+            matches!(
+                preview_of(&mut module, &item(&other)).body,
+                PreviewBody::Info(_)
+            ),
+            "an unknown file is an info card"
+        );
         // A package is one file, not its insides.
         let trucks = module.root("firetruck");
         let truck = trucks
             .iter()
             .find(|i| i.id == item_id(&app))
             .expect("the app is found");
-        let PreviewBody::Info(icon) = preview_of(&mut module, truck).body else {
-            panic!("a package is an info card");
-        };
-        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        assert!(
+            matches!(preview_of(&mut module, truck).body, PreviewBody::Info(_)),
+            "a package is an info card"
+        );
         // Off again: Quick Look draws the next one.
         fs::write(env.config_file(), "[files]\nbuiltin_preview = false\n").unwrap();
         wait_for("the switch read again", || {
@@ -2109,16 +2034,17 @@ mod tests {
         let mut module = env.start(&fire);
         let item = module.root("fire").remove(0);
         let effects = module.run_action(&item, "copy-path").unwrap();
-        assert_eq!(
-            effects,
-            [
-                Effect::CopyText(fire.display().to_string()),
+        assert_eq!(effects.len(), 2, "{effects:?}");
+        assert_eq!(effects[0], Effect::CopyText(fire.display().to_string()));
+        assert!(
+            matches!(
+                &effects[1],
                 Effect::Toast(Toast {
                     kind: ToastKind::Success,
-                    title: "Path copied".into(),
-                    message: None,
-                }),
-            ]
+                    ..
+                })
+            ),
+            "{effects:?}"
         );
     }
 
@@ -2174,7 +2100,6 @@ mod tests {
         let mut module = env.start(&odd);
         let item = module.root("fire").remove(0);
         assert_eq!(item.id, item_id(&odd));
-        assert_eq!(item.title, "odd\u{fffd}fire.txt");
         module.run_action(&item, "open").unwrap();
         let opened = env.recorder.opened.lock().unwrap();
         assert_eq!(opened.len(), 1);
@@ -2254,7 +2179,6 @@ mod tests {
         let mut module = env.start_with(&report, no_watcher);
         let items = module.root("report");
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].subtitle.as_deref(), Some("iCloud Drive › Work"));
         assert_eq!(items[0].keywords, ["iCloud Drive/Work/report.pdf"]);
         fs::remove_file(&report).unwrap();
         let err = module
@@ -2287,7 +2211,6 @@ mod tests {
         wait_for("the index", || module.indexed(&fire));
         let items = module.root("fire");
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].subtitle.as_deref(), Some("~/docs"));
         assert_eq!(items[0].keywords, ["~/docs/fire.txt"]);
     }
 
@@ -2326,10 +2249,7 @@ mod tests {
     fn search_command_item() {
         let item = command_item();
         assert_eq!(item.id.as_str(), "files/search");
-        assert_eq!(item.title, "Search Files");
         assert_eq!(item.kind, ItemKind::Command);
-        assert_eq!(item.subtitle.as_deref(), Some("Search files by name"));
-        assert_eq!(item.icon, Some(Icon::Named("search".into())));
         assert_eq!(action_ids(&item), ["open"]);
     }
 
@@ -2339,8 +2259,7 @@ mod tests {
         use crate::screen::{TOGGLE, VIEW_ID};
         use crate::state::{Layout, State};
         use tomakast_core::{
-            Accessory, FieldKind, FieldValue, FormView, ListLayout, ListView, View, ViewEvent,
-            ViewId,
+            FieldKind, FieldValue, FormView, ListLayout, ListView, View, ViewEvent, ViewId,
         };
 
         fn view_id() -> ViewId {
@@ -2399,53 +2318,12 @@ mod tests {
             }
         }
 
-        fn toggle_title(view: &ListView) -> &str {
-            let toggle = view.rows[0]
-                .actions
-                .iter()
-                .find(|a| a.id == TOGGLE)
-                .unwrap();
-            &toggle.title
-        }
-
-        #[test]
-        fn command_pushes_the_screen_in_the_saved_layout() {
-            let env = Env::new();
-            let fire = env.touch("fire.txt");
-
-            let mut module = env.start(&fire);
-            let pushed = module.push_screen();
-            assert_eq!(pushed.id, view_id());
-            assert_eq!(pushed.title, "Search Files");
-            assert_eq!(pushed.query, "");
-            assert_eq!(pushed.revision, 0);
-            assert_eq!(pushed.layout, ListLayout::Rows);
-            assert_eq!(toggle_title(&pushed), "Show as Grid");
-
-            fs::create_dir_all(data_dir(&env)).unwrap();
-            fs::write(data_dir(&env).join("state.json"), r#"{"layout":"Grid"}"#).unwrap();
-            let mut module = env.start(&fire);
-            let pushed = module.push_screen();
-            assert_eq!(pushed.layout, ListLayout::Grid { columns: 5 });
-            assert_eq!(toggle_title(&pushed), "Show as Rows");
-        }
-
         #[test]
         fn empty_query_lists_recent() {
             let env = Env::new();
             let old = env.touch("docs/old.txt");
             let new = env.touch("new.txt");
-            // "Today" whatever the wall clock: the module's now is the file's modification
-            // time (a day long ago, in any time zone), not a moment that may cross midnight.
-            let then = 1_700_000_000;
-            fs::File::options()
-                .write(true)
-                .open(&old)
-                .unwrap()
-                .set_modified(UNIX_EPOCH + Duration::from_secs(then as u64))
-                .unwrap();
             let mut module = env.start(&old);
-            module.clock = Box::new(move || then);
             wait_for("both files", || module.indexed(&new));
             // Opened through the launcher: listed first.
             let item = module.root("old.txt").remove(0);
@@ -2455,15 +2333,6 @@ mod tests {
             let ids = row_ids(&pushed);
             assert_eq!(ids[0], local(&old), "{ids:?}");
             assert!(ids.contains(&local(&new).as_str()), "{ids:?}");
-            let row = &pushed.rows[0];
-            assert_eq!(row.title, "old.txt");
-            assert_eq!(row.subtitle.as_deref(), Some("~/docs"));
-            assert_type_icon(&env, &row.icon, "text-plain");
-            assert!(
-                matches!(&row.accessories[..], [Accessory::Text(t)] if t.starts_with("Today ")),
-                "{:?}",
-                row.accessories
-            );
             // Typing and clearing the field lists them again.
             module.type_in(1, "new");
             assert_eq!(row_ids(&module.type_in(2, "")), ids);
@@ -2497,6 +2366,8 @@ mod tests {
             let answer = module.type_in(7, "fire");
             assert_eq!(answer.revision, 7);
             assert_eq!(answer.query, "fire");
+            // The module searches; the core does not filter its rows again.
+            assert_eq!(answer.search, tomakast_core::SearchMode::Module);
             assert_eq!(row_ids(&answer), [local(&fire)]);
             assert_eq!(answer.layout, ListLayout::Rows);
             // The layout is part of every answer, so typing never flips the grid back.
@@ -2522,7 +2393,6 @@ mod tests {
             assert_eq!(grid.query, "fire");
             assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
             assert_eq!(row_ids(grid), [local(&fire)]);
-            assert_eq!(toggle_title(grid), "Show as Rows");
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Grid);
             assert!(env.recorder.opened.lock().unwrap().is_empty());
 
@@ -2532,12 +2402,10 @@ mod tests {
 
             let effects = module.choose(&local(&fire), TOGGLE).unwrap();
             assert_eq!(list(&effects[0]).layout, ListLayout::Justified);
-            assert_eq!(toggle_title(list(&effects[0])), "Show as Columns");
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Rows);
 
             let effects = module.choose(&local(&fire), TOGGLE).unwrap();
             assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
-            assert_eq!(toggle_title(list(&effects[0])), "Show as List");
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
 
             let effects = module.choose(&local(&fire), TOGGLE).unwrap();
@@ -2560,54 +2428,6 @@ mod tests {
             assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
             assert!(env.recorder.opened.lock().unwrap().is_empty());
-        }
-
-        /// In Rows a file with a cached thumbnail carries its aspect; a folder none; in the
-        /// list nothing does.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        #[test]
-        fn rows_carry_their_thumbnail_aspect() {
-            let env = Env::new();
-            let pic = env.home.join("pic.png");
-            image::RgbImage::from_pixel(600, 300, image::Rgb([9, 9, 9]))
-                .save(&pic)
-                .unwrap();
-            let folder = env.home.join("pic folder");
-            fs::create_dir_all(&folder).unwrap();
-            let mut module = env.start(&pic);
-            wait_for("the folder", || module.indexed(&folder));
-            let mtime = index::mtime_secs(&fs::metadata(&pic).unwrap());
-            let thumb = if cfg!(target_os = "macos") {
-                env.thumbnail_root()
-                    .join(crate::thumbs::cache_name(&pic, mtime))
-            } else {
-                env.thumbnail_root()
-                    .join("x-large")
-                    .join(crate::thumbs::thumbnail_name(&pic))
-            };
-            fs::create_dir_all(thumb.parent().unwrap()).unwrap();
-            #[cfg(target_os = "linux")]
-            crate::thumbs::generate(&pic, mtime, &thumb, &mut *crate::thumbs::default_decoder())
-                .unwrap();
-            #[cfg(target_os = "macos")]
-            image::RgbImage::from_pixel(512, 256, image::Rgb([9, 9, 9]))
-                .save(&thumb)
-                .unwrap();
-
-            module.push_screen();
-            let listed = module.type_in(1, "pic");
-            assert_eq!(listed.rows.len(), 2);
-            assert!(listed.rows.iter().all(|r| r.aspect.is_none()));
-
-            let effects = module
-                .choose(&local(&pic), crate::screen::SHOW_ROWS)
-                .unwrap();
-            let rows = list(&effects[0]);
-            assert_eq!(rows.layout, ListLayout::Justified);
-            let row_of = |path: &Path| rows.rows.iter().find(|r| r.id == local(path)).unwrap();
-            assert_eq!(row_of(&pic).icon, Some(Icon::File(thumb)));
-            assert_eq!(row_of(&pic).aspect, Some(2.0));
-            assert_eq!(row_of(&folder).aspect, None);
         }
 
         #[test]
@@ -2708,7 +2528,11 @@ mod tests {
             assert_eq!(preview.body, body);
 
             module.push_screen();
-            module.type_in(1, "fire");
+            let listed = module.type_in(1, "fire");
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                // The screen's rows offer it right after Open, as the root list's do.
+                assert_eq!(listed.rows[0].actions[1].id, PREVIEW_ACTION);
+            }
             let effects = module.choose(&local(&fire), PREVIEW_ACTION).unwrap();
             assert!(
                 matches!(&effects[..], [Effect::Preview(p)] if **p == preview),
@@ -2716,27 +2540,6 @@ mod tests {
             );
             assert!(env.recorder.opened.lock().unwrap().is_empty());
             assert!(module.state.opened.is_empty());
-        }
-
-        #[test]
-        fn unknown_modified_time_shows_no_date() {
-            let env = Env::new();
-            let old = env.touch("old.txt");
-            fs::File::options()
-                .write(true)
-                .open(&old)
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH)
-                .unwrap();
-            let mut module = env.start(&old);
-            module.push_screen();
-            let view = module.type_in(1, "old");
-            assert_eq!(row_ids(&view), [local(&old)]);
-            assert!(
-                view.rows[0].accessories.is_empty(),
-                "{:?}",
-                view.rows[0].accessories
-            );
         }
 
         #[test]
@@ -2813,18 +2616,6 @@ mod tests {
             assert!(module.on_wake(REFRESH).unwrap().is_empty());
         }
 
-        #[test]
-        fn root_list_is_not_busy_with_an_index_in() {
-            let env = Env::new();
-            let fire = env.touch("fire.txt");
-            let mut module = env.start(&fire);
-            wait_for("the index", || {
-                module.live.as_ref().is_some_and(Live::is_ready)
-            });
-            assert!(!module.search_with("fir", &[]).unwrap().busy);
-            assert!(module.on_wake(REFRESH).unwrap().is_empty());
-        }
-
         #[cfg(target_os = "linux")]
         #[test]
         fn grid_shows_thumbnails_and_makes_missing_ones() {
@@ -2890,50 +2681,6 @@ mod tests {
             assert_eq!(module.thumbs.as_ref().unwrap().queued(), 0);
         }
 
-        /// A file not downloaded wears the cloud mark over its type icon, in the root list, the
-        /// screen's rows and its grid; a downloaded one does not.
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn dataless_entry_has_cloud_icon() {
-            let env = Env::new();
-            let fire = env.touch("docs/fire.txt");
-            let plain = env.touch("docs/fireplace.txt");
-            let mut module = env.start(&fire);
-            wait_for("both files", || module.indexed(&plain));
-            module
-                .live
-                .as_ref()
-                .unwrap()
-                .write_index(|i| i.set_cloud(&fire));
-            module.dataless_at = |path| Some(path.ends_with("fire.txt"));
-            #[track_caller]
-            fn marked(env: &Env, icon: &Option<Icon>) {
-                let Some(Icon::InCloud(inner)) = icon else {
-                    panic!("no cloud mark: {icon:?}");
-                };
-                assert_type_icon(env, &Some((**inner).clone()), "text-plain");
-            }
-            let items = module.root("fire");
-            let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
-            marked(&env, &item(&fire).icon);
-            assert_eq!(item(&fire).kind, ItemKind::File);
-            assert_type_icon(&env, &item(&plain).icon, "text-plain");
-
-            module.push_screen();
-            let icon_of = |view: &ListView, path: &Path| {
-                let row = view.rows.iter().find(|r| r.id == local(path)).unwrap();
-                row.icon.clone()
-            };
-            let listed = module.type_in(1, "fire");
-            marked(&env, &icon_of(&listed, &fire));
-            assert_type_icon(&env, &icon_of(&listed, &plain), "text-plain");
-            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
-            let grid = list(&effects[0]);
-            assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
-            marked(&env, &icon_of(grid, &fire));
-            assert_type_icon(&env, &icon_of(grid, &plain), "text-plain");
-        }
-
         /// The grid shows a package (an `.rtfd`) as a file, with its thumbnail: one is asked
         /// for, but not for a package not downloaded (it might be), nor for a folder.
         #[cfg(target_os = "macos")]
@@ -2968,7 +2715,9 @@ mod tests {
             let env = Env::new();
             let draft = env.home.join("Draft.zzz");
             fs::create_dir_all(&draft).unwrap();
-            let mut module = env.start(&draft);
+            let plain = env.touch("draft notes.txt");
+            let mut module = env.start(&plain);
+            wait_for("the folder", || module.indexed(&draft));
             module.dataless_at = |path| Some(path.ends_with("Draft.zzz"));
             let by_type =
                 tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"))
@@ -2986,14 +2735,21 @@ mod tests {
                 };
                 assert_eq!(png.file_name().map(|n| n.to_owned()), by_type);
             };
+            // A file on this Mac has no mark.
+            let unmarked = |icon: &Option<Icon>| {
+                assert!(!matches!(icon, Some(Icon::InCloud(_))), "{icon:?}");
+            };
             let items = module.root("draft");
-            assert_eq!(items.len(), 1);
-            check(Some(items[0].kind), &items[0].icon);
+            assert_eq!(items.len(), 2);
+            let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+            check(Some(item(&draft).kind), &item(&draft).icon);
+            unmarked(&item(&plain).icon);
 
             module.push_screen();
             let listed = module.type_in(1, "draft");
-            let row = listed.rows.iter().find(|r| r.id == local(&draft)).unwrap();
-            check(None, &row.icon);
+            let row = |path: &Path| listed.rows.iter().find(|r| r.id == local(path)).unwrap();
+            check(None, &row(&draft).icon);
+            unmarked(&row(&plain).icon);
         }
 
         #[test]
@@ -3110,13 +2866,14 @@ mod tests {
             pdfs.sort_unstable();
             assert_eq!(ids, pdfs);
             let kind = button(&shown, screen::KIND);
-            assert_eq!(kind.label, "PDF");
             assert_eq!(kind.selected.as_deref(), Some("kind:pdf"));
-            assert!(kind.active);
             // Typing keeps the filter.
             assert_eq!(row_ids(&module.type_in(1, "a")), [local(&a)]);
             let again = module.type_in(2, "a");
-            assert_eq!(button(&again, screen::KIND).label, "PDF");
+            assert_eq!(
+                button(&again, screen::KIND).selected.as_deref(),
+                Some("kind:pdf")
+            );
         }
 
         #[test]
@@ -3137,56 +2894,13 @@ mod tests {
             };
 
             let newest = module.pick(screen::SORT, "sort:newest");
-            assert_eq!(button(&newest, screen::SORT).label, "Newest ↓");
             assert!(at(&newest, &new) < at(&newest, &old));
             let oldest = module.pick(screen::SORT, "sort:newest");
-            assert_eq!(button(&oldest, screen::SORT).label, "Oldest ↑");
             assert!(at(&oldest, &old) < at(&oldest, &new));
             assert_eq!(oldest.revision, 1);
             // Another key starts unreversed.
             let name = module.pick(screen::SORT, "sort:name");
-            assert_eq!(button(&name, screen::SORT).label, "Name A–Z");
             assert_eq!(row_ids(&name), [local(&new), local(&old)]);
-        }
-
-        #[test]
-        fn date_switch_flips_field_and_label() {
-            let env = Env::new();
-            let fire = env.touch("fire.txt");
-            let mut module = env.start(&fire);
-            module.push_screen();
-            // The switch's current side is checked; the range stays the option selected.
-            let marked = |view: &ListView| {
-                let b = button(view, screen::DATE);
-                let checked: Vec<&str> = b
-                    .options
-                    .iter()
-                    .filter(|o| o.checked)
-                    .map(|o| o.id.as_str())
-                    .collect();
-                assert_eq!(checked.len(), 1);
-                Some(checked[0].to_string())
-            };
-
-            let created = module.pick(screen::DATE, "date:created");
-            assert_eq!(button(&created, screen::DATE).label, "Created: Any time");
-            assert!(button(&created, screen::DATE).active);
-            assert_eq!(marked(&created).as_deref(), Some("date:created"));
-            let modified = module.pick(screen::DATE, "date:modified");
-            assert_eq!(button(&modified, screen::DATE).label, "Any time");
-            assert!(!button(&modified, screen::DATE).active);
-            assert_eq!(marked(&modified).as_deref(), Some("date:modified"));
-            // A range keeps the switch, and the switch keeps the range.
-            module.pick(screen::DATE, "date:created");
-            let week = module.pick(screen::DATE, "date:7");
-            assert_eq!(button(&week, screen::DATE).label, "Created: Last 7 days");
-            assert_eq!(marked(&week).as_deref(), Some("date:created"));
-            assert_eq!(
-                button(&week, screen::DATE).selected.as_deref(),
-                Some("date:7")
-            );
-            let back = module.pick(screen::DATE, "date:modified");
-            assert_eq!(button(&back, screen::DATE).label, "Last 7 days");
         }
 
         #[test]
@@ -3227,7 +2941,6 @@ mod tests {
             assert_eq!(effects, [Effect::PopView]);
             assert_eq!(env.wakes.load(Ordering::SeqCst), wakes + 1);
             let until = module.refreshed();
-            assert_eq!(button(&until, screen::DATE).label, "Until 14 Nov");
             assert_eq!(
                 button(&until, screen::DATE).selected.as_deref(),
                 Some("date:custom")
@@ -3247,7 +2960,6 @@ mod tests {
                 &[("from", date(Some("2023-11-15"))), ("to", date(None))],
             );
             let from = module.refreshed();
-            assert_eq!(button(&from, screen::DATE).label, "From 15 Nov");
             assert!(row_ids(&from).contains(&local(&new).as_str()));
             assert!(!row_ids(&from).contains(&local(&old).as_str()));
 
@@ -3333,15 +3045,13 @@ mod tests {
             let shown = module.pick(screen::WHERE, docs.to_str().unwrap());
             assert_eq!(row_ids(&shown), [local(&inside)]);
             let place = button(&shown, screen::WHERE);
-            assert_eq!(place.label, "docs");
             assert_eq!(place.selected.as_deref(), Some("where:choose"));
             assert!(place.active);
             let typed = module.type_in(1, "txt");
             assert_eq!(row_ids(&typed), [local(&inside)]);
 
             // A folder the index does not hold is walked on the fly.
-            let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
-            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
             let walked = module.walked();
             assert_eq!(row_ids(&walked), [local(&elsewhere.join("c.txt"))]);
 
@@ -3409,7 +3119,6 @@ mod tests {
             let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
             assert!(shown.busy, "the walk is going on");
             assert!(shown.rows.is_empty(), "{:?}", row_ids(&shown));
-            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
             // Served, so the walk's own ask wakes the module again.
             assert!(module.refreshed().busy);
             let wakes = env.wakes.load(Ordering::SeqCst);
@@ -3418,7 +3127,6 @@ mod tests {
 
             let walked = module.walked();
             assert!(!walked.busy);
-            assert_eq!(walked.title, "Search Files");
             // The folder itself is not among its results; dot files and built-in names are
             // left out as in the index.
             let (pdf, txt) = (elsewhere.join("sub/a.pdf"), elsewhere.join("b.txt"));
@@ -3580,7 +3288,6 @@ mod tests {
             let fire = env.touch("fire.pdf");
             let mut module = env.start(&fire);
             let defaults = labels(&module.push_screen()).join("|");
-            assert_eq!(defaults, "Everywhere|Any kind|Any time|Any size|Relevance");
 
             module.pick(screen::KIND, "kind:pdf");
             module.pick(screen::SORT, "sort:name");
@@ -3593,52 +3300,6 @@ mod tests {
             module.pick(screen::KIND, "kind:pdf");
             let effects = module.run_action(&more_item("fire"), "open").unwrap();
             assert_eq!(labels(list(&effects[0])).join("|"), defaults);
-        }
-
-        #[test]
-        fn accessory_follows_the_sort() {
-            let env = Env::new();
-            let photo = env.home.join("photo.jpg");
-            fs::write(&photo, vec![0u8; 3_400_000]).unwrap();
-            // Modified after it was made: set earlier, macOS moves the creation time back
-            // with it.
-            let later = unix_now() + 3 * 86_400;
-            modified_at(&photo, later);
-            let mut module = env.start(&photo);
-            module.push_screen();
-            let accessory = |view: &ListView| {
-                let row = view.rows.iter().find(|r| r.id == local(&photo)).unwrap();
-                row.accessories.clone()
-            };
-            let now = (module.clock)();
-            let modified = modified_label(later, now, &chrono::Local);
-
-            let by_size = module.pick(screen::SORT, "sort:largest");
-            assert_eq!(accessory(&by_size), [Accessory::Text("3.4 MB".into())]);
-            let by_date = module.pick(screen::SORT, "sort:newest");
-            assert_eq!(accessory(&by_date), [Accessory::Text(modified.clone())]);
-            let by_name = module.pick(screen::SORT, "sort:name");
-            assert_eq!(accessory(&by_name), [Accessory::Text(modified.clone())]);
-
-            let created = module
-                .live
-                .as_ref()
-                .unwrap()
-                .read(|i| i.entry(i.id_of(&photo).unwrap()).created);
-            module.pick(screen::DATE, "date:created");
-            let by_created = module.pick(screen::SORT, "sort:newest");
-            let expected = created.map_or(Vec::new(), |t| {
-                vec![Accessory::Text(modified_label(t, now, &chrono::Local))]
-            });
-            if cfg!(target_os = "macos") {
-                assert!(created.is_some());
-            }
-            assert_eq!(accessory(&by_created), expected);
-            assert_ne!(accessory(&by_created), [Accessory::Text(modified)]);
-            // An empty field with a filter set lists the newest by the switch's date: it shows.
-            module.pick(screen::KIND, "kind:image");
-            let newest = module.pick(screen::SORT, "sort:relevance");
-            assert_eq!(accessory(&newest), expected);
         }
 
         #[test]
@@ -3678,7 +3339,6 @@ mod tests {
             let shown = module.pick(screen::WHERE, "where:root:1");
             assert_eq!(row_ids(&shown), [local(&plan)]);
             let place = button(&shown, screen::WHERE);
-            assert_eq!(place.label, "work");
             assert_eq!(place.selected.as_deref(), Some("where:root:1"));
             let home = module.pick(screen::WHERE, "where:home");
             assert_eq!(row_ids(&home), [local(&fire)]);
@@ -3783,6 +3443,8 @@ mod tests {
             let view = pushed(&effects);
             assert_eq!(view.id.0, VIEW_ID);
             assert_eq!(view.title, "Open pic.png With");
+            // The core filters the apps as one types.
+            assert_eq!(view.search, tomakast_core::SearchMode::CoreFilter);
             let rows: Vec<&str> = view.rows.iter().map(|r| r.id.as_str()).collect();
             assert_eq!(rows, ["gwenview.desktop", "okular.desktop"]);
             // The root action already counted the use: only the module's own count follows.

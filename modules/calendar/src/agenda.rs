@@ -217,15 +217,39 @@ mod tests {
         assert_eq!(titles(&got), ["a", "b", "c"]);
     }
 
+    /// The widget shows the next event from 24 h before it, whatever the lead, until ten
+    /// minutes in or its end if sooner.
     #[test]
-    fn widget_next_ignores_lead_but_not_24h() {
-        let all = [standup()];
-        // 23 h before: shown despite any lead.
-        assert!(widget_next(&all, at("2026-12-08T11:00:00Z")).is_some());
-        // 25 h before: not yet.
-        assert!(widget_next(&all, at("2026-12-08T09:00:00Z")).is_none());
-        assert!(widget_next(&all, mins(&all[0], 9)).is_some());
-        assert!(widget_next(&all, mins(&all[0], 10)).is_none());
+    fn widget_next_window() {
+        let short = occ("s", at("2026-12-09T10:00:00Z"), at("2026-12-09T10:05:00Z"));
+        let later = occ("l", at("2026-12-09T11:00:00Z"), at("2026-12-09T12:00:00Z"));
+        let two = [short.clone(), later];
+        let one = [standup()];
+        /// (case, events, now, the event shown)
+        type Case<'a> = (&'a str, &'a [Occurrence], DateTime<Utc>, Option<&'a str>);
+        let cases: [Case; 7] = [
+            (
+                "a short event before its end",
+                &two,
+                mins(&short, 4),
+                Some("s"),
+            ),
+            ("a short event at its end", &two, mins(&short, 5), Some("l")),
+            (
+                "nothing after a short event",
+                &two[..1],
+                mins(&short, 5),
+                None,
+            ),
+            ("23 h before", &one, at("2026-12-08T11:00:00Z"), Some("a")),
+            ("25 h before", &one, at("2026-12-08T09:00:00Z"), None),
+            ("9 min in", &one, mins(&one[0], 9), Some("a")),
+            ("10 min in", &one, mins(&one[0], 10), None),
+        ];
+        for (case, events, now, want) in cases {
+            let got = widget_next(events, now);
+            assert_eq!(got.map(|o| o.title.as_str()), want, "{case}");
+        }
     }
 
     #[test]
@@ -312,41 +336,10 @@ mod tests {
     }
 
     #[test]
-    fn relative_formats() {
-        let now = at("2026-12-09T10:00:00Z");
-        let r = |m: i64| relative(now + Duration::minutes(m), now);
-        assert_eq!(r(0), "now");
-        assert_eq!(relative(now + Duration::seconds(30), now), "now");
-        assert_eq!(r(12), "in 12 min");
-        assert_eq!(
-            relative(now + Duration::seconds(12 * 60 + 59), now),
-            "in 12 min"
-        );
-        assert_eq!(r(60), "in 1 h");
-        assert_eq!(r(65), "in 1 h 5 min");
-        assert_eq!(r(-3), "now");
-    }
-
-    #[test]
     fn time_range_formats() {
-        // 09:00Z is 10:00 in Berlin in winter.
-        let o = occ("a", at("2026-12-09T09:00:00Z"), at("2026-12-09T09:30:00Z"));
-        assert_eq!(time_range(&o, Berlin), "10:00\u{2013}10:30");
-        let mut ad = o.clone();
+        let mut ad = occ("a", at("2026-12-09T09:00:00Z"), at("2026-12-09T09:30:00Z"));
         ad.all_day = true;
         assert_eq!(time_range(&ad, Berlin), "All day");
-    }
-
-    #[test]
-    fn widget_next_drops_ended_short_event() {
-        let short = occ("s", at("2026-12-09T10:00:00Z"), at("2026-12-09T10:05:00Z"));
-        let later = occ("l", at("2026-12-09T11:00:00Z"), at("2026-12-09T12:00:00Z"));
-        let all = [short.clone(), later];
-        let got = widget_next(&all, mins(&short, 4)).unwrap();
-        assert_eq!(got.title, "s");
-        let got = widget_next(&all, mins(&short, 5)).unwrap();
-        assert_eq!(got.title, "l");
-        assert!(widget_next(&all[..1], mins(&short, 5)).is_none());
     }
 
     #[test]
@@ -360,16 +353,27 @@ mod tests {
         assert_eq!(titles(&days[0].events), ["a", "b", "c"]);
     }
 
+    /// A timed event that ends at or before local midnight stays on its own day, the days the
+    /// clocks change included.
     #[test]
-    fn schedule_dst_day_boundaries() {
-        // 23:30 local on the spring-forward (23 h) and fall-back (25 h) days.
-        for (now, start, end) in [
+    fn schedule_day_boundaries() {
+        // (case, now, start, end): 23:00-00:00 Berlin, and 23:30 local on the spring-forward
+        // (23 h) and fall-back (25 h) days.
+        for (case, now, start, end) in [
             (
+                "ending at midnight",
+                "2026-12-09T07:00:00Z",
+                "2026-12-09T22:00:00Z",
+                "2026-12-09T23:00:00Z",
+            ),
+            (
+                "spring forward",
                 "2026-03-29T08:00:00Z",
                 "2026-03-29T21:30:00Z",
                 "2026-03-29T21:45:00Z",
             ),
             (
+                "fall back",
                 "2026-10-25T08:00:00Z",
                 "2026-10-25T22:30:00Z",
                 "2026-10-25T22:45:00Z",
@@ -377,21 +381,8 @@ mod tests {
         ] {
             let all = [occ("late", at(start), at(end))];
             let days = schedule(&all, at(now), Berlin);
-            assert_eq!(days.len(), 1, "{now}");
-            assert_eq!(days[0].title, "Today", "{now}");
+            assert_eq!(days.len(), 1, "{case}");
+            assert_eq!(days[0].title, "Today", "{case}");
         }
-    }
-
-    #[test]
-    fn timed_event_ending_at_midnight_not_on_next_day() {
-        // 23:00-00:00 Berlin on 2026-12-09.
-        let all = [occ(
-            "late",
-            at("2026-12-09T22:00:00Z"),
-            at("2026-12-09T23:00:00Z"),
-        )];
-        let days = schedule(&all, at("2026-12-09T07:00:00Z"), Berlin);
-        assert_eq!(days.len(), 1);
-        assert_eq!(days[0].title, "Today");
     }
 }

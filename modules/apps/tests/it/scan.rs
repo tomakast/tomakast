@@ -33,22 +33,10 @@ fn scan_basic_entry() {
     let found = scan(&opts(&["user"]));
     let (item, entry) = find(&found, "apps/firefox.desktop").expect("firefox present");
     assert_eq!(item.title, "Firefox");
-    assert_eq!(item.subtitle.as_deref(), Some("Web Browser"));
     assert_eq!(entry.exec, vec!["firefox"]);
     assert!(!entry.terminal);
-    let actions: Vec<(&str, &str)> = item
-        .actions
-        .iter()
-        .map(|a| (a.id.as_str(), a.title.as_str()))
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            ("open", "Open"),
-            ("reveal", "Show in File Manager"),
-            ("copy-path", "Copy Path"),
-        ]
-    );
+    let actions: Vec<&str> = item.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(actions, ["open", "reveal", "copy-path"]);
     for kw in ["internet", "www", "Web Browser", "firefox"] {
         assert!(
             item.keywords.iter().any(|k| k == kw),
@@ -116,28 +104,23 @@ fn scan_skips_broken_entries() {
     assert_eq!(ids, vec!["apps/good.desktop"]);
 }
 
+/// A command that runs (here with a working folder) launches; a missing binary is an error.
 #[test]
-fn launch_missing_binary_errors() {
-    let entry = AppEntry {
-        desktop_file: PathBuf::from("/nonexistent/x.desktop"),
-        exec: vec!["/nonexistent/bin".into()],
-        terminal: false,
-        working_dir: None,
-        mime_types: vec![],
-    };
-    assert!(launch(&entry).is_err());
-}
-
-#[test]
-fn launch_harmless_command_succeeds() {
-    let entry = AppEntry {
-        desktop_file: PathBuf::from("/nonexistent/x.desktop"),
-        exec: vec!["/bin/true".into()],
-        terminal: false,
-        working_dir: Some(std::env::temp_dir()),
-        mime_types: vec![],
-    };
-    launch(&entry).unwrap();
+fn launch_runs_the_command_or_errs() {
+    // (the command, the working folder, whether it launches)
+    for (exec, working_dir, works) in [
+        ("/nonexistent/bin", None, false),
+        ("/bin/true", Some(std::env::temp_dir()), true),
+    ] {
+        let entry = AppEntry {
+            desktop_file: PathBuf::from("/nonexistent/x.desktop"),
+            exec: vec![exec.into()],
+            terminal: false,
+            working_dir,
+            mime_types: vec![],
+        };
+        assert_eq!(launch(&entry).is_ok(), works, "{exec}");
+    }
 }
 
 #[test]

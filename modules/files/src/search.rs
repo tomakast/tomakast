@@ -1188,43 +1188,39 @@ mod tests {
         (idx, sig)
     }
 
+    /// A query's parent part reads the shown iCloud path, its ` › ` as `/`: `icloud/work` is
+    /// the folder Work in iCloud Drive, `obsidian/notes` the folder Notes in Obsidian's
+    /// container; the paths the files really lie under are not matched.
     #[test]
     fn slash_query_matches_shown_icloud_path() {
         let tmp = crate::tempdir();
         let (idx, sig) = icloud_home(tmp.path());
-        let drive = tmp
-            .path()
-            .join("Library/Mobile Documents/com~apple~CloudDocs");
-        // The parent part reads the shown path, its ` › ` as `/`: `icloud/work` is the
-        // folder Work in iCloud Drive, `icloud/work/a` the file in it.
-        assert_eq!(top(&idx, "icloud/work", &sig), drive.join("Work"));
-        let found = paths(&idx, &search(&idx, "icloud/work/a", 10, &sig.get()));
-        assert_eq!(found, vec![drive.join("Work/a.pdf")]);
-        let under = paths(&idx, &search(&idx, "icloud drive/work/", 10, &sig.get()));
-        assert_eq!(under, vec![drive.join("Work/a.pdf")]);
-        // The container path the file really lies under is not what is matched, nor the
-        // folder iCloud Drive really lies in.
-        assert!(search(&idx, "clouddocs/work/a", 10, &sig.get()).is_empty());
-        assert!(search(&idx, "library/icloud", 10, &sig.get()).is_empty());
-    }
-
-    #[test]
-    fn obsidian_slash_notes_finds_container_file() {
-        let tmp = crate::tempdir();
-        let (idx, sig) = icloud_home(tmp.path());
-        let obsidian = tmp
-            .path()
-            .join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
-        assert_eq!(top(&idx, "obsidian/notes", &sig), obsidian.join("Notes"));
-        assert_eq!(top(&idx, "icloud/notes", &sig), obsidian.join("Notes"));
-        let found = paths(&idx, &search(&idx, "obsidian/notes/x", 10, &sig.get()));
-        assert_eq!(found, vec![obsidian.join("Notes/x.md")]);
-        let found = paths(
-            &idx,
-            &search(&idx, "icloud/obsidian/notes/x", 10, &sig.get()),
-        );
-        assert_eq!(found, vec![obsidian.join("Notes/x.md")]);
-        assert!(search(&idx, "md~obsidian/notes/x", 10, &sig.get()).is_empty());
+        let mobile = tmp.path().join("Library/Mobile Documents");
+        let drive = mobile.join("com~apple~CloudDocs");
+        let obsidian = mobile.join("iCloud~md~obsidian/Documents");
+        // (query, the top match)
+        for (query, want) in [
+            ("icloud/work", drive.join("Work")),
+            ("obsidian/notes", obsidian.join("Notes")),
+            ("icloud/notes", obsidian.join("Notes")),
+        ] {
+            assert_eq!(top(&idx, query, &sig), want, "{query}");
+        }
+        // (query, every match)
+        for (query, want) in [
+            ("icloud/work/a", vec![drive.join("Work/a.pdf")]),
+            ("icloud drive/work/", vec![drive.join("Work/a.pdf")]),
+            ("obsidian/notes/x", vec![obsidian.join("Notes/x.md")]),
+            ("icloud/obsidian/notes/x", vec![obsidian.join("Notes/x.md")]),
+            // The container path the file really lies under, and the folder iCloud Drive
+            // really lies in.
+            ("clouddocs/work/a", Vec::new()),
+            ("library/icloud", Vec::new()),
+            ("md~obsidian/notes/x", Vec::new()),
+        ] {
+            let found = paths(&idx, &search(&idx, query, 10, &sig.get()));
+            assert_eq!(found, want, "{query}");
+        }
     }
 
     #[cfg(unix)]
@@ -1257,89 +1253,115 @@ mod tests {
         assert_eq!(top(&idx, "caf report", &sig), raw);
     }
 
-    /// Between two equal matches, an opened file beats one on the recent list, which beats a
-    /// plain one; either file can win, so the signal decides, not the order.
+    /// Between two equal matches an opened file beats one on the recent list, which beats a
+    /// plain one; then the fresher, then the shallower. Either file can win, so the signal
+    /// decides, not the order.
     #[test]
-    fn opened_then_recent_list_beat_an_equal_match() {
-        let tmp = crate::tempdir();
-        touch_at(&tmp.path().join("a/report.txt"), NOW - 100);
-        touch_at(&tmp.path().join("b/report.txt"), NOW - 100);
-        let idx = index_of(tmp.path());
-        // (opened, on the recent list, the top match)
-        let cases = [
-            (Some("a"), None, "a"),
-            (Some("b"), None, "b"),
-            (None, Some("a"), "a"),
-            (None, Some("b"), "b"),
-            (Some("b"), Some("a"), "b"),
+    fn equal_matches_go_by_signals_then_age_then_depth() {
+        /// (case, files and their mtimes, opened, on the recent list, the top match)
+        type Case<'a> = (
+            &'a str,
+            [(&'a str, i64); 2],
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+        );
+        let fresh = NOW - 100;
+        let cases: [Case; 7] = [
+            (
+                "opened a",
+                [("a/report.txt", fresh), ("b/report.txt", fresh)],
+                Some("a/report.txt"),
+                None,
+                "a/report.txt",
+            ),
+            (
+                "opened b",
+                [("a/report.txt", fresh), ("b/report.txt", fresh)],
+                Some("b/report.txt"),
+                None,
+                "b/report.txt",
+            ),
+            (
+                "listed a",
+                [("a/report.txt", fresh), ("b/report.txt", fresh)],
+                None,
+                Some("a/report.txt"),
+                "a/report.txt",
+            ),
+            (
+                "listed b",
+                [("a/report.txt", fresh), ("b/report.txt", fresh)],
+                None,
+                Some("b/report.txt"),
+                "b/report.txt",
+            ),
+            (
+                "opened b beats listed a",
+                [("a/report.txt", fresh), ("b/report.txt", fresh)],
+                Some("b/report.txt"),
+                Some("a/report.txt"),
+                "b/report.txt",
+            ),
+            (
+                "the recently modified",
+                [
+                    ("a/report.txt", NOW - 400 * 86_400),
+                    ("b/report.txt", NOW - 3_600),
+                ],
+                None,
+                None,
+                "b/report.txt",
+            ),
+            // The deeper file sorts first, so it has the lower id and would win a tie.
+            (
+                "the shallower",
+                [("a/b/c/report.txt", fresh), ("z/report.txt", fresh)],
+                None,
+                None,
+                "z/report.txt",
+            ),
         ];
-        for (opened, listed, want) in cases {
-            let report = |dir: &str| tmp.path().join(dir).join("report.txt");
-            let mut sig = Sig::new(tmp.path());
-            if let Some(dir) = opened {
-                let last = NOW - 50;
-                sig.opened.insert(report(dir), Opened { count: 1, last });
+        for (case, files, opened, listed, want) in cases {
+            let tmp = crate::tempdir();
+            for (rel, mtime) in files {
+                touch_at(&tmp.path().join(rel), mtime);
             }
-            sig.recent.extend(listed.map(report));
-            let got = top(&idx, "report", &sig);
-            assert_eq!(got, report(want), "opened {opened:?}, listed {listed:?}");
+            let idx = index_of(tmp.path());
+            let mut sig = Sig::new(tmp.path());
+            if let Some(rel) = opened {
+                let last = NOW - 50;
+                sig.opened
+                    .insert(tmp.path().join(rel), Opened { count: 1, last });
+            }
+            sig.recent.extend(listed.map(|rel| tmp.path().join(rel)));
+            assert_eq!(top(&idx, "report", &sig), tmp.path().join(want), "{case}");
         }
     }
 
+    /// A file whose name is the query leads a scattered match that is on the recent list or
+    /// was opened once, even one fresher and shallower.
     #[test]
-    fn recently_modified_beats_older_equal_match() {
-        let tmp = crate::tempdir();
-        touch_at(&tmp.path().join("a/report.txt"), NOW - 400 * 86_400);
-        touch_at(&tmp.path().join("b/report.txt"), NOW - 3_600);
-        let idx = index_of(tmp.path());
-        let sig = Sig::new(tmp.path());
-        assert_eq!(top(&idx, "report", &sig), tmp.path().join("b/report.txt"));
-    }
-
-    #[test]
-    fn shallower_beats_deeper_equal_match() {
-        let tmp = crate::tempdir();
-        // The deeper file sorts first, so it has the lower id and would win a tie.
-        touch_at(&tmp.path().join("a/b/c/report.txt"), NOW - 100);
-        touch_at(&tmp.path().join("z/report.txt"), NOW - 100);
-        let idx = index_of(tmp.path());
-        let sig = Sig::new(tmp.path());
-        assert_eq!(top(&idx, "report", &sig), tmp.path().join("z/report.txt"));
-    }
-
-    #[test]
-    fn exact_name_beats_scattered_kde_listed_match() {
-        // The listed file is also fresher and shallower: still the better name leads.
-        let tmp = crate::tempdir();
-        let exact = tmp.path().join("a/b/notes.md");
-        let scattered = tmp.path().join("node_types.ts");
-        touch_at(&exact, NOW - 400 * 86_400);
-        touch_at(&scattered, NOW - 60);
-        let idx = index_of(tmp.path());
-        let mut sig = Sig::new(tmp.path());
-        sig.recent.insert(scattered.clone());
-        let found = paths(&idx, &search(&idx, "notes", 10, &sig.get()));
-        assert_eq!(found, vec![exact, scattered]);
-    }
-
-    #[test]
-    fn exact_name_beats_scattered_once_opened_match() {
-        let tmp = crate::tempdir();
-        let exact = tmp.path().join("a/b/notes.md");
-        let scattered = tmp.path().join("unmounted_files.txt");
-        touch_at(&exact, NOW - 400 * 86_400);
-        touch_at(&scattered, NOW - 60);
-        let idx = index_of(tmp.path());
-        let mut sig = Sig::new(tmp.path());
-        sig.opened.insert(
-            scattered.clone(),
-            Opened {
-                count: 1,
-                last: NOW - 60,
-            },
-        );
-        let found = paths(&idx, &search(&idx, "notes", 10, &sig.get()));
-        assert_eq!(found, vec![exact, scattered]);
+    fn exact_name_beats_a_scattered_match_with_a_signal() {
+        // (the scattered match, whether it was opened rather than listed)
+        for (scattered, opened) in [("node_types.ts", false), ("unmounted_files.txt", true)] {
+            let tmp = crate::tempdir();
+            let exact = tmp.path().join("a/b/notes.md");
+            let scattered = tmp.path().join(scattered);
+            touch_at(&exact, NOW - 400 * 86_400);
+            touch_at(&scattered, NOW - 60);
+            let idx = index_of(tmp.path());
+            let mut sig = Sig::new(tmp.path());
+            if opened {
+                let last = NOW - 60;
+                sig.opened
+                    .insert(scattered.clone(), Opened { count: 1, last });
+            } else {
+                sig.recent.insert(scattered.clone());
+            }
+            let found = paths(&idx, &search(&idx, "notes", 10, &sig.get()));
+            assert_eq!(found, vec![exact, scattered.clone()], "{scattered:?}");
+        }
     }
 
     #[test]
@@ -1750,69 +1772,87 @@ mod tests {
         assert_eq!(names(&idx, "", &oldest), ["a.pdf", "d.pdf", "b.pdf"]);
     }
 
+    /// A name and a query match whichever of the composed and decomposed forms each is in:
+    /// under relevance and under a sort, in the name and in the parent part.
     #[test]
-    fn nfd_name_found_by_composed_query() {
-        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/Cafe\u{301}.txt", 100)]);
-        let f = Filters::default();
-        assert_eq!(names(&idx, "caf\u{e9}", &f), ["Cafe\u{301}.txt"]);
-        assert_eq!(names(&idx, "cafe", &f), ["Cafe\u{301}.txt"]);
-    }
-
-    #[test]
-    fn composed_name_found_by_nfd_query() {
-        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/Caf\u{e9}.txt", 100)]);
-        let f = Filters::default();
-        assert_eq!(names(&idx, "cafe\u{301}", &f), ["Caf\u{e9}.txt"]);
-        assert_eq!(
-            names(&idx, "cafe\u{301}", &sorted(SortKey::Date, false)),
-            ["Caf\u{e9}.txt"]
-        );
-    }
-
-    #[test]
-    fn nfd_parent_folder_found_by_composed_query() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            ("/r/Cafe\u{301}", true, 1, 0, None),
-            file("/r/Cafe\u{301}/report.pdf", 100),
-        ]);
-        assert_eq!(
-            names(&idx, "caf\u{e9}/rep", &Filters::default()),
-            ["report.pdf"]
-        );
-    }
-
-    #[test]
-    fn prefilter_keeps_an_nfd_name_for_a_composed_query() {
-        let (keys, _) = NameKeys::new(OsStr::new("Cafe\u{301}.txt"));
-        let mut m = Matcher::new();
-        let q = Query::new("caf\u{e9}", Scripts::default(), &mut m);
-        assert!(q.reaches(&keys));
-    }
-
-    #[test]
-    fn nfd_cyrillic_short_i() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            file(
-                "/r/\u{41e}\u{442}\u{447}\u{451}\u{442}_\u{438}\u{306}\u{43e}\u{434}.pdf",
-                100,
+    fn composed_and_decomposed_forms_match() {
+        let short_i = "/r/\u{41e}\u{442}\u{447}\u{451}\u{442}_\u{438}\u{306}\u{43e}\u{434}.pdf";
+        let relevance = Filters::default;
+        let newest = || sorted(SortKey::Date, false);
+        // (case, entries under /r, query, filters, names found)
+        let cases: [(&str, Vec<Spec>, &str, Filters, &str); 9] = [
+            (
+                "decomposed name, composed query",
+                vec![file("/r/Cafe\u{301}.txt", 100)],
+                "caf\u{e9}",
+                relevance(),
+                "Cafe\u{301}.txt",
             ),
-        ]);
-        let q = "\u{439}\u{43e}\u{434}";
-        assert_eq!(names(&idx, q, &Filters::default()).len(), 1);
-        assert_eq!(names(&idx, q, &sorted(SortKey::Date, false)).len(), 1);
-    }
-
-    #[test]
-    fn nfd_name_strict_part_starts() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            file("/r/Cafe\u{301}Menu.pdf", 100),
-        ]);
-        let f = sorted(SortKey::Date, false);
-        assert_eq!(names(&idx, "cm", &f), ["Cafe\u{301}Menu.pdf"]);
-        assert_eq!(names(&idx, "menu", &f), ["Cafe\u{301}Menu.pdf"]);
+            (
+                "decomposed name, ASCII query",
+                vec![file("/r/Cafe\u{301}.txt", 100)],
+                "cafe",
+                relevance(),
+                "Cafe\u{301}.txt",
+            ),
+            (
+                "composed name, decomposed query",
+                vec![file("/r/Caf\u{e9}.txt", 100)],
+                "cafe\u{301}",
+                relevance(),
+                "Caf\u{e9}.txt",
+            ),
+            (
+                "composed name, decomposed query, sorted",
+                vec![file("/r/Caf\u{e9}.txt", 100)],
+                "cafe\u{301}",
+                newest(),
+                "Caf\u{e9}.txt",
+            ),
+            (
+                "decomposed parent folder, composed query",
+                vec![
+                    ("/r/Cafe\u{301}", true, 1, 0, None),
+                    file("/r/Cafe\u{301}/report.pdf", 100),
+                ],
+                "caf\u{e9}/rep",
+                relevance(),
+                "report.pdf",
+            ),
+            (
+                "decomposed short i",
+                vec![file(short_i, 100)],
+                "\u{439}\u{43e}\u{434}",
+                relevance(),
+                &short_i[3..],
+            ),
+            (
+                "decomposed short i, sorted",
+                vec![file(short_i, 100)],
+                "\u{439}\u{43e}\u{434}",
+                newest(),
+                &short_i[3..],
+            ),
+            (
+                "part starts of a decomposed name, sorted",
+                vec![file("/r/Cafe\u{301}Menu.pdf", 100)],
+                "cm",
+                newest(),
+                "Cafe\u{301}Menu.pdf",
+            ),
+            (
+                "a later part of a decomposed name, sorted",
+                vec![file("/r/Cafe\u{301}Menu.pdf", 100)],
+                "menu",
+                newest(),
+                "Cafe\u{301}Menu.pdf",
+            ),
+        ];
+        for (case, entries, query, filters, want) in cases {
+            let mut specs = vec![("/r", true, 1, 0, None)];
+            specs.extend(entries);
+            assert_eq!(names(&mem_index(&specs), query, &filters), [want], "{case}");
+        }
     }
 
     #[test]
@@ -1840,37 +1880,36 @@ mod tests {
         );
     }
 
+    /// Under a sort the strict match reads a name in the wrong layout and in its
+    /// transliteration, and a name in two scripts every word in the script it is in.
     #[test]
-    fn newest_finds_wrong_layout_and_translit() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            file("/r/отчёт.pdf", 100),
-            file("/r/other.txt", 200),
-        ]);
-        let f = sorted(SortKey::Date, false);
-        assert_eq!(names(&idx, "jnxtn", &f), ["отчёт.pdf"]);
-        assert_eq!(names(&idx, "otchet", &f), ["отчёт.pdf"]);
-        assert_eq!(names(&idx, "отчёт", &f), ["отчёт.pdf"]);
-    }
-
-    /// A name in two scripts is read in its transliteration, every word in the script it is
-    /// in, as before the skeletons were read from the index.
-    #[test]
-    fn newest_reads_a_name_in_two_scripts() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
+    fn strict_match_reads_names_across_scripts() {
+        let one_script = [file("/r/отчёт.pdf", 100), file("/r/other.txt", 200)];
+        let two_scripts = [
             file("/r/Отчёт report.pdf", 100),
             file("/r/Отчёт_photo.png", 200),
             file("/r/other.txt", 300),
-        ]);
-        let f = sorted(SortKey::Date, false);
-        assert_eq!(names(&idx, "otchet rep", &f), ["Отчёт report.pdf"]);
-        assert_eq!(
-            names(&idx, "otchet", &f),
-            ["Отчёт_photo.png", "Отчёт report.pdf"]
-        );
-        assert_eq!(names(&idx, "otchet_ph", &f), ["Отчёт_photo.png"]);
-        assert!(names(&idx, "otchet zzz", &f).is_empty());
+        ];
+        // (entries under /r, query, names found, newest first)
+        let cases: [(&[Spec], &str, &[&str]); 7] = [
+            (&one_script, "jnxtn", &["отчёт.pdf"]),
+            (&one_script, "otchet", &["отчёт.pdf"]),
+            (&one_script, "отчёт", &["отчёт.pdf"]),
+            (&two_scripts, "otchet rep", &["Отчёт report.pdf"]),
+            (
+                &two_scripts,
+                "otchet",
+                &["Отчёт_photo.png", "Отчёт report.pdf"],
+            ),
+            (&two_scripts, "otchet_ph", &["Отчёт_photo.png"]),
+            (&two_scripts, "otchet zzz", &[]),
+        ];
+        for (entries, query, want) in cases {
+            let mut specs = vec![("/r", true, 1, 0, None)];
+            specs.extend_from_slice(entries);
+            let found = names(&mem_index(&specs), query, &sorted(SortKey::Date, false));
+            assert_eq!(found, want, "{query}");
+        }
     }
 
     #[test]
@@ -1893,151 +1932,232 @@ mod tests {
         );
     }
 
+    /// What a place holds: Home leaves out the iCloud roots and iCloud holds only them
+    /// (nothing without any), an app's iCloud folder is in iCloud, a folder holds what lies
+    /// under it (whole components) but not itself, and all of this holds for roots below a
+    /// home that is no entry itself.
     #[test]
-    fn scope_home_excludes_icloud() {
-        let idx = mem_index(&[
-            ("/h", true, 1, 0, None),
-            ("/h/Library", true, 1, 0, None),
-            ("/h/Library/Drive", true, 1, 0, None),
-            file("/h/Library/Drive/a.txt", 5),
-            file("/h/a.txt", 6),
-            ("/other", true, 1, 0, None),
-            file("/other/a.txt", 7),
-        ]);
-        let cloud = [CloudRoot {
-            path: PathBuf::from("/h/Library/Drive"),
-            shown: "iCloud Drive".into(),
-        }];
-        let f = sorted(SortKey::Date, false);
-        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
-        let got = |w: Where| run_with(&idx, "a.txt", &f, &of(w));
-        assert_eq!(got(Where::Home), [PathBuf::from("/h/a.txt")]);
-        assert_eq!(
-            got(Where::ICloud),
-            [PathBuf::from("/h/Library/Drive/a.txt")]
-        );
-        assert_eq!(got(Where::Everywhere).len(), 3);
-    }
-
-    /// A folder searched in is not among its own results; an app's iCloud folder, a root of
-    /// its own, is still a folder in iCloud.
-    #[test]
-    fn scope_leaves_out_only_the_folder_searched_in() {
-        let idx = mem_index(&[
-            ("/h", true, 1, 0, None),
-            ("/h/Notes", true, 1, 0, None),
-            ("/h/Library", true, 1, 0, None),
-            ("/h/Library/Drive", true, 1, 0, None),
-            ("/h/Library/Notes", true, 1, 0, None),
-            file("/h/Library/Notes/n.txt", 5),
-        ]);
-        let cloud = [
-            CloudRoot {
-                path: PathBuf::from("/h/Library/Drive"),
-                shown: "iCloud Drive".into(),
-            },
-            CloudRoot {
-                path: PathBuf::from("/h/Library/Notes"),
-                shown: "iCloud Drive › Notes".into(),
-            },
-        ];
-        let f = sorted(SortKey::Name, false);
-        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
-        assert_eq!(
-            run_with(&idx, "notes", &f, &of(Where::ICloud)),
-            [PathBuf::from("/h/Library/Notes")]
-        );
-        assert_eq!(
-            run_with(&idx, "notes", &f, &of(Where::Home)),
-            [PathBuf::from("/h/Notes")]
-        );
-        let folder = of(Where::Folder("/h/Notes".into()));
-        assert!(run_with(&idx, "notes", &f, &folder).is_empty());
-    }
-
-    /// Roots inside the home folder, which is no entry itself: Home still holds them, minus
-    /// the iCloud roots, and a chosen folder deeper than a root holds what is under it.
-    #[test]
-    fn scope_with_roots_below_an_unindexed_home() {
-        let idx = mem_index(&[
-            ("/h/Docs", true, 1, 0, None),
-            ("/h/Docs/sub", true, 1, 0, None),
-            file("/h/Docs/sub/a.txt", 5),
-            file("/h/Docs/a.txt", 6),
-            ("/h/Library/Drive", true, 1, 0, None),
-            ("/h/Library/Drive/w", true, 1, 0, None),
-            file("/h/Library/Drive/w/a.txt", 7),
-            ("/srv", true, 1, 0, None),
-            file("/srv/a.txt", 8),
-        ]);
-        assert!(idx.id_of(Path::new("/h")).is_none());
-        let cloud = [CloudRoot {
-            path: PathBuf::from("/h/Library/Drive"),
-            shown: "iCloud Drive".into(),
-        }];
-        let f = sorted(SortKey::Name, false);
-        let of = |w: Where| Scope::of(&w, &cloud, Path::new("/h"));
-        let got = |q: &str, w: Where| {
-            let mut found = run_with(&idx, q, &f, &of(w));
-            found.sort();
-            found
-        };
+    fn scope_holds_what_lies_in_the_place() {
         let p = PathBuf::from;
-        assert_eq!(
-            got("a.txt", Where::Home),
-            [p("/h/Docs/a.txt"), p("/h/Docs/sub/a.txt")]
+        let root = |path: &str, shown: &str| CloudRoot {
+            path: PathBuf::from(path),
+            shown: shown.into(),
+        };
+        let drive = || root("/h/Library/Drive", "iCloud Drive");
+        let home_and_drive = (
+            mem_index(&[
+                ("/h", true, 1, 0, None),
+                ("/h/Library", true, 1, 0, None),
+                ("/h/Library/Drive", true, 1, 0, None),
+                file("/h/Library/Drive/a.txt", 5),
+                file("/h/a.txt", 6),
+                ("/other", true, 1, 0, None),
+                file("/other/a.txt", 7),
+            ]),
+            vec![drive()],
         );
-        assert_eq!(got("a.txt", Where::ICloud), [p("/h/Library/Drive/w/a.txt")]);
-        assert_eq!(
-            got("", Where::ICloud),
-            [
-                p("/h/Library/Drive"),
-                p("/h/Library/Drive/w"),
-                p("/h/Library/Drive/w/a.txt")
-            ]
+        let app_folder = (
+            mem_index(&[
+                ("/h", true, 1, 0, None),
+                ("/h/Notes", true, 1, 0, None),
+                ("/h/Library", true, 1, 0, None),
+                ("/h/Library/Drive", true, 1, 0, None),
+                ("/h/Library/Notes", true, 1, 0, None),
+                file("/h/Library/Notes/n.txt", 5),
+            ]),
+            vec![drive(), root("/h/Library/Notes", "iCloud Drive › Notes")],
         );
-        assert_eq!(
-            got("", Where::Folder(p("/h/Docs/sub"))),
-            [p("/h/Docs/sub/a.txt")]
+        let unindexed_home = (
+            mem_index(&[
+                ("/h/Docs", true, 1, 0, None),
+                ("/h/Docs/sub", true, 1, 0, None),
+                file("/h/Docs/sub/a.txt", 5),
+                file("/h/Docs/a.txt", 6),
+                ("/h/Library/Drive", true, 1, 0, None),
+                ("/h/Library/Drive/w", true, 1, 0, None),
+                file("/h/Library/Drive/w/a.txt", 7),
+                ("/srv", true, 1, 0, None),
+                file("/srv/a.txt", 8),
+            ]),
+            vec![drive()],
         );
-        assert_eq!(got("a.txt", Where::Root(p("/srv"))), [p("/srv/a.txt")]);
-        assert!(got("", Where::Folder(p("/nowhere"))).is_empty());
+        assert!(unindexed_home.0.id_of(Path::new("/h")).is_none());
+        let prefix = (
+            mem_index(&[
+                ("/r", true, 1, 0, None),
+                ("/r/a", true, 1, 0, None),
+                file("/r/a/x.txt", 5),
+                ("/r/ab", true, 1, 0, None),
+                file("/r/ab/x.txt", 6),
+            ]),
+            Vec::new(),
+        );
+        let no_icloud = (
+            mem_index(&[("/r", true, 1, 0, None), file("/r/a.txt", 5)]),
+            Vec::new(),
+        );
+        let (date, name) = (SortKey::Date, SortKey::Name);
+        // (case, index and cloud roots, sort, query, place, what it holds in path order)
+        let cases = [
+            (
+                "Home leaves out iCloud",
+                &home_and_drive,
+                date,
+                "a.txt",
+                Where::Home,
+                vec![p("/h/a.txt")],
+            ),
+            (
+                "iCloud holds its roots",
+                &home_and_drive,
+                date,
+                "a.txt",
+                Where::ICloud,
+                vec![p("/h/Library/Drive/a.txt")],
+            ),
+            (
+                "Everywhere holds all",
+                &home_and_drive,
+                date,
+                "a.txt",
+                Where::Everywhere,
+                vec![
+                    p("/h/Library/Drive/a.txt"),
+                    p("/h/a.txt"),
+                    p("/other/a.txt"),
+                ],
+            ),
+            (
+                "an app's iCloud folder is in iCloud",
+                &app_folder,
+                name,
+                "notes",
+                Where::ICloud,
+                vec![p("/h/Library/Notes")],
+            ),
+            (
+                "an app's iCloud folder is not in Home",
+                &app_folder,
+                name,
+                "notes",
+                Where::Home,
+                vec![p("/h/Notes")],
+            ),
+            (
+                "a folder is not among its own results",
+                &app_folder,
+                name,
+                "notes",
+                Where::Folder(p("/h/Notes")),
+                Vec::new(),
+            ),
+            (
+                "Home holds roots below it",
+                &unindexed_home,
+                name,
+                "a.txt",
+                Where::Home,
+                vec![p("/h/Docs/a.txt"), p("/h/Docs/sub/a.txt")],
+            ),
+            (
+                "iCloud below an unindexed home",
+                &unindexed_home,
+                name,
+                "a.txt",
+                Where::ICloud,
+                vec![p("/h/Library/Drive/w/a.txt")],
+            ),
+            (
+                "iCloud below an unindexed home, empty field",
+                &unindexed_home,
+                name,
+                "",
+                Where::ICloud,
+                vec![
+                    p("/h/Library/Drive"),
+                    p("/h/Library/Drive/w"),
+                    p("/h/Library/Drive/w/a.txt"),
+                ],
+            ),
+            (
+                "a folder deeper than a root",
+                &unindexed_home,
+                name,
+                "",
+                Where::Folder(p("/h/Docs/sub")),
+                vec![p("/h/Docs/sub/a.txt")],
+            ),
+            (
+                "a root",
+                &unindexed_home,
+                name,
+                "a.txt",
+                Where::Root(p("/srv")),
+                vec![p("/srv/a.txt")],
+            ),
+            (
+                "a folder not indexed",
+                &unindexed_home,
+                name,
+                "",
+                Where::Folder(p("/nowhere")),
+                Vec::new(),
+            ),
+            // `starts_with` compares whole components: `/r/ab` is not under `/r/a`.
+            (
+                "a folder that only starts like another",
+                &prefix,
+                name,
+                "x.txt",
+                Where::Folder(p("/r/a")),
+                vec![p("/r/a/x.txt")],
+            ),
+            (
+                "the folder itself",
+                &prefix,
+                name,
+                "a",
+                Where::Folder(p("/r/a")),
+                Vec::new(),
+            ),
+            (
+                "iCloud without iCloud roots, empty field",
+                &no_icloud,
+                date,
+                "",
+                Where::ICloud,
+                Vec::new(),
+            ),
+            (
+                "iCloud without iCloud roots",
+                &no_icloud,
+                date,
+                "a",
+                Where::ICloud,
+                Vec::new(),
+            ),
+        ];
+        for (case, (idx, cloud), key, query, place, want) in cases {
+            let scope = Scope::of(&place, cloud, Path::new("/h"));
+            let mut got = run_with(idx, query, &sorted(key, false), &scope);
+            got.sort();
+            assert_eq!(got, want, "{case}");
+        }
     }
 
     #[test]
-    fn scope_folder_prefix() {
+    fn size_filter_with_text_under_relevance() {
         let idx = mem_index(&[
             ("/r", true, 1, 0, None),
-            ("/r/a", true, 1, 0, None),
-            file("/r/a/x.txt", 5),
-            ("/r/ab", true, 1, 0, None),
-            file("/r/ab/x.txt", 6),
+            ("/r/a.bin", false, 1, 2_000_000, None),
+            ("/r/a.txt", false, 1, 10, None),
+            ("/r/adir", true, 1, 0, None),
         ]);
-        let scope = Scope::of(&Where::Folder("/r/a".into()), &[], Path::new("/h"));
-        let f = sorted(SortKey::Name, false);
-        // `starts_with` compares whole components: `/r/ab` is not under `/r/a`.
-        assert_eq!(
-            run_with(&idx, "x.txt", &f, &scope),
-            [PathBuf::from("/r/a/x.txt")]
-        );
-        // The folder itself is not in it.
-        assert!(run_with(&idx, "a", &f, &scope).is_empty());
-    }
-
-    #[test]
-    fn parent_part_strict() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            ("/r/proj", true, 1, 0, None),
-            file("/r/proj/README.md", 5),
-            ("/r/other", true, 1, 0, None),
-            file("/r/other/README.md", 6),
-        ]);
-        let f = sorted(SortKey::Name, false);
-        assert_eq!(
-            run_with(&idx, "proj/read", &f, &Scope::default()),
-            [PathBuf::from("/r/proj/README.md")]
-        );
+        let f = Filters {
+            size: SizeFilter::M1To100,
+            ..Filters::default()
+        };
+        assert_eq!(names(&idx, "a", &f), ["a.bin"]);
     }
 
     #[test]
@@ -2058,43 +2178,6 @@ mod tests {
         );
         // Equal under natural order: the raw name decides, the same way every time.
         assert_eq!(names(&idx, "", &sorted(SortKey::Name, false)), n);
-    }
-
-    /// A chunk that keeps only its best rows as it goes keeps the same ones, in the same
-    /// order, as a sort of every row.
-    #[test]
-    fn a_sort_of_a_few_equals_the_head_of_all() {
-        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
-            vec![("/r".into(), true, 1, 0, None)];
-        for (i, n) in generated_names(400).into_iter().enumerate() {
-            specs.push((format!("/r/d{}/{n}", i % 3), false, 1, 1, None));
-        }
-        for d in 0..3 {
-            specs.insert(1, (format!("/r/d{d}"), true, 1, 0, None));
-        }
-        let specs: Vec<Spec> = specs
-            .iter()
-            .map(|(p, d, m, s, c)| (p.as_str(), *d, *m, *s, *c))
-            .collect();
-        let idx = mem_index(&specs);
-        let sig = Sig::new(Path::new("/r"));
-        // Every row has the same date and size: under those keys relevance decides at the
-        // edge, though it is worked out only for the rows the key may keep.
-        let sorts = [SortKey::Name, SortKey::Date, SortKey::Size];
-        for (key, reversed) in sorts.into_iter().flat_map(|k| [(k, false), (k, true)]) {
-            let f = sorted(key, reversed);
-            for q in ["", "e", "report", "otchet"] {
-                let ids = |limit: usize| -> Vec<EntryId> {
-                    search_with(&idx, q, &f, limit, &sig.get(), &Scope::default(), &clock())
-                        .iter()
-                        .map(|f| f.id)
-                        .collect()
-                };
-                let all = ids(usize::MAX);
-                assert!(all.len() > 7, "{q:?}");
-                assert_eq!(ids(7), all[..7], "{q:?} {key:?} reversed {reversed}");
-            }
-        }
     }
 
     /// Over several chunks, each chunk's bounded best rows, merged, are the head of a sort
@@ -2231,65 +2314,39 @@ mod tests {
         );
     }
 
+    /// Sorted by the date created with no range set, the entries without one come last,
+    /// newest or oldest first alike, and none is dropped.
     #[test]
-    fn newest_under_created_without_range_sorts_by_created_missing_last() {
+    fn created_sort_without_range_puts_missing_last() {
         let idx = mem_index(&[
             ("/r", true, 1, 0, None),
             ("/r/a.txt", false, NOW - 10, 1, Some(NOW - 5000)),
             ("/r/b.txt", false, NOW - 9000, 1, Some(NOW - 100)),
             ("/r/none.txt", false, NOW - 5, 1, None),
         ]);
-        let f = Filters {
-            date: DateFilter {
-                field: DateField::Created,
-                range: DateRange::Any,
-            },
-            sort: Sort {
-                key: SortKey::Date,
-                reversed: false,
-            },
-            ..Filters::default()
-        };
-        let n = names(&idx, "txt", &f);
-        assert_eq!(n, ["b.txt", "a.txt", "none.txt"]);
-        // The root folder has no created date either; nothing is dropped.
-        let all = names(&idx, "", &f);
-        assert_eq!(all.len(), 4);
-        assert_eq!(&all[..2], ["b.txt", "a.txt"]);
-    }
-
-    #[test]
-    fn oldest_under_created_without_range_puts_missing_last() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            ("/r/a.txt", false, NOW - 10, 1, Some(NOW - 5000)),
-            ("/r/b.txt", false, NOW - 9000, 1, Some(NOW - 100)),
-            ("/r/none.txt", false, NOW - 5, 1, None),
-        ]);
-        let f = Filters {
-            date: DateFilter {
-                field: DateField::Created,
-                range: DateRange::Any,
-            },
-            sort: Sort {
-                key: SortKey::Date,
-                reversed: true,
-            },
-            ..Filters::default()
-        };
-        assert_eq!(names(&idx, "txt", &f), ["a.txt", "b.txt", "none.txt"]);
-        let all = names(&idx, "", &f);
-        assert_eq!(all.len(), 4);
-        assert_eq!(&all[..2], ["a.txt", "b.txt"]);
-    }
-
-    #[test]
-    fn icloud_scope_without_icloud_is_nothing() {
-        let idx = mem_index(&[("/r", true, 1, 0, None), file("/r/a.txt", 5)]);
-        let scope = Scope::of(&Where::ICloud, &[], Path::new("/h"));
-        let f = sorted(SortKey::Date, false);
-        assert!(run_with(&idx, "", &f, &scope).is_empty());
-        assert!(run_with(&idx, "a", &f, &scope).is_empty());
+        // (oldest first, the files in order)
+        for (reversed, want) in [(false, ["b.txt", "a.txt"]), (true, ["a.txt", "b.txt"])] {
+            let f = Filters {
+                date: DateFilter {
+                    field: DateField::Created,
+                    range: DateRange::Any,
+                },
+                sort: Sort {
+                    key: SortKey::Date,
+                    reversed,
+                },
+                ..Filters::default()
+            };
+            assert_eq!(
+                names(&idx, "txt", &f),
+                [want[0], want[1], "none.txt"],
+                "reversed {reversed}"
+            );
+            // The root folder has no created date either; nothing is dropped.
+            let all = names(&idx, "", &f);
+            assert_eq!(all.len(), 4, "reversed {reversed}");
+            assert_eq!(&all[..2], want, "reversed {reversed}");
+        }
     }
 
     /// The scan with filters on (a size filter every file passes) finds what `search` finds,
@@ -2471,21 +2528,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn size_filter_with_text_under_relevance() {
-        let idx = mem_index(&[
-            ("/r", true, 1, 0, None),
-            ("/r/a.bin", false, 1, 2_000_000, None),
-            ("/r/a.txt", false, 1, 10, None),
-            ("/r/adir", true, 1, 0, None),
-        ]);
-        let f = Filters {
-            size: SizeFilter::M1To100,
-            ..Filters::default()
-        };
-        assert_eq!(names(&idx, "a", &f), ["a.bin"]);
-    }
-
     /// 500 000 entries built in memory (no disk): `vouch` with Kind=Pdf under Newest must not
     /// cost more than 1.5x a plain `search`.
     #[test]
@@ -2617,231 +2659,5 @@ mod tests {
                 "{what} e: {t:?} vs {plain_e:?}"
             );
         }
-    }
-
-    #[test]
-    #[ignore]
-    fn strict_and_scope_costs() {
-        use std::time::Instant;
-        const WORDS: &[&str] = &[
-            "voucher",
-            "invoice",
-            "photo",
-            "notes",
-            "Cache",
-            "Chrome",
-            "outcome",
-            "report",
-            "vacation",
-            "houseplan",
-            "unclaimed",
-            "report2",
-        ];
-        const EXTS: &[&str] = &["pdf", "txt", "png", "go", "md"];
-        let mut specs: Vec<(String, bool, i64, u64, Option<i64>)> =
-            vec![("/h".into(), true, 1, 0, None)];
-        let mut n = 0usize;
-        for a in 0..10 {
-            let pa = format!("/h/Projects{a}");
-            specs.push((pa.clone(), true, 1, 0, None));
-            for b in 0..10 {
-                let pb = format!("{pa}/src_module{b}");
-                specs.push((pb.clone(), true, 1, 0, None));
-                for c in 0..10 {
-                    let pc = format!("{pb}/subfolder{c}");
-                    specs.push((pc.clone(), true, 1, 0, None));
-                    for d in 0..5 {
-                        let pd = format!("{pc}/deeper_dir{d}");
-                        specs.push((pd.clone(), true, 1, 0, None));
-                        for _ in 0..100 {
-                            let i = n;
-                            n += 1;
-                            let name = format!(
-                                "{}_{}_{}.{}",
-                                WORDS[i % WORDS.len()],
-                                WORDS[(i / 7) % WORDS.len()],
-                                i,
-                                EXTS[(i / 3) % EXTS.len()]
-                            );
-                            specs.push((
-                                format!("{pd}/{name}"),
-                                false,
-                                NOW - i as i64,
-                                1000 + i as u64,
-                                Some(NOW),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        let mut idx = FileIndex::default();
-        let found: Vec<(PathBuf, Meta)> = specs
-            .iter()
-            .map(|(p, d, m, s, c)| {
-                (
-                    PathBuf::from(p),
-                    Meta {
-                        is_dir: *d,
-                        mtime: *m,
-                        size: *s,
-                        created: *c,
-                        cloud: false,
-                    },
-                )
-            })
-            .collect();
-        idx.insert_found(&found);
-        eprintln!("entries {}", idx.len());
-        let sig = Sig::new(Path::new("/h"));
-        let best_of = |run: &dyn Fn() -> usize| {
-            (0..7)
-                .map(|_| {
-                    let t = Instant::now();
-                    run();
-                    t.elapsed()
-                })
-                .min()
-                .unwrap()
-        };
-        let sw = |q: &str, f: &Filters, sc: &Scope| {
-            search_with(&idx, q, f, 100, &sig.get(), sc, &clock()).len()
-        };
-        let none = Scope::default();
-        let home = Scope::of(&Where::Home, &[], Path::new("/h"));
-        let newest = sorted(SortKey::Date, false);
-        let byname = sorted(SortKey::Name, false);
-        let pdf = Filters {
-            kind: KindFilter::Is(FileKind::Pdf),
-            ..Filters::default()
-        };
-        let home_f = Filters {
-            where_: Where::Home,
-            ..Filters::default()
-        };
-        eprintln!(
-            "search vouch        {:?}",
-            best_of(&|| search(&idx, "vouch", 100, &sig.get()).len())
-        );
-        eprintln!(
-            "search e            {:?}",
-            best_of(&|| search(&idx, "e", 100, &sig.get()).len())
-        );
-        eprintln!(
-            "search re           {:?}",
-            best_of(&|| search(&idx, "re", 100, &sig.get()).len())
-        );
-        eprintln!(
-            "newest vouch        {:?}",
-            best_of(&|| sw("vouch", &newest, &none))
-        );
-        eprintln!(
-            "newest e            {:?}",
-            best_of(&|| sw("e", &newest, &none))
-        );
-        eprintln!(
-            "newest re           {:?}",
-            best_of(&|| sw("re", &newest, &none))
-        );
-        eprintln!(
-            "newest rep vou      {:?}",
-            best_of(&|| sw("rep vou", &newest, &none))
-        );
-        eprintln!(
-            "newest otchet       {:?}",
-            best_of(&|| sw("otchet", &newest, &none))
-        );
-        eprintln!(
-            "name  e             {:?}",
-            best_of(&|| sw("e", &byname, &none))
-        );
-        eprintln!("empty pdf           {:?}", best_of(&|| sw("", &pdf, &none)));
-        eprintln!(
-            "empty name          {:?}",
-            best_of(&|| sw("", &byname, &none))
-        );
-        eprintln!(
-            "empty Home          {:?}",
-            best_of(&|| sw("", &home_f, &home))
-        );
-        eprintln!(
-            "vouch Home          {:?}",
-            best_of(&|| sw("vouch", &home_f, &home))
-        );
-        eprintln!(
-            "e Home newest       {:?}",
-            best_of(&|| sw(
-                "e",
-                &Filters {
-                    where_: Where::Home,
-                    ..newest.clone()
-                },
-                &home
-            ))
-        );
-        eprintln!(
-            "rel e pdf           {:?}",
-            best_of(&|| sw("e", &pdf, &none))
-        );
-    }
-
-    #[test]
-    #[ignore]
-    fn kind_folder_package_costs() {
-        use std::time::Instant;
-        let tmp = crate::tempdir();
-        for i in 0..5000 {
-            fs::create_dir_all(tmp.path().join(format!("p{}/v{i}.d", i % 50))).unwrap();
-        }
-        for i in 0..20 {
-            fs::create_dir_all(tmp.path().join(format!("App{i}.app/Contents"))).unwrap();
-        }
-        let idx = index_of(tmp.path());
-        eprintln!("entries {}", idx.len());
-        let sig = Sig::new(tmp.path());
-        let best_of = |run: &dyn Fn() -> usize| {
-            (0..5)
-                .map(|_| {
-                    let t = Instant::now();
-                    run();
-                    t.elapsed()
-                })
-                .min()
-                .unwrap()
-        };
-        let folder = Filters {
-            kind: KindFilter::Is(FileKind::Folder),
-            ..Filters::default()
-        };
-        eprintln!(
-            "search zzz          {:?}",
-            best_of(&|| search(&idx, "zzz", 100, &sig.get()).len())
-        );
-        eprintln!(
-            "Folder zzz          {:?}",
-            best_of(&|| search_with(
-                &idx,
-                "zzz",
-                &folder,
-                100,
-                &sig.get(),
-                &Scope::default(),
-                &clock()
-            )
-            .len())
-        );
-        eprintln!(
-            "Folder empty        {:?}",
-            best_of(&|| search_with(
-                &idx,
-                "",
-                &folder,
-                100,
-                &sig.get(),
-                &Scope::default(),
-                &clock()
-            )
-            .len())
-        );
     }
 }

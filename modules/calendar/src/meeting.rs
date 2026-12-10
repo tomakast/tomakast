@@ -82,51 +82,62 @@ mod tests {
         );
     }
 
+    /// A meeting link is one on a known host, matched on whole labels, over http(s), also
+    /// inside an anchor's href; Slack only with a huddle path; Google's extra links in a
+    /// Meet invite are none.
     #[test]
     fn hosts_match_on_label_boundaries() {
-        assert_eq!(find_meeting(&["https://notzoom.us/j/1"]), None);
-        assert_eq!(
-            find_meeting(&["https://meet.google.com.evil.example/x"]),
-            None
-        );
-        assert_eq!(find_meeting(&["https://sub.meet.google.com/x"]), None);
-        assert!(find_meeting(&["https://ACME.webex.com/meet/x"]).is_some());
-        // Seen on the user's calendars: Kontur Talk in the location, Telemost in the notes.
-        assert_eq!(
-            find_meeting(&[
-                "https://acme.ktalk.ru/abc",
-                "https://telemost.yandex.ru/j/1"
-            ]),
-            Some("https://acme.ktalk.ru/abc".into())
-        );
-        assert!(find_meeting(&["https://telemost.yandex.ru/j/1"]).is_some());
-        assert!(find_meeting(&["https://telemost.360.yandex.ru/j/1"]).is_some());
-        assert_eq!(find_meeting(&["https://yandex.ru/maps/x"]), None);
-        assert_eq!(
-            find_meeting(&[r#"<a href="https://acme.zoom.us/j/1?pwd=x&amp;uname=y">Join</a>"#]),
-            Some("https://acme.zoom.us/j/1?pwd=x&uname=y".into())
-        );
-        // Google's own extra links in a Meet invite are not meetings.
-        assert_eq!(
-            find_meeting(&["https://tel.meet/abc https://support.google.com/a/x"]),
-            None
-        );
-        assert!(find_meeting(&["https://webex.com/meet/x"]).is_some());
-    }
-
-    #[test]
-    fn slack_needs_a_huddle_path() {
-        assert_eq!(find_meeting(&["https://app.slack.com/client/T1/C1"]), None);
-        assert!(find_meeting(&["https://app.slack.com/huddle/T1/C1"]).is_some());
-    }
-
-    #[test]
-    fn html_and_other_schemes() {
-        assert_eq!(
-            find_meeting(&[r#"<a href="https://meet.google.com/abc-defg-hij">Join</a>"#])
-                .as_deref(),
-            Some("https://meet.google.com/abc-defg-hij")
-        );
-        assert_eq!(find_meeting(&["ftp://zoom.us/j/1"]), None);
+        // (fields, the meeting link found)
+        let cases: [(&[&str], Option<&str>); 15] = [
+            (&["https://notzoom.us/j/1"], None),
+            (&["https://meet.google.com.evil.example/x"], None),
+            (&["https://sub.meet.google.com/x"], None),
+            (
+                &["https://ACME.webex.com/meet/x"],
+                Some("https://ACME.webex.com/meet/x"),
+            ),
+            (
+                &["https://webex.com/meet/x"],
+                Some("https://webex.com/meet/x"),
+            ),
+            // Seen on the user's calendars: Kontur Talk in the location, Telemost in the notes.
+            (
+                &[
+                    "https://acme.ktalk.ru/abc",
+                    "https://telemost.yandex.ru/j/1",
+                ],
+                Some("https://acme.ktalk.ru/abc"),
+            ),
+            (
+                &["https://telemost.yandex.ru/j/1"],
+                Some("https://telemost.yandex.ru/j/1"),
+            ),
+            (
+                &["https://telemost.360.yandex.ru/j/1"],
+                Some("https://telemost.360.yandex.ru/j/1"),
+            ),
+            (&["https://yandex.ru/maps/x"], None),
+            (
+                &[r#"<a href="https://acme.zoom.us/j/1?pwd=x&amp;uname=y">Join</a>"#],
+                Some("https://acme.zoom.us/j/1?pwd=x&uname=y"),
+            ),
+            (
+                &[r#"<a href="https://meet.google.com/abc-defg-hij">Join</a>"#],
+                Some("https://meet.google.com/abc-defg-hij"),
+            ),
+            (
+                &["https://tel.meet/abc https://support.google.com/a/x"],
+                None,
+            ),
+            (&["https://app.slack.com/client/T1/C1"], None),
+            (
+                &["https://app.slack.com/huddle/T1/C1"],
+                Some("https://app.slack.com/huddle/T1/C1"),
+            ),
+            (&["ftp://zoom.us/j/1"], None),
+        ];
+        for (fields, want) in cases {
+            assert_eq!(find_meeting(fields).as_deref(), want, "{fields:?}");
+        }
     }
 }

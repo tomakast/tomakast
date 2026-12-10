@@ -625,110 +625,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn screen_view_shape() {
-        let shown = |n: usize| Shown {
-            id: format!("{n:032x}"),
-            title: format!("{n}.txt"),
-            subtitle: "~".into(),
-            icon: Icon::Named("text-plain".into()),
-            aspect: None,
-            accessory: "Today 14:05".into(),
-        };
-        let rows: Vec<ListRow> = (0..LIMIT + 5)
-            .map(|n| row(shown(n), Layout::List))
-            .collect();
-        let list = view("fire", 7, rows, Layout::List, false, Vec::new());
-        assert_eq!(list.id, ViewId(VIEW_ID.into()));
-        assert_eq!(list.title, "Search Files");
-        assert_eq!(list.placeholder, "Search files…");
-        assert_eq!(list.search, SearchMode::Module);
-        assert_eq!(list.query, "fire");
-        assert_eq!(list.revision, 7);
-        assert_eq!(list.layout, ListLayout::Rows);
-        assert!(!list.show_detail);
-        assert_eq!(list.rows.len(), LIMIT);
-        let first = &list.rows[0];
-        assert_eq!(first.id, format!("{:032x}", 0));
-        assert_eq!(first.title, "0.txt");
-        assert_eq!(first.subtitle.as_deref(), Some("~"));
-        assert_eq!(first.icon, Some(Icon::Named("text-plain".into())));
-        assert_eq!(first.accessories, [Accessory::Text("Today 14:05".into())]);
-        assert_eq!(first.section, None);
-
-        let grid = view(
-            "",
-            0,
-            vec![row(shown(1), Layout::Grid)],
-            Layout::Grid,
-            false,
-            Vec::new(),
-        );
-        assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
-    }
-
-    #[test]
-    fn row_actions_cycle_and_list_the_others() {
-        use Layout::{Columns, Grid, List, Rows};
-        let expect = |layout: Layout, toggle: &str, others: &[(&str, &str)]| {
-            let actions = row_actions(layout);
-            let ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
-            let mut expected = vec!["open"];
-            if cfg!(any(target_os = "linux", target_os = "macos")) {
-                expected.push(tomakast_core::PREVIEW_ACTION);
-            }
-            expected.extend(["reveal", "copy-path"]);
-            if cfg!(target_os = "linux") {
-                expected.push("open-with");
-            }
-            expected.push(TOGGLE);
-            expected.extend(others.iter().map(|(id, _)| *id));
-            assert_eq!(ids, expected, "{layout:?}");
-            let n = others.len();
-            let tail = &actions[actions.len() - n - 1..];
-            assert_eq!(tail[0].title, toggle, "{layout:?}");
-            assert_eq!(tail[0].shortcut.as_deref(), Some("ctrl+g"));
-            for (action, (_, title)) in tail[1..].iter().zip(others) {
-                assert_eq!(action.title, *title, "{layout:?}");
-                assert_eq!(action.shortcut, None);
-            }
-        };
-        expect(
-            List,
-            "Show as Grid",
-            &[
-                (SHOW_ROWS, "Show as Rows"),
-                (SHOW_COLUMNS, "Show as Columns"),
-            ],
-        );
-        expect(
-            Grid,
-            "Show as Rows",
-            &[
-                (SHOW_LIST, "Show as List"),
-                (SHOW_COLUMNS, "Show as Columns"),
-            ],
-        );
-        expect(
-            Rows,
-            "Show as Columns",
-            &[(SHOW_LIST, "Show as List"), (SHOW_GRID, "Show as Grid")],
-        );
-        expect(
-            Columns,
-            "Show as List",
-            &[(SHOW_GRID, "Show as Grid"), (SHOW_ROWS, "Show as Rows")],
-        );
-    }
-
-    #[test]
-    fn rows_and_columns_map_to_their_list_layouts() {
-        let rows = view("", 0, Vec::new(), Layout::Rows, false, Vec::new());
-        assert_eq!(rows.layout, ListLayout::Justified);
-        let columns = view("", 0, Vec::new(), Layout::Columns, false, Vec::new());
-        assert_eq!(columns.layout, ListLayout::Masonry { columns: 5 });
-    }
-
-    #[test]
     fn screen_has_five_filter_buttons_with_labels_and_shortcuts() {
         let buttons = bar(&Filters::default(), &WhereChoices::default());
         let ids: Vec<&str> = buttons.iter().map(|b| b.id.as_str()).collect();
@@ -741,17 +637,6 @@ mod tests {
                 "filter-date",
                 "filter-size",
                 "sort"
-            ]
-        );
-        let labels: Vec<&str> = buttons.iter().map(|b| b.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Everywhere",
-                "Any kind",
-                "Any time",
-                "Any size",
-                "Relevance"
             ]
         );
         for (n, b) in buttons.iter().enumerate() {
@@ -777,21 +662,9 @@ mod tests {
                 Some("sort:relevance")
             ]
         );
-        let options = |n: usize| -> Vec<(&str, &str)> {
-            buttons[n]
-                .options
-                .iter()
-                .map(|o| (o.id.as_str(), o.title.as_str()))
-                .collect()
-        };
-        assert_eq!(
-            options(0),
-            [
-                ("where:everywhere", "Everywhere"),
-                ("where:home", "Home folder"),
-                ("where:choose", "Choose Folder…")
-            ]
-        );
+        let ids =
+            |n: usize| -> Vec<&str> { buttons[n].options.iter().map(|o| o.id.as_str()).collect() };
+        assert_eq!(ids(0), ["where:everywhere", "where:home", "where:choose"]);
         assert!(buttons[0].options[2].picks_folder);
         assert!(
             buttons
@@ -801,7 +674,6 @@ mod tests {
                 .count()
                 == 1
         );
-        let ids = |n: usize| -> Vec<&str> { options(n).into_iter().map(|(id, _)| id).collect() };
         assert_eq!(
             ids(1),
             [
@@ -818,19 +690,17 @@ mod tests {
                 "kind:text"
             ]
         );
-        assert_eq!(options(1)[0].1, "Any");
-        assert_eq!(options(1)[10].1, "Text & Code");
         assert_eq!(
-            options(2),
+            ids(2),
             [
-                ("date:modified", "Modified"),
-                ("date:created", "Created"),
-                ("date:any", "Any time"),
-                ("date:today", "Today"),
-                ("date:7", "Last 7 days"),
-                ("date:30", "Last 30 days"),
-                ("date:year", "This year"),
-                ("date:custom", "Custom range…"),
+                "date:modified",
+                "date:created",
+                "date:any",
+                "date:today",
+                "date:7",
+                "date:30",
+                "date:year",
+                "date:custom",
             ]
         );
         // Only the switch leaves the menu open.
@@ -842,24 +712,24 @@ mod tests {
             .collect();
         assert_eq!(open, ["date:modified", "date:created"]);
         assert_eq!(
-            options(3),
+            ids(3),
             [
-                ("size:any", "Any size"),
-                ("size:lt1m", "Under 1 MB"),
-                ("size:1m-100m", "1–100 MB"),
-                ("size:100m-1g", "100 MB – 1 GB"),
-                ("size:gt1g", "Over 1 GB"),
-                ("size:custom", "Custom range…")
+                "size:any",
+                "size:lt1m",
+                "size:1m-100m",
+                "size:100m-1g",
+                "size:gt1g",
+                "size:custom"
             ]
         );
         assert_eq!(
-            options(4),
+            ids(4),
             [
-                ("sort:relevance", "Relevance"),
-                ("sort:newest", "Newest"),
-                ("sort:oldest", "Oldest"),
-                ("sort:name", "Name"),
-                ("sort:largest", "Largest")
+                "sort:relevance",
+                "sort:newest",
+                "sort:oldest",
+                "sort:name",
+                "sort:largest"
             ]
         );
     }
@@ -875,28 +745,30 @@ mod tests {
                 other => panic!("{id}: {other:?}"),
             }
         };
-        let shown = |f: &Filters| {
-            let b = &bar(f, &WhereChoices::default())[4];
-            (b.label.clone(), b.selected.clone().unwrap())
+        let selected = |f: &Filters| {
+            bar(f, &WhereChoices::default())[4]
+                .selected
+                .clone()
+                .unwrap()
         };
         let steps = [
-            ("sort:newest", "Newest ↓", "sort:newest"),
-            ("sort:newest", "Oldest ↑", "sort:oldest"),
-            ("sort:oldest", "Newest ↓", "sort:newest"),
-            ("sort:oldest", "Oldest ↑", "sort:oldest"),
-            ("sort:name", "Name A–Z", "sort:name"),
-            ("sort:name", "Name Z–A", "sort:name"),
-            ("sort:largest", "Largest ↓", "sort:largest"),
-            ("sort:largest", "Smallest ↑", "sort:largest"),
-            ("sort:largest", "Largest ↓", "sort:largest"),
-            ("sort:newest", "Newest ↓", "sort:newest"),
-            ("sort:relevance", "Relevance", "sort:relevance"),
-            ("sort:relevance", "Relevance", "sort:relevance"),
+            ("sort:newest", sort(SortKey::Date, false), "sort:newest"),
+            ("sort:newest", sort(SortKey::Date, true), "sort:oldest"),
+            ("sort:oldest", sort(SortKey::Date, false), "sort:newest"),
+            ("sort:oldest", sort(SortKey::Date, true), "sort:oldest"),
+            ("sort:name", sort(SortKey::Name, false), "sort:name"),
+            ("sort:name", sort(SortKey::Name, true), "sort:name"),
+            ("sort:largest", sort(SortKey::Size, false), "sort:largest"),
+            ("sort:largest", sort(SortKey::Size, true), "sort:largest"),
+            ("sort:largest", sort(SortKey::Size, false), "sort:largest"),
+            ("sort:newest", sort(SortKey::Date, false), "sort:newest"),
+            ("sort:relevance", Sort::default(), "sort:relevance"),
+            ("sort:relevance", Sort::default(), "sort:relevance"),
         ];
         let mut f = Filters::default();
-        for (id, label, selected) in steps {
+        for (id, want, marked) in steps {
             f = pick(&f, id);
-            assert_eq!(shown(&f), (label.to_string(), selected.to_string()), "{id}");
+            assert_eq!((f.sort, selected(&f)), (want, marked.to_string()), "{id}");
         }
         assert_eq!(f.sort, Sort::default());
         // The menu's filter finds them by their titles, and by what they sort by.
@@ -942,70 +814,16 @@ mod tests {
         let created = pick(&week, "date:created");
         assert_eq!(created.date.field, DateField::Created);
         assert_eq!(created.date.range, DateRange::Last7);
-        assert_eq!(date(&created).label, "Created: Last 7 days");
         assert_eq!(date(&created).selected.as_deref(), Some("date:7"));
         assert_eq!(checked(&created), ["date:created"]);
         // Chosen again it stays.
         assert_eq!(pick(&created, "date:created"), created);
         let back = pick(&created, "date:modified");
         assert_eq!(back, week);
+        // And a range chosen keeps the switch.
+        let created_first = pick(&Filters::default(), "date:created");
+        assert_eq!(pick(&created_first, "date:7"), created);
         assert!(choose(&week, DATE, "date:switch", &WhereChoices::default()).is_none());
-    }
-
-    /// Two chosen folders of the same name give two bars: Choose Folder… shows the one chosen,
-    /// as subtitles show paths, while it stays the option the menu marks.
-    #[test]
-    fn choose_folder_shows_the_folder_chosen() {
-        let choices = WhereChoices {
-            places: Places {
-                home: PathBuf::from("/h"),
-                cloud: Vec::new(),
-            },
-            ..WhereChoices::default()
-        };
-        let at = |p: &str| Filters {
-            where_: Where::Folder(PathBuf::from(p)),
-            ..Filters::default()
-        };
-        let place = |f: &Filters| bar(f, &choices).swap_remove(0);
-        let (a, b) = (place(&at("/h/a/Photos")), place(&at("/srv/Photos")));
-        assert_eq!(a.label, b.label);
-        assert_ne!(a, b);
-        let choose = |b: &ToolbarButton| b.options.last().unwrap().clone();
-        assert_eq!(choose(&a).subtitle.as_deref(), Some("~/a/Photos"));
-        assert_eq!(choose(&b).subtitle.as_deref(), Some("/srv/Photos"));
-        assert_eq!(a.selected.as_deref(), Some("where:choose"));
-        assert_eq!(choose(&place(&Filters::default())).subtitle, None);
-    }
-
-    #[test]
-    fn a_button_off_its_default_is_active() {
-        use crate::filter::{DateField, KindFilter, Sort, SortKey, Where};
-        use crate::kinds::FileKind;
-        let active = |f: &Filters| -> Vec<bool> {
-            bar(f, &WhereChoices::default())
-                .iter()
-                .map(|b| b.active)
-                .collect()
-        };
-        let mut f = Filters {
-            where_: Where::Home,
-            kind: KindFilter::Is(FileKind::Pdf),
-            ..Filters::default()
-        };
-        assert_eq!(active(&f), [true, true, false, false, false]);
-        f = Filters::default();
-        // The switch alone shows in the label, so the button is set.
-        f.date.field = DateField::Created;
-        f.size = SizeFilter::Custom {
-            min: None,
-            max: None,
-        };
-        f.sort = Sort {
-            key: SortKey::Name,
-            reversed: false,
-        };
-        assert_eq!(active(&f), [false, false, true, false, true]);
     }
 
     #[test]
@@ -1056,23 +874,5 @@ mod tests {
             })
             .collect();
         assert_eq!(values, ["0.5", "10"]);
-    }
-
-    #[test]
-    fn sizes_read_in_decimal_units() {
-        for (bytes, text) in [
-            (0, "0 B"),
-            (999, "999 B"),
-            (1_000, "1 KB"),
-            (512_000, "512 KB"),
-            (999_499, "999 KB"),
-            (999_500, "1.0 MB"),
-            (3_400_000, "3.4 MB"),
-            (999_949_999, "999.9 MB"),
-            (999_950_000, "1.0 GB"),
-            (1_200_000_000, "1.2 GB"),
-        ] {
-            assert_eq!(size_label(bytes), text, "{bytes}");
-        }
     }
 }

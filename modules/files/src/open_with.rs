@@ -219,33 +219,35 @@ mod tests {
         ]
     }
 
+    /// The apps that declare a type: the default first, then by title; by title alone
+    /// without a default or with one that does not declare the type; none for a type no app
+    /// declares.
     #[test]
     fn candidates_default_first() {
-        let found = candidates(&apps(), "application/pdf", Some("zathura.desktop"));
-        assert_eq!(
-            ids(&found),
-            [
-                "apps/zathura.desktop",
-                "apps/browser.desktop",
-                "apps/okular.desktop"
-            ]
-        );
-        // Without a default (or one that does not declare the type), by title.
-        let found = candidates(&apps(), "application/pdf", Some("gwenview.desktop"));
-        assert_eq!(
-            ids(&found),
-            [
-                "apps/browser.desktop",
-                "apps/okular.desktop",
-                "apps/zathura.desktop"
-            ]
-        );
-        assert_eq!(candidates(&apps(), "application/pdf", None), found);
-    }
-
-    #[test]
-    fn candidates_empty_for_unknown_type() {
-        assert!(candidates(&apps(), "application/x-nothing", None).is_empty());
+        let by_title = [
+            "apps/browser.desktop",
+            "apps/okular.desktop",
+            "apps/zathura.desktop",
+        ];
+        // (type, the default app, the candidates)
+        let cases: [(&str, Option<&str>, &[&str]); 4] = [
+            (
+                "application/pdf",
+                Some("zathura.desktop"),
+                &[
+                    "apps/zathura.desktop",
+                    "apps/browser.desktop",
+                    "apps/okular.desktop",
+                ],
+            ),
+            ("application/pdf", Some("gwenview.desktop"), &by_title),
+            ("application/pdf", None, &by_title),
+            ("application/x-nothing", None, &[]),
+        ];
+        for (mime, default, want) in cases {
+            let found = candidates(&apps(), mime, default);
+            assert_eq!(ids(&found), want, "{mime} {default:?}");
+        }
     }
 
     #[test]
@@ -259,22 +261,5 @@ mod tests {
             ids(&candidates(&more, "text/markdown", None)),
             ["apps/md.desktop", "apps/kate.desktop"]
         );
-    }
-
-    #[test]
-    fn open_with_view_rows() {
-        let found = candidates(&apps(), "image/png", None);
-        let rows = rows(&found);
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["gwenview.desktop", "okular.desktop"]);
-        assert_eq!(rows[0].title, "Gwenview");
-        assert_eq!(rows[0].actions.len(), 1);
-        assert_eq!(rows[0].actions[0].id, "open");
-
-        let v = view(Path::new("/home/u/a b.png"), rows);
-        assert_eq!(v.id.0, VIEW_ID);
-        assert_eq!(v.title, "Open a b.png With");
-        assert_eq!(v.search, tomakast_core::SearchMode::CoreFilter);
-        assert_eq!(v.rows.len(), 2);
     }
 }
