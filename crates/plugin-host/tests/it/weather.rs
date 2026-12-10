@@ -65,9 +65,7 @@ fn open_meteo(held: Arc<AtomicBool>, forecast: &'static str) -> (Responder, Seen
             forecast
         } else if url.starts_with(AIR_URL) {
             AIR
-        } else if url.starts_with(&format!("{GEOCODING}name=Berlin&"))
-            || url.starts_with(&format!("{GEOCODING}name=smallburg&"))
-        {
+        } else if url.starts_with(&format!("{GEOCODING}name=Berlin&")) {
             BERLIN
         } else if url.starts_with(GEOCODING) && url.contains("&language=ru&") {
             MOSCOW

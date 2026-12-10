@@ -567,7 +567,11 @@ fn history_lists_sheets_newest_first() {
         ("next-id", "e"),
         ("sheet:c", "\n  total = 5\n"),
         ("sheet:b", "\n \n"),
-        ("sheet:d", "9"),
+        // A first line over the 1 KiB a title holds: the list is still one the launcher takes.
+        (
+            "sheet:d",
+            &format!("{}\t{}", "9".repeat(800), "8".repeat(800)),
+        ),
         ("sheet:a", "x"),
     ]);
     let list = pushed_list(&calc.act("calc/history", "run"));

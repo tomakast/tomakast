@@ -18,15 +18,12 @@ const ID: &str = "translator";
 const RUN: &str = include_str!("../../../../plugins/translator/tests/fixtures/word-run-en-ru.json");
 const SENTENCE: &str =
     include_str!("../../../../plugins/translator/tests/fixtures/sentence-en-ru.json");
-const BEZHAT: &str =
-    include_str!("../../../../plugins/translator/tests/fixtures/word-bezhat-ru-en.json");
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single?";
 
 /// Requests the fake saw, as `"<method> <url>"`.
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// Google: a word into Russian answers `run`'s dictionary, a longer text into Russian the
-/// sentence, anything into English `бежать`'s answer.
+/// Google: a word answers `run`'s dictionary, a longer text the sentence.
 fn google() -> (Responder, Seen) {
     let seen = Seen::default();
     let log = Arc::clone(&seen);
@@ -34,8 +31,6 @@ fn google() -> (Responder, Seen) {
         log.lock().unwrap().push(format!("{method} {url}"));
         let body = if !url.starts_with(ENDPOINT) {
             return Err(format!("no fake for {url}"));
-        } else if url.contains("&tl=en&") {
-            BEZHAT
         } else if url.contains("&dt=bd") {
             RUN
         } else {
