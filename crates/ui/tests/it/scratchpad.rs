@@ -558,7 +558,7 @@ fn annotation_swatch_is_drawn(cx: &mut TestAppContext) {
     assert!(swatch.size.width > Pixels::ZERO && swatch.size.height > Pixels::ZERO);
 }
 
-/// Ruling AQ: a pad with actions. Enter still types a newline; the action
+/// A pad with actions. Enter still types a newline; the action
 /// panel (Ctrl+K) and the actions' shortcuts run them, with the view's id as
 /// the row id, as for a detail view.
 fn push_pad_with_actions() -> anyhow::Result<Vec<Effect>> {
@@ -645,7 +645,7 @@ fn pushed_ids(cx: &mut TestAppContext) -> Vec<String> {
     .unwrap()
 }
 
-/// Ruling 9: a daemon run (a hotkey or `tomakast run`) that pushes the pad while it is
+/// A daemon run (a hotkey or `tomakast run`) that pushes the pad while it is
 /// open leaves one pad. The old one's waiting edit reaches the module first; it is not
 /// closed, and the new content starts fresh, at its own revision.
 #[gpui_kit::test]

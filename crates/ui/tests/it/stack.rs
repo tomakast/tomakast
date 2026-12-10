@@ -424,29 +424,23 @@ fn pushed(cx: &mut TestAppContext, module: FakeModule) -> Rc<RefCell<Core>> {
     core
 }
 
+/// Escape pops a pushed view (its filter text with it), then hides; the next show is the
+/// root with an empty query.
 #[gpui_kit::test]
-fn push_view_then_escape_pops(cx: &mut TestAppContext) {
+fn escape_pops_then_hides(cx: &mut TestAppContext) {
     pushed(cx, FakeModule::new(items(), push_sub));
     assert_eq!(header(cx).as_deref(), Some("Sub"));
     assert_eq!(row_titles(cx), ["Alpha", "Beta", "Gamma"]);
     assert!(label_of(cx, "view-back").is_some(), "a back affordance");
-
-    press(cx, "escape");
-    assert!(is_visible(cx));
-    assert_eq!(header(cx), None);
-    assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
-
-    press(cx, "escape");
-    assert!(!is_visible(cx));
-}
-
-#[gpui_kit::test]
-fn escape_pops_then_hides(cx: &mut TestAppContext) {
-    pushed(cx, FakeModule::new(items(), push_sub));
     type_text(cx, "be");
     assert_eq!(row_titles(cx), ["Beta"]);
 
     press(cx, "escape");
+    assert!(is_visible(cx));
+    assert_eq!(header(cx), None);
+    assert_eq!(value_of(cx, "launcher-input"), "");
+    assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
+
     press(cx, "escape");
     assert!(!is_visible(cx));
 
@@ -483,22 +477,8 @@ fn pushed_header_is_a_toolbar_with_back_and_filter(cx: &mut TestAppContext) {
     assert!(label_of(cx, "view-back").is_none());
 }
 
-#[gpui_kit::test]
-fn update_view_with_stale_revision_is_ignored(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_module_list).with_view_events(echo_query);
-    let core = pushed(cx, module);
-    type_text(cx, "a");
-    type_text(cx, "b");
-
-    // The reply to revision 1 ("a") arrives while the view is at revision 2.
-    deliver(cx, &core);
-    assert_eq!(row_titles(cx), ["Alpha", "Beta", "Gamma"]);
-    assert_eq!(value_of(cx, "list-input"), "ab");
-
-    deliver(cx, &core);
-    assert_eq!(row_titles(cx), ["ab result"]);
-}
-
+/// Replies to older revisions of the query, in any order, are dropped: they change neither
+/// the rows nor the query typed since.
 #[gpui_kit::test]
 fn late_reply_does_not_clobber_query(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_module_list).with_view_events(echo_query);
@@ -1184,7 +1164,7 @@ fn dynamic_rows_go_after_the_deadline(cx: &mut TestAppContext) {
     assert!(row_titles(cx).is_empty());
 }
 
-/// Ruling: a daemon run (hotkey, `tomakast run`) that pushes a view opens
+/// A daemon run (hotkey, `tomakast run`) that pushes a view opens
 /// the launcher on that view.
 #[gpui_kit::test]
 fn daemon_run_push_view_opens_the_launcher(cx: &mut TestAppContext) {
@@ -1231,7 +1211,7 @@ fn history_and_sheet(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effe
     Ok(vec![Effect::PushView(View::List(next))])
 }
 
-/// Ruling 9: a push of a view id the module already has on the stack returns to that
+/// A push of a view id the module already has on the stack returns to that
 /// entry (closing the views above it) and replaces it, instead of stacking a copy.
 #[gpui_kit::test]
 fn push_of_a_view_on_the_stack_returns_to_it(cx: &mut TestAppContext) {
@@ -1304,7 +1284,7 @@ fn deliver_action(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
     }
 }
 
-/// Ruling 9b: an unsolicited push returns to the module's view only over the module's own
+/// An unsolicited push returns to the module's view only over the module's own
 /// views; over another module's view it is dropped.
 #[gpui_kit::test]
 fn unsolicited_push_returns_only_over_its_own_views(cx: &mut TestAppContext) {
@@ -1349,7 +1329,7 @@ fn unsolicited_push_returns_only_over_its_own_views(cx: &mut TestAppContext) {
     assert_eq!(header(cx).as_deref(), Some("Again"));
 }
 
-/// Ruling: a daemon run's toast shows in the open window, and opens nothing
+/// A daemon run's toast shows in the open window, and opens nothing
 /// when the launcher is hidden.
 #[gpui_kit::test]
 fn daemon_run_toast_shows_only_in_an_open_window(cx: &mut TestAppContext) {
@@ -1366,7 +1346,7 @@ fn daemon_run_toast_shows_only_in_an_open_window(cx: &mut TestAppContext) {
     assert!(!is_visible(cx));
 }
 
-/// Ruling: the core applies `ReplaceItems`, and the root list re-ranks.
+/// The core applies `ReplaceItems`, and the root list re-ranks.
 #[gpui_kit::test]
 fn replace_items_effect_refreshes_the_root_list(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), replace_with_gamma));
@@ -1378,7 +1358,7 @@ fn replace_items_effect_refreshes_the_root_list(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["Gamma"]);
 }
 
-/// Ruling: the Enter gate is per provider. Root rows with an empty query:
+/// The Enter gate is per provider. Root rows with an empty query:
 /// Files, Firefox (fake), Slow (slow), Terminal (fake).
 #[gpui_kit::test]
 fn a_hung_module_does_not_block_enter_on_other_providers(cx: &mut TestAppContext) {
@@ -1416,7 +1396,7 @@ fn a_hung_module_does_not_block_enter_on_other_providers(cx: &mut TestAppContext
     assert!(core.borrow().events().is_empty());
 }
 
-/// Ruling: a pending action stops gating Enter after 5 s.
+/// A pending action stops gating Enter after 5 s.
 #[gpui_kit::test]
 fn the_enter_gate_expires_after_five_seconds(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), nothing).with_delay(Duration::from_millis(100));
@@ -1566,7 +1546,7 @@ fn unsolicited_update_targets_topmost_matching_view(cx: &mut TestAppContext) {
     press(cx, "enter");
     deliver(cx, &core);
     assert_eq!(header(cx).as_deref(), Some("Sub 2"));
-    // Ruling 9: the push of the same id replaced the view instead of stacking a copy.
+    // The push of the same id replaced the view instead of stacking a copy.
     assert_eq!(pushed_ids(cx), ["fake/sub"]);
 
     // Another module's view of the same id is not this one's.
@@ -1948,7 +1928,7 @@ impl tomakast_ui::LinkPolicy for PluginNames {
     }
 }
 
-/// Ruling AN: a plugin's view shows the plugin's name before its title in the footer.
+/// A plugin's view shows the plugin's name before its title in the footer.
 #[gpui_kit::test]
 fn a_plugin_view_names_its_plugin_in_the_footer(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), push_link_detail));
@@ -2256,7 +2236,7 @@ fn push_forty() -> anyhow::Result<Vec<Effect>> {
         .collect())
 }
 
-/// Ruling AB: the stack holds at most 32 pushed views; pushes beyond are dropped.
+/// The stack holds at most 32 pushed views; pushes beyond are dropped.
 #[gpui_kit::test]
 fn view_stack_holds_at_most_32_pushed_views(cx: &mut TestAppContext) {
     pushed(cx, FakeModule::new(items(), push_forty));

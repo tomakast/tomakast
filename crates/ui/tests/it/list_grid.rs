@@ -639,7 +639,7 @@ fn footer_shows_the_selected_title_in_rows(cx: &mut TestAppContext) {
     assert_eq!(footer(cx), "Row 1");
 }
 
-/// Ruling R8: with no picture to name, the footer names the screen, whose title may say why
+/// With no picture to name, the footer names the screen, whose title may say why
 /// it is empty ("Can't read this folder").
 #[gpui_kit::test]
 fn empty_rows_layout_footer_shows_the_view_title(cx: &mut TestAppContext) {

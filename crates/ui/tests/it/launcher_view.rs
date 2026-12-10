@@ -862,7 +862,7 @@ fn named_icons_are_bundled_glyphs_else_monograms(cx: &mut TestAppContext) {
             with_icon("nope", "Nope", Some(Icon::Named("no-such-icon".into()))),
             with_icon("dots", "Dots", Some(Icon::Named("../icons/bell".into()))),
             with_icon("upper", "Upper", Some(Icon::Named("Bell".into()))),
-            // Format characters (Ruling M) and digits: the first alphanumeric.
+            // Format characters and digits: the first alphanumeric.
             with_icon("zw", "\u{200b}éclair", None),
             from_plugin,
         ],

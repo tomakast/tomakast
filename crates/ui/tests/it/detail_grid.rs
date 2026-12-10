@@ -341,7 +341,7 @@ fn grid_opens_the_action_panel_for_the_selected_tile(cx: &mut TestAppContext) {
     );
 }
 
-/// Ruling: a detail view's events carry the view's id as `row_id`.
+/// A detail view's events carry the view's id as `row_id`.
 #[gpui_kit::test]
 fn detail_enter_runs_the_primary_action(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_detail_with_actions).with_view_events(nothing);
