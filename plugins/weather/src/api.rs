@@ -726,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn the_old_answer_still_parses() {
+    fn an_answer_without_hours_parses() {
         let r = parse_forecast(200, FORECAST, Units::default(), 9).unwrap();
         assert!(r.hours.is_empty());
         assert_eq!(r.days.len(), 1);

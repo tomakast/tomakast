@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(pad.current().unwrap().text, "привет");
     }
 
-    /// Review Focus 5: an answer for an older text changes nothing.
+    /// An answer for an older text changes nothing.
     #[test]
     fn late_answers_are_ignored() {
         let none = Choice::default();
@@ -384,12 +384,12 @@ mod tests {
         let (title, out) = output(&pad, &ru_en());
         assert!(out.starts_with("один"), "keeps the last pane: {out}");
         assert_eq!(title, "busy");
-        // Review Focus 1: nothing to copy for the new text yet.
+        // Nothing to copy for the new text yet.
         assert!(pad.current().is_none());
     }
 
     #[test]
-    fn hints() {
+    fn an_empty_pad_hints_in_the_placeholder() {
         let pad = Pad::new(String::new(), Choice::default());
         let (status, out) = output(&pad, &ru_en());
         assert_eq!(status, "idle");
@@ -398,8 +398,10 @@ mod tests {
             panic!();
         };
         assert_eq!(view.placeholder, "Type or paste text to translate.");
+    }
 
-        // Review Focus 4: an English-only pair and English text.
+    #[test]
+    fn english_text_with_an_english_only_pair_says_so() {
         let en = Pair {
             first: "en".into(),
             second: None,
@@ -412,8 +414,8 @@ mod tests {
         assert!(output(&pad, &en).1.starts_with("This text is in English"));
     }
 
-    /// Review finding 1: an answer to a request no longer asked (the user picked another
-    /// target for the same text) changes nothing.
+    /// An answer to a request no longer asked (the user picked another target for the same
+    /// text) changes nothing.
     #[test]
     fn an_answer_no_longer_asked_is_ignored() {
         let none = Choice::default();
