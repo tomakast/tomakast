@@ -1597,13 +1597,23 @@ mod tests {
             touch(&tmp.path().join(format!("d{}", i % 10)).join(name));
         }
         let idx = index_of(tmp.path());
-        assert_eq!(idx.len(), 2000 + 10 + 1);
+        // A file system that ignores the form of a name (APFS) holds `Café` and `Cafe\u{301}`
+        // as one file.
+        let on_disk: usize = (0..10)
+            .map(|d| {
+                fs::read_dir(tmp.path().join(format!("d{d}")))
+                    .unwrap()
+                    .count()
+            })
+            .sum();
+        assert_eq!(idx.len(), on_disk + 10 + 1);
         let sig = Sig::new(tmp.path());
 
-        // The oracle: every entry, scored with keys built from scratch.
+        // The oracle: every entry, scored with keys built from scratch, in the composed form
+        // names are matched in.
         let texts: Vec<(EntryId, String)> = idx
             .ids()
-            .map(|id| (id, display_name(idx.entry(id).name)))
+            .map(|id| (id, composed(&display_name(idx.entry(id).name)).into_owned()))
             .collect();
         let scripts = texts
             .iter()

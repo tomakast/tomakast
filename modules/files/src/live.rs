@@ -1771,7 +1771,11 @@ mod tests {
             ..c.clone()
         };
         let with_cloud = Rules::new(&cloud, home);
-        assert!(skipped(&with_cloud, &home.join("Library/Caches/c")));
+        // `~/Library` is a system folder on macOS only.
+        assert_eq!(
+            skipped(&with_cloud, &home.join("Library/Caches/c")),
+            cfg!(target_os = "macos")
+        );
         assert!(!skipped(
             &with_cloud,
             &home.join("Library/Mobile Documents/com~apple~CloudDocs/a.txt")
