@@ -1666,13 +1666,20 @@ mod tests {
                 .with_icon_lookup(|name| Some(PathBuf::from(format!("/icons/{name}.svg"))))
         }
 
-        /// The module, started on this home with the machine's git config left out and a
-        /// short debounce; returns once `ready` is indexed.
+        /// The module, started on this home with the machine's git config left out and no
+        /// watch (the folders and the config file are not changed once it runs); returns once
+        /// `ready` is indexed.
         fn start(&self, ready: &Path) -> FilesModule {
             self.start_with(ready, Options::default())
         }
 
         fn start_with(&self, ready: &Path, opts: Options) -> FilesModule {
+            self.start_watching(ready, unwatched(opts))
+        }
+
+        /// `start_with`, following the folders and the config file as the launcher does,
+        /// with a short debounce.
+        fn start_watching(&self, ready: &Path, opts: Options) -> FilesModule {
             let mut module = self.module();
             module.begin(Options {
                 global_ignore: false,
@@ -1703,6 +1710,16 @@ mod tests {
 
         fn thumbnail_root(&self) -> PathBuf {
             self.tmp.path().join("thumbnails")
+        }
+    }
+
+    /// No folder and no config file watched: what a test does not change needs no watch, and
+    /// on macOS no watch spares the queue for fseventsd (see `live::fsevents_gate`).
+    fn unwatched(opts: Options) -> Options {
+        Options {
+            watch_cap: 0,
+            watch_config: false,
+            ..opts
         }
     }
 
@@ -1976,7 +1993,8 @@ mod tests {
         fs::write(dir.join("a.txt"), b"x").unwrap();
         let app = env.home.join("docs/firetruck.app");
         fs::create_dir_all(app.join("Contents")).unwrap();
-        let mut module = env.start(&fire);
+        // The config file changes below.
+        let mut module = env.start_watching(&fire, Options::default());
         wait_for("all four", || {
             module.indexed(&dir) && module.indexed(&other) && module.indexed(&app)
         });
@@ -2204,10 +2222,10 @@ mod tests {
         };
         let mut module =
             FilesModule::with_parts(config, Box::new(env.recorder.clone()), Some(env.mime()));
-        module.begin(Options {
+        module.begin(unwatched(Options {
             global_ignore: false,
             ..Options::default()
-        });
+        }));
         wait_for("the index", || module.indexed(&fire));
         let items = module.root("fire");
         assert_eq!(items.len(), 1);
@@ -2550,14 +2568,14 @@ mod tests {
             let (release, gate) = std::sync::mpsc::channel::<()>();
             let gate = Mutex::new(gate);
             let mut module = env.module();
-            module.begin(Options {
+            module.begin(unwatched(Options {
                 global_ignore: false,
                 walk: Box::new(move |rules| {
                     let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
                     crate::index::FileIndex::walk(rules)
                 }),
                 ..Options::default()
-            });
+            }));
             let pushed = module.push_screen();
             assert!(pushed.rows.is_empty());
             assert!(pushed.busy, "no index yet: the busy line shows");
@@ -2589,14 +2607,14 @@ mod tests {
             let (release, gate) = std::sync::mpsc::channel::<()>();
             let gate = Mutex::new(gate);
             let mut module = env.module();
-            module.begin(Options {
+            module.begin(unwatched(Options {
                 global_ignore: false,
                 walk: Box::new(move |rules| {
                     let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
                     crate::index::FileIndex::walk(rules)
                 }),
                 ..Options::default()
-            });
+            }));
             // A query files are not asked about is not busy.
             assert!(!module.search_with("fi", &[]).unwrap().busy);
             assert!(!module.search_with("10/2", &[]).unwrap().busy);
@@ -3606,10 +3624,10 @@ mod tests {
             fn start(&mut self, ctx: ModuleContext) {
                 self.0.start_with(
                     ctx,
-                    Options {
+                    unwatched(Options {
                         global_ignore: false,
                         ..Options::default()
-                    },
+                    }),
                 );
             }
 

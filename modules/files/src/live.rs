@@ -65,6 +65,8 @@ pub(crate) struct Options {
     pub debounce: Duration,
     /// See `READERS_TURN`.
     pub readers_turn: Duration,
+    /// Follow changes of the config file (tests that never change it turn it off).
+    pub watch_config: bool,
     /// Builds a fresh index (a test may hold it back to look at the old one meanwhile).
     pub walk: Box<dyn Fn(&Rules) -> FileIndex + Send>,
     /// Called once, on the thread, right after the first index is in place: the snapshot
@@ -89,6 +91,7 @@ impl Default for Options {
             poll_every: Duration::from_secs(30 * 60),
             debounce: Duration::from_millis(200),
             readers_turn: READERS_TURN,
+            watch_config: true,
             walk: Box::new(FileIndex::walk),
             on_first_walk: None,
             snapshot: None,
@@ -194,8 +197,11 @@ impl Live {
         opts: Options,
         on_settings: impl Fn(&FilesSettings) + Send + 'static,
     ) -> Live {
+        // A run with no watch at all asks nothing of fseventsd.
         #[cfg(all(test, target_os = "macos"))]
-        fsevents_gate::enter();
+        if opts.watch_config || opts.watch_cap > 0 {
+            fsevents_gate::enter();
+        }
         let index = Arc::new(RwLock::new(FileIndex::default()));
         let ready = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -399,7 +405,10 @@ impl Worker {
         // download an iCloud file.
         forbid_downloads_on_this_thread();
         // Watched before it is read, so no change in between is missed.
-        let _config_watch = watch_config(&self.config_file, self.tx.clone());
+        let _config_watch = self
+            .opts
+            .watch_config
+            .then(|| watch_config(&self.config_file, self.tx.clone()));
         let (settings, err) = Settings::load_or_default(&self.config_file);
         if let Some(err) = err {
             tracing::warn!("files: using the default coverage, the config is unreadable: {err:#}");
