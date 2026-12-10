@@ -55,10 +55,10 @@ pub type LanguagesSource = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// The OS's preferred languages, then (on Linux) the languages of KDE's keyboard layouts.
 pub(crate) fn system_languages() -> LanguagesSource {
     Arc::new(|| {
-        let mut all: Vec<String> = sys_locale::get_locales().collect();
+        let all = sys_locale::get_locales();
         #[cfg(target_os = "linux")]
-        all.extend(kde_layout_languages());
-        all
+        let all = all.chain(kde_layout_languages());
+        all.collect()
     })
 }
 
@@ -78,6 +78,8 @@ fn kde_layout_languages() -> Vec<String> {
 }
 
 /// xkb layout → ISO 639 language, for the layouts KDE lists.
+// Read on Linux only; the parser is tested everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const XKB_LANGUAGES: &[(&str, &str)] = &[
     ("al", "sq"),
     ("am", "hy"),
@@ -159,6 +161,7 @@ const XKB_LANGUAGES: &[(&str, &str)] = &[
 
 /// The languages of the `LayoutList` of `[Layout]` in a `kxkbrc`, in its order. A variant
 /// (`us(intl)`) counts as its layout; a layout not in the table is skipped.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn kxkb_languages(kxkbrc: &str) -> Vec<String> {
     let mut in_layout = false;
     for line in kxkbrc.lines() {
