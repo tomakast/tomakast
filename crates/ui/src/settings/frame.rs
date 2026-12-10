@@ -581,10 +581,17 @@ mod tests {
         (vec![], vec![Min, Max, Close])
     }
 
+    /// None when the window manager draws the frame, or the OS its own (macOS).
     #[test]
-    fn no_controls_under_server_decorations() {
-        let controls = frame_controls(false, right(), all(), ControlStyle::Breeze);
-        assert!(controls.left.is_empty() && controls.right.is_empty());
+    fn no_controls_under_server_decorations_or_the_os_s_own() {
+        for (client_decorated, style) in [(false, ControlStyle::Breeze), (true, ControlStyle::None)]
+        {
+            let controls = frame_controls(client_decorated, right(), all(), style);
+            assert!(
+                controls.left.is_empty() && controls.right.is_empty(),
+                "{client_decorated} {style:?}"
+            );
+        }
     }
 
     #[test]
@@ -983,30 +990,21 @@ mod tests {
         assert!(redraws.get() > before, "hovering Close asked for no redraw");
     }
 
+    /// Which controls a platform's windows get; on Linux, by `XDG_CURRENT_DESKTOP`, a list
+    /// split on colons whose names are matched whole.
     #[test]
-    fn mac_has_no_drawn_controls() {
-        let style = control_style(Platform::MacOs, "");
-        assert_eq!(style, ControlStyle::None);
-        let controls = frame_controls(true, right(), all(), style);
-        assert!(controls.left.is_empty() && controls.right.is_empty());
-    }
-
-    #[test]
-    fn windows_has_windows_controls() {
-        assert_eq!(
-            control_style(Platform::Windows, "KDE"),
-            ControlStyle::Windows
-        );
-    }
-
-    #[test]
-    fn kde_is_breeze() {
-        assert_eq!(control_style(Platform::Linux, "KDE"), ControlStyle::Breeze);
-    }
-
-    #[test]
-    fn gnome_is_adwaita() {
-        for desktop in [
+    fn control_style_follows_the_platform_and_the_desktop() {
+        use ControlStyle::{Adwaita, Breeze, Windows};
+        let mut cases = vec![
+            (Platform::MacOs, "", ControlStyle::None),
+            (Platform::Windows, "KDE", Windows),
+            (Platform::Linux, "KDE", Breeze),
+            (Platform::Linux, "Hyprland", Breeze),
+            (Platform::Linux, "", Breeze),
+            (Platform::Linux, "ubuntu:GNOME", Adwaita),
+            (Platform::Linux, "GNOME-Flashback", Breeze),
+        ];
+        for gtk in [
             "GNOME",
             "Unity",
             "Pantheon",
@@ -1015,33 +1013,14 @@ mod tests {
             "MATE",
             "XFCE",
         ] {
+            cases.push((Platform::Linux, gtk, Adwaita));
+        }
+        for (platform, desktop, want) in cases {
             assert_eq!(
-                control_style(Platform::Linux, desktop),
-                ControlStyle::Adwaita,
-                "{desktop}"
+                control_style(platform, desktop),
+                want,
+                "{platform:?} {desktop:?}"
             );
         }
-    }
-
-    #[test]
-    fn unknown_desktop_is_breeze() {
-        assert_eq!(
-            control_style(Platform::Linux, "Hyprland"),
-            ControlStyle::Breeze
-        );
-        assert_eq!(control_style(Platform::Linux, ""), ControlStyle::Breeze);
-    }
-
-    #[test]
-    fn a_desktop_list_is_split_on_colons() {
-        assert_eq!(
-            control_style(Platform::Linux, "ubuntu:GNOME"),
-            ControlStyle::Adwaita
-        );
-        // A desktop name is matched whole: "GNOME-Flashback" is not "GNOME".
-        assert_eq!(
-            control_style(Platform::Linux, "GNOME-Flashback"),
-            ControlStyle::Breeze
-        );
     }
 }

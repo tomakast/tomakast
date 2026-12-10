@@ -167,7 +167,11 @@ fn click_starting(cx: &mut TestAppContext, prefix: &str) {
 
 /// The list field labelled `field` shows `value`.
 fn shows(cx: &mut TestAppContext, field: &str, value: &str) -> bool {
-    has_label(cx, field) && value_of(cx, field).as_deref() == Some(value)
+    on_window(cx, |window, _| {
+        window
+            .try_find_by_label(field)
+            .is_some_and(|e| e.value() == Some(value))
+    })
 }
 
 fn checked(cx: &mut TestAppContext, label: &str) -> Option<bool> {
@@ -655,10 +659,6 @@ fn plugins_in_review_denied_or_broken_show_their_switch(cx: &mut TestAppContext)
 }
 
 /// The top of the element labelled `label`.
-fn top_of(cx: &mut TestAppContext, label: &str) -> gpui_kit::Pixels {
-    on_window(cx, |window, _| window.find_by_label(label).bounds().top())
-}
-
 #[gpui_kit::test]
 fn the_plugins_page_lists_plugins_with_their_switches(cx: &mut TestAppContext) {
     let s = setup(cx, WEATHER_OFF);
@@ -676,8 +676,8 @@ fn the_plugins_page_lists_plugins_with_their_switches(cx: &mut TestAppContext) {
     open(cx, Some(SettingsPage::Plugins));
     // In the sidebar's order, each with its version, what is wrong with it if anything, and its
     // switch.
-    assert!(top_of(cx, "Open Calculator") < top_of(cx, "Open Translator"));
-    assert!(top_of(cx, "Open Translator") < top_of(cx, "Open Weather"));
+    assert!(top(cx, "Open Calculator") < top(cx, "Open Translator"));
+    assert!(top(cx, "Open Translator") < top(cx, "Open Weather"));
     assert!(has_label(cx, "Calculator: Version 1.0.0"));
     assert!(has_label(
         cx,
@@ -1959,15 +1959,14 @@ fn rows_of_a_later_group_are_drawn_where_they_are(cx: &mut TestAppContext) {
                 assert!(drawn, "{} just inside the edge not drawn", demo(ix));
             }
         }
+        // Whether Demo's row is well above the page area.
+        header.top() < area.top() - px(300.)
     };
     // Down to Demo, then on in steps prime to the row pitch, so the edge falls at every pixel
     // of a row.
     for _ in 0..60 {
         scroll_page(cx, -200.);
-        check(cx);
-        let header = top(cx, DEMO);
-        let area = on_window(cx, |window, _| window.find("settings-page").bounds());
-        if header < area.top() - px(300.) {
+        if check(cx) {
             break;
         }
     }
@@ -2336,23 +2335,28 @@ fn a_long_table_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
     let first = top(cx, &app(0)) - top(cx, APPS);
     let weather = top(cx, WEATHER) - top(cx, APPS);
 
-    for _ in 0..40 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -8000.);
     assert!(has_label(cx, &app(129)));
     assert!(!has_label(cx, &app(0)));
     assert!(drawn_items(cx) < 40, "{} rows drawn", drawn_items(cx));
-    for ix in 0..130 {
-        if has_label(cx, &app(ix)) {
-            assert_eq!(
-                top(cx, &app(ix)) - top(cx, APPS),
-                first + pitch * ix as f32,
-                "{}",
-                app(ix)
-            );
-        }
+    // One frame for every row drawn, and Weather, against the group row.
+    let (header, drawn, weather_at) = on_window(cx, |window, _| {
+        let drawn: Vec<_> = (0..130)
+            .filter_map(|ix| {
+                let row = window.try_find_by_label(&app(ix))?;
+                Some((ix, row.bounds().top()))
+            })
+            .collect();
+        (
+            window.find_by_label(APPS).bounds().top(),
+            drawn,
+            window.find_by_label(WEATHER).bounds().top(),
+        )
+    });
+    for (ix, at) in drawn {
+        assert_eq!(at - header, first + pitch * ix as f32, "{}", app(ix));
     }
-    assert_eq!(top(cx, WEATHER) - top(cx, APPS), weather);
+    assert_eq!(weather_at - header, weather);
 
     click(cx, &app(129));
     press(cx, "ctrl-alt-z");
@@ -2430,16 +2434,12 @@ fn a_field_in_use_stays_drawn_out_of_view(cx: &mut TestAppContext) {
     open(cx, Some(SettingsPage::Hotkeys));
     click(cx, &app(1));
     assert!(recording(cx));
-    for _ in 0..10 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -2000.);
     assert!(recording(cx));
     assert!(has_label(cx, &app(1)));
     press(cx, "escape");
     assert!(!recording(cx));
-    for _ in 0..10 {
-        scroll_page(cx, 200.);
-    }
+    scroll_page(cx, 2000.);
     for ix in 2..40 {
         press(cx, "tab");
         let focused = on_window(cx, |window, _| window.find_by_label(&app(ix)).focused());
@@ -2504,9 +2504,7 @@ fn tab_from_a_header_reaches_its_first_row_out_of_view(cx: &mut TestAppContext) 
     click(cx, APPS);
     assert_eq!(expanded(cx, APPS), Some(true));
     assert_eq!(focused(cx, APPS), Some(true));
-    for _ in 0..10 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -2000.);
     assert!(has_label(cx, &app(40)));
     press(cx, "tab");
     assert_eq!(focused(cx, &app(0)), Some(true));
@@ -2519,15 +2517,11 @@ fn shift_tab_from_the_next_header_reaches_the_last_row_out_of_view(cx: &mut Test
     let _s = setup_many_apps(cx, 130, "");
     set_catalog(cx, catalog(vec![weather()]));
     open(cx, Some(SettingsPage::Hotkeys));
-    for _ in 0..40 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -8000.);
     click(cx, WEATHER);
     click(cx, WEATHER);
     assert_eq!(focused(cx, WEATHER), Some(true));
-    for _ in 0..40 {
-        scroll_page(cx, 200.);
-    }
+    scroll_page(cx, 8000.);
     assert!(has_label(cx, &app(0)));
     press(cx, "shift-tab");
     assert_eq!(focused(cx, &app(129)), Some(true));
@@ -2539,9 +2533,7 @@ fn a_page_shown_again_is_at_its_top(cx: &mut TestAppContext) {
     let _s = setup_many_apps(cx, 130, "");
     open(cx, Some(SettingsPage::Hotkeys));
     let first = top(cx, &app(0));
-    for _ in 0..10 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -2000.);
     assert!(!has_label(cx, &app(0)));
     click_page(cx, "General");
     click_page(cx, "Hotkeys");
@@ -2557,9 +2549,7 @@ fn a_window_grown_taller_at_the_end_draws_the_rows_in_view(cx: &mut TestAppConte
     let _s = setup_many_apps(cx, 130, "");
     open(cx, Some(SettingsPage::Hotkeys));
     let pitch = top(cx, &app(1)) - top(cx, &app(0));
-    for _ in 0..60 {
-        scroll_page(cx, -200.);
-    }
+    scroll_page(cx, -12000.);
     assert!(has_label(cx, &app(129)));
     let w = window(cx);
     cx.simulate_window_resize(w, size(px(900.), px(1600.)));

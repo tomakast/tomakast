@@ -1942,14 +1942,20 @@ mod tests {
                 update_hotkey(cx, w, &field, |field, window, cx| {
                     field.set_from_file(Some(combination.clone()), window, cx)
                 });
-                let (chips, clear) = (find(cx, w, "hotkey-chips"), find(cx, w, "hotkey-clear"));
+                // One frame for the three reads.
+                let (chips, clear, faded) = on_window(cx, w, |window, _| {
+                    (
+                        window.find("hotkey-chips").bounds(),
+                        window.find("hotkey-clear").bounds(),
+                        window.try_find("hotkey-fade").is_some(),
+                    )
+                });
                 let label = combination.label();
                 assert!(
                     chips.right() + px(HOTKEY_END_GAP) <= clear.left(),
                     "{label}: {chips:?} {clear:?}"
                 );
-                let fade = on_window(cx, w, |window, _| window.try_find("hotkey-fade"));
-                assert!(fade.is_none(), "{label} is faded");
+                assert!(!faded, "{label} is faded");
             }
         }
     }
@@ -1986,16 +1992,20 @@ mod tests {
                     update_hotkey(cx, w, &field, |field, window, cx| {
                         field.set_from_file(Some(combination.clone()), window, cx)
                     });
-                    let chips = find(cx, w, "hotkey-chips");
                     let first_icon = if stand {
                         "hotkey-stand"
                     } else {
                         "hotkey-clear"
                     };
-                    let room_end = find(cx, w, first_icon).left() - px(HOTKEY_END_GAP);
-                    let fade = on_window(cx, w, |window, _| {
-                        window.try_find("hotkey-fade").map(|fade| fade.bounds())
+                    // One frame for the three reads.
+                    let (chips, icon, fade) = on_window(cx, w, |window, _| {
+                        (
+                            window.find("hotkey-chips").bounds(),
+                            window.find(first_icon).bounds(),
+                            window.try_find("hotkey-fade").map(|fade| fade.bounds()),
+                        )
                     });
+                    let room_end = icon.left() - px(HOTKEY_END_GAP);
                     let label = combination.label();
                     assert_eq!(
                         fade.is_some(),
