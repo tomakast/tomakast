@@ -1796,7 +1796,12 @@ mod tests {
         }
         let env = Env::new();
         touch(&env.path("seed.txt"));
-        let live = env.start(test_options());
+        // The default debounce: under load a short one let the retries of the locked folder
+        // crowd out the event for after.txt.
+        let live = env.start(Options {
+            debounce: Options::default().debounce,
+            ..test_options()
+        });
         wait_for("first walk", || has(&live, &env.path("seed.txt")));
 
         // Can be looked at but neither read nor watched, like another user's 0700 folder.
