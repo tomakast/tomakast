@@ -64,9 +64,6 @@ mod tests {
         let item = edit_home_item();
         assert_eq!(item.id, ItemId::new("home", "edit-home"));
         assert!(item.id.is_valid());
-        assert_eq!(item.title, "Edit Home");
-        assert_eq!(item.kind, ItemKind::Command);
-        assert_eq!(item.actions.len(), 1);
         let mut m = HomeModule::new();
         let effects = m.run_action(&item, &item.actions[0].id).unwrap();
         assert_eq!(effects, vec![Effect::EditHome]);

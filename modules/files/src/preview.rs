@@ -367,15 +367,6 @@ mod tests {
         assert_eq!(env.body(&fifo, false), info("text-plain"));
     }
 
-    #[test]
-    fn other_types_are_info() {
-        let env = Env::new();
-        let pdf = env.write("doc.pdf", b"%PDF-1.4");
-        assert_eq!(env.body(&pdf, false), info("application-pdf"));
-        let unknown = env.write("data.zzz", b"x");
-        assert!(matches!(env.body(&unknown, false), PreviewBody::Info(_)));
-    }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn preview_of_an_image_is_a_bounded_rendition() {

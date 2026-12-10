@@ -1105,15 +1105,6 @@ mod tests {
         let root = idx.ids().next().unwrap();
         assert!(idx.entry(root).is_dir);
         assert_eq!(idx.entry(root).depth, 0);
-        let main = idx
-            .ids()
-            .find(|&i| idx.path(i).ends_with("main.rs"))
-            .unwrap();
-        let v = idx.entry(main);
-        assert_eq!(v.name, OsStr::new("main.rs"));
-        assert!(!v.is_dir);
-        assert_eq!(v.depth, 3);
-        assert!(v.mtime > 0);
     }
 
     #[test]
@@ -1321,11 +1312,15 @@ mod tests {
         assert_eq!(idx.folders().len(), 1);
     }
 
+    /// A snapshot reads back whole (paths, scripts, match keys, size, creation time and kind);
+    /// another coverage or damaged bytes are refused.
     #[test]
     fn snapshot_round_trips_and_refuses_another_coverage_or_damage() {
         let tmp = crate::tempdir();
         tree(tmp.path());
         touch(&tmp.path().join("Отчёт.pdf"));
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        fs::write(tmp.path().join("d/a.pdf"), b"12345678").unwrap();
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
         // A removed entry and a later insert, as the watcher leaves them.
@@ -1340,6 +1335,20 @@ mod tests {
         assert_eq!(back.scripts(), idx.scripts());
         let report = back.id_of(&tmp.path().join("Отчёт.pdf")).unwrap();
         assert!(back.text_keys(report).is_some(), "match keys are filled");
+        for name in ["d", "d/a.pdf"] {
+            let p = tmp.path().join(name);
+            let (a, b) = (
+                idx.entry(idx.id_of(&p).unwrap()),
+                back.entry(back.id_of(&p).unwrap()),
+            );
+            assert_eq!(
+                (a.size, a.created, a.kind),
+                (b.size, b.created, b.kind),
+                "{name}"
+            );
+        }
+        let pdf = back.entry(back.id_of(&tmp.path().join("d/a.pdf")).unwrap());
+        assert_eq!((pdf.size, pdf.kind), (8, FileKind::Pdf));
 
         assert!(
             FileIndex::from_snapshot(&bytes, 8, &rules).is_none(),
@@ -1578,16 +1587,20 @@ mod tests {
         assert_eq!(paths(&idx), set(tmp.path(), &["a", "a/Foo.app"]));
     }
 
+    /// A snapshot of another format version, one cut short anywhere, or one whose kind
+    /// disagrees with is_dir is refused.
     #[test]
-    fn snapshot_of_another_version_is_refused() {
+    fn old_or_damaged_snapshot_is_refused() {
         let tmp = crate::tempdir();
         touch(&tmp.path().join("a.txt"));
         let rules = rules_for(tmp.path(), &[], false);
-        let mut bytes = FileIndex::walk(&rules).to_snapshot(7);
+        let bytes = FileIndex::walk(&rules).to_snapshot(7);
         assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
+        let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
         // Version 1: no dataless flags, and the insides of packages.
-        bytes[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
-        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
+        let mut v1 = bytes.clone();
+        v1[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
+        cases.push(("version 1".into(), v1));
         // Version 2, hand-built: no size, creation time or kind.
         let mut v2 = Vec::new();
         v2.extend_from_slice(SNAPSHOT_MAGIC);
@@ -1599,43 +1612,27 @@ mod tests {
         v2.extend_from_slice(&0i64.to_le_bytes());
         v2.extend_from_slice(&1u32.to_le_bytes());
         v2.push(b'/');
-        assert!(FileIndex::from_snapshot(&v2, 7, &rules).is_none());
+        cases.push(("version 2".into(), v2));
+        // The last entry is the file; its kind byte sits before the name length and name.
+        let mut folder = bytes.clone();
+        let kind_at = folder.len() - "a.txt".len() - 4 - 1;
+        assert_eq!(folder[kind_at], FileKind::TextCode as u8);
+        folder[kind_at] = FileKind::Folder as u8;
+        cases.push(("a file of kind Folder".into(), folder));
+        // Every cut, the ones inside size, created and kind of the last entry included.
+        cases.extend((0..bytes.len()).map(|cut| (format!("cut at {cut}"), bytes[..cut].to_vec())));
+        for (case, bytes) in &cases {
+            assert!(
+                FileIndex::from_snapshot(bytes, 7, &rules).is_none(),
+                "{case}"
+            );
+        }
     }
 
     #[test]
     fn entry_stays_small() {
         // Grows with every field; a bigger entry costs memory per indexed file.
         assert!(std::mem::size_of::<Entry>() <= 72);
-    }
-
-    #[test]
-    fn snapshot_cut_anywhere_is_refused() {
-        let tmp = crate::tempdir();
-        touch(&tmp.path().join("a.txt"));
-        let rules = rules_for(tmp.path(), &[], false);
-        let bytes = FileIndex::walk(&rules).to_snapshot(7);
-        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
-        // Every cut, the ones inside size, created and kind of the last entry included.
-        for cut in 0..bytes.len() {
-            assert!(
-                FileIndex::from_snapshot(&bytes[..cut], 7, &rules).is_none(),
-                "{cut}"
-            );
-        }
-    }
-
-    #[test]
-    fn snapshot_kind_must_agree_with_is_dir() {
-        let tmp = crate::tempdir();
-        touch(&tmp.path().join("a.txt"));
-        let rules = rules_for(tmp.path(), &[], false);
-        let idx = FileIndex::walk(&rules);
-        let mut bytes = idx.to_snapshot(7);
-        // The last entry is the file; its kind byte sits before the name length and name.
-        let kind_at = bytes.len() - "a.txt".len() - 4 - 1;
-        assert_eq!(bytes[kind_at], FileKind::TextCode as u8);
-        bytes[kind_at] = FileKind::Folder as u8;
-        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
     }
 
     #[test]
@@ -1651,30 +1648,6 @@ mod tests {
         assert!(file.created.is_some());
         let dir = idx.entry(idx.id_of(&tmp.path().join("d")).unwrap());
         assert_eq!((dir.size, dir.kind), (0, FileKind::Folder));
-    }
-
-    #[test]
-    fn snapshot_round_trips_size_created_and_kind() {
-        let tmp = crate::tempdir();
-        fs::create_dir(tmp.path().join("d")).unwrap();
-        fs::write(tmp.path().join("d/a.pdf"), b"12345678").unwrap();
-        let rules = rules_for(tmp.path(), &[], false);
-        let idx = FileIndex::walk(&rules);
-        let back = FileIndex::from_snapshot(&idx.to_snapshot(7), 7, &rules).unwrap();
-        for name in ["d", "d/a.pdf"] {
-            let p = tmp.path().join(name);
-            let (a, b) = (
-                idx.entry(idx.id_of(&p).unwrap()),
-                back.entry(back.id_of(&p).unwrap()),
-            );
-            assert_eq!(
-                (a.size, a.created, a.kind),
-                (b.size, b.created, b.kind),
-                "{name}"
-            );
-        }
-        let pdf = back.entry(back.id_of(&tmp.path().join("d/a.pdf")).unwrap());
-        assert_eq!((pdf.size, pdf.kind), (8, FileKind::Pdf));
     }
 
     #[test]

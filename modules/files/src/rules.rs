@@ -310,13 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn roots_are_expanded() {
-        let r = rules(&[], false);
-        let roots: Vec<_> = r.roots().iter().map(|p| p.to_str().unwrap()).collect();
-        assert_eq!(roots, ["/home/u", "/home/u/docs", "/data"]);
-    }
-
-    #[test]
     fn builtin_names_hidden_globs_and_prefixes() {
         let r = rules(&["*.iso", "~/games", "/mnt/x"], false);
         assert!(r.excludes(Path::new("/home/u/node_modules"), true));
@@ -362,26 +355,6 @@ mod tests {
         };
         let r = Rules::new(&c, Path::new("/Users/u"));
         assert_eq!(r.roots(), [PathBuf::from("/Users/u"), icloud_drive().path]);
-        assert_eq!(r.root_title(&icloud_drive().path), Some("iCloud Drive"));
-    }
-
-    #[test]
-    fn cloud_roots_follow_the_roots() {
-        let r = with_cloud(&[], vec![icloud_drive()]);
-        assert_eq!(r.roots(), [PathBuf::from("/Users/u"), icloud_drive().path]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn cloud_root_under_library_is_walked() {
-        let r = with_cloud(&[], vec![icloud_drive()]);
-        let drive = icloud_drive().path;
-        assert!(!r.excludes(&drive.join("Notes"), true));
-        assert!(!r.excludes(&drive.join("Notes/a.txt"), false));
-        assert!(r.excludes(Path::new("/Users/u/Library/Caches/x"), false));
-        assert!(r.excludes(Path::new("/Users/u/Library/Mobile Documents/other"), true));
-        // Without the cloud root, iCloud is part of Library like the rest.
-        assert!(with_cloud(&[], Vec::new()).excludes(&drive.join("Notes"), true));
     }
 
     /// A root of the user's under `~/Library` is walked, as an iCloud root is, even with

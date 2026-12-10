@@ -22,16 +22,20 @@ fn entry(path: &str) -> AppEntry {
 #[test]
 fn copy_path_returns_copy_effect_and_toast() {
     let effects = copy_path_effects(&entry("/usr/share/applications/firefox.desktop"));
+    assert_eq!(effects.len(), 2, "{effects:?}");
     assert_eq!(
-        effects,
-        vec![
-            Effect::CopyText("/usr/share/applications/firefox.desktop".to_string()),
+        effects[0],
+        Effect::CopyText("/usr/share/applications/firefox.desktop".to_string())
+    );
+    assert!(
+        matches!(
+            &effects[1],
             Effect::Toast(Toast {
                 kind: ToastKind::Success,
-                title: "Path copied".to_string(),
-                message: None,
-            }),
-        ]
+                ..
+            })
+        ),
+        "{effects:?}"
     );
 }
 

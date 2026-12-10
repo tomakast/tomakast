@@ -258,6 +258,8 @@ mod tests {
         );
     }
 
+    /// The layout and the opened files come back as saved, a path that is not UTF-8
+    /// included, and nothing but the state file is left behind.
     #[test]
     fn state_round_trips() {
         let tmp = TempDir::new().unwrap();
@@ -269,6 +271,12 @@ mod tests {
         state.record_open(Path::new("/h/a.txt"), 100);
         state.record_open(Path::new("/h/a.txt"), 200);
         state.record_open(Path::new("/h/b.txt"), 150);
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            state.record_open(Path::new(OsStr::from_bytes(b"/h/caf\xe9.txt")), 5);
+        }
         state.save(&dir).unwrap();
         let loaded = State::load(&dir);
         assert_eq!(loaded, state);
@@ -279,7 +287,6 @@ mod tests {
                 last: 200
             }
         );
-        // Nothing but the state file is left behind.
         let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -310,26 +317,31 @@ mod tests {
         assert!(!stale.exists());
     }
 
+    /// A missing or unreadable state file gives the default state; one with only some fields
+    /// keeps the rest at their defaults.
     #[test]
-    fn state_of_a_missing_file_is_the_default() {
+    fn state_of_a_missing_or_corrupt_file_is_the_default() {
         let tmp = TempDir::new().unwrap();
-        assert_eq!(State::load(&tmp.path().join("nowhere")), State::default());
-    }
-
-    #[test]
-    fn state_survives_a_corrupt_file() {
-        let tmp = TempDir::new().unwrap();
-        for garbage in [
-            &b"{not json"[..],
-            b"",
-            b"\xff\xfe\x00",
-            b"[1, 2, 3]",
-            br#"{"layout": "Diagonal"}"#,
-        ] {
-            fs::write(tmp.path().join("state.json"), garbage).unwrap();
-            assert_eq!(State::load(tmp.path()), State::default());
+        // (case, the file's bytes, none for no file)
+        let cases: [(&str, Option<&[u8]>); 6] = [
+            ("no file", None),
+            ("not JSON", Some(b"{not json")),
+            ("empty", Some(b"")),
+            ("not UTF-8", Some(b"\xff\xfe\x00")),
+            ("not an object", Some(b"[1, 2, 3]")),
+            (
+                "an unknown layout alone",
+                Some(br#"{"layout": "Diagonal"}"#),
+            ),
+        ];
+        for (n, (case, bytes)) in cases.into_iter().enumerate() {
+            let dir = tmp.path().join(n.to_string());
+            if let Some(bytes) = bytes {
+                fs::create_dir(&dir).unwrap();
+                fs::write(dir.join("state.json"), bytes).unwrap();
+            }
+            assert_eq!(State::load(&dir), State::default(), "{case}");
         }
-        // A file with only some fields keeps the rest at their defaults.
         fs::write(tmp.path().join("state.json"), r#"{"layout": "Grid"}"#).unwrap();
         assert_eq!(State::load(tmp.path()).layout, Layout::Grid);
     }
@@ -369,19 +381,5 @@ mod tests {
         assert_eq!(loaded.opened.len(), OPENED_CAP);
         assert!(!loaded.opened.contains_key(Path::new("/h/4")));
         assert!(loaded.opened.contains_key(Path::new("/h/5")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_path_that_is_not_utf8_survives() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        let tmp = TempDir::new().unwrap();
-        let odd = PathBuf::from(OsStr::from_bytes(b"/h/caf\xe9.txt"));
-        let mut state = State::default();
-        state.record_open(&odd, 5);
-        state.record_open(Path::new("/h/plain.txt"), 6);
-        state.save(tmp.path()).unwrap();
-        assert_eq!(State::load(tmp.path()), state);
     }
 }

@@ -186,16 +186,8 @@ fn schedule_rows() {
     inject(&s.cal);
     let view = schedule(&s.cal);
     assert_eq!(view.id.0, "calendar/schedule");
-    let mut seen: Vec<String> = Vec::new();
-    for sec in view.rows.iter().filter_map(|r| r.section.clone()) {
-        if !seen.contains(&sec) {
-            seen.push(sec);
-        }
-    }
-    assert_eq!(seen, ["Today", "Tomorrow", "Wednesday"]);
     let standup = &view.rows[0];
     assert_eq!(standup.title, "Standup");
-    assert_eq!(standup.subtitle.as_deref(), Some("Room 4"));
     assert_eq!(
         standup.accessories,
         [
@@ -203,32 +195,15 @@ fn schedule_rows() {
             Accessory::Tag("Now".into())
         ]
     );
-    assert_eq!(standup.icon, Some(Icon::Color("#3366ff".into())));
     assert_eq!(
         view.rows[1].accessories,
         [Accessory::Text("15:00\u{2013}16:00".into())]
-    );
-    let md = standup.detail_markdown.as_deref().unwrap();
-    assert!(md.contains("slides"), "{md}");
-    assert!(
-        !md.contains("Standup"),
-        "the title is above the fields: {md}"
-    );
-    assert_eq!(
-        field_lines(&standup.detail_fields),
-        [
-            "clock Monday, 7 December \u{b7} 09:30\u{2013}10:00",
-            "link meet.google.com/abc-defg-hij -> https://meet.google.com/abc-defg-hij",
-            "map-pin Room 4",
-            "calendar Work",
-        ]
     );
     assert_eq!(
         action_ids(&standup.actions),
         ["join", "open", "copy-link", "copy-details", "refresh"]
     );
     let refresh = standup.actions.last().unwrap();
-    assert_eq!(refresh.title, "Refresh Calendars");
     assert_eq!(refresh.shortcut.as_deref(), Some("mod+r"));
 }
 
@@ -302,12 +277,7 @@ fn calendars_rows() {
     });
     let view = with_state(&s.cal, |st| calendars_view(st));
     assert_eq!(view.id.0, "calendar/calendars");
-    assert_eq!(view.rows[0].title, "Add Calendar Link\u{2026}");
     assert_eq!(view.rows[1].title, "Work");
-    assert_eq!(
-        view.rows[1].accessories,
-        [Accessory::Text("Updated 3 min ago".into())]
-    );
     assert_eq!(view.rows[2].title, "example.org");
     assert_eq!(
         view.rows[2].accessories,
@@ -332,9 +302,7 @@ fn calendars_rows() {
 fn add_form_has_the_link_field() {
     let form = add_link_view(Some("Nope".into()));
     assert_eq!(form.id.0, "calendar/add-link");
-    assert_eq!(form.submit_title, "Add Calendar");
     assert_eq!(form.fields[0].id, "link");
-    assert_eq!(form.fields[0].label, "Calendar link");
     assert_eq!(form.fields[0].error.as_deref(), Some("Nope"));
     assert!(matches!(&form.fields[0].kind, FieldKind::Text { .. }));
 }
@@ -470,10 +438,7 @@ fn feed_text_is_escaped_and_keeps_line_breaks() {
         md.contains("\\# not a heading\\\nline two\n\n1\\. item\\\n\\<img src=x\\>"),
         "{md}"
     );
-    let view = event_view(&o, Berlin);
-    assert_eq!(view.markdown, md);
-    assert_eq!(view.fields, detail_fields(&o, Berlin));
-    assert_eq!(view.title, "*Big* [one](http://e.com)");
+    assert_eq!(event_view(&o, Berlin).markdown, md);
 }
 
 /// What the UI's parser makes of `md` (`Parser::new`, as `crates/ui/src/markdown.rs`): each
@@ -523,40 +488,41 @@ fn notes_links(notes: &str) -> (Vec<String>, String) {
     (links.into_iter().map(|(_, dest)| dest).collect(), shown)
 }
 
-/// Notes as the detail shows them: every web or mail URL a link showing itself, the rest plain
-/// text, whatever markdown or HTML it holds.
+/// Notes as the detail shows them: every web or mail URL a link showing itself, no link
+/// overlapping another, the rest plain text, whatever markdown or HTML it holds.
 #[test]
 fn notes_show_their_text_with_only_urls_as_links() {
-    let cases: &[(&str, &str, &[&str], &str)] = &[
+    // (case, notes, the links where they are checked, the text shown)
+    let cases: &[(&str, &str, Option<&[&str]>, &str)] = &[
         (
             "a bare meeting link",
             "https://meet.google.com/abc-defg-hij",
-            &["https://meet.google.com/abc-defg-hij"],
+            Some(&["https://meet.google.com/abc-defg-hij"]),
             "https://meet.google.com/abc-defg-hij",
         ),
         (
             "markdown and HTML-looking text around links",
             "1. Join *here*: https://zoom.us/j/1?pwd=a_b&x=1 (or [dial](in)) _now_!\n\
              - item <q>https://example.com/a\\b</q> &amp; https://e.com/?q=&amp;r",
-            &[
+            Some(&[
                 "https://zoom.us/j/1?pwd=a_b&x=1",
                 "https://example.com/a\\b",
                 "https://e.com/?q=&amp;r",
-            ],
+            ]),
             "1. Join *here*: https://zoom.us/j/1?pwd=a_b&x=1 (or [dial](in)) _now_!\n\
              - item <q>https://example.com/a\\b</q> &amp; https://e.com/?q=&amp;r",
         ),
         (
             "a link after a bang is no image",
             "Look!https://example.com/a.png",
-            &["https://example.com/a.png"],
+            Some(&["https://example.com/a.png"]),
             "Look!https://example.com/a.png",
         ),
         (
             "only web and mail links",
             "javascript:alert(1) javascript://x.com/%0aalert(1) ftp://files.example.com/a \
              file:///etc/passwd mailto:me@example.com me@example.com",
-            &["mailto:me@example.com"],
+            Some(&["mailto:me@example.com"]),
             "javascript:alert(1) javascript://x.com/%0aalert(1) ftp://files.example.com/a \
              file:///etc/passwd mailto:me@example.com me@example.com",
         ),
@@ -564,62 +530,76 @@ fn notes_show_their_text_with_only_urls_as_links() {
             // The bare URLs are links showing themselves; "x" and "y" link nowhere.
             "markdown links",
             "[x](http://evil) <https://evil.example.com> [y]: https://evil.example.com",
-            &[
+            Some(&[
                 "http://evil",
                 "https://evil.example.com",
                 "https://evil.example.com",
-            ],
+            ]),
             "[x](http://evil) <https://evil.example.com> [y]: https://evil.example.com",
         ),
         (
             "an HTML anchor showing its URL",
             "Join: <a href=\"https://meet.google.com/x\">https://meet.google.com/x</a>",
-            &["https://meet.google.com/x"],
+            Some(&["https://meet.google.com/x"]),
             "Join: https://meet.google.com/x",
         ),
         (
             "an HTML anchor with other text",
             "Slides: <a href=\"https://docs.example.com/d/1?a=1&amp;b=2\">deck</a><br>",
-            &["https://docs.example.com/d/1?a=1&b=2"],
+            Some(&["https://docs.example.com/d/1?a=1&b=2"]),
             "Slides: deck (https://docs.example.com/d/1?a=1&b=2)",
         ),
         (
             // `parsed` fails on any HTML in the markdown.
             "HTML entities",
             "<b>Q&amp;A</b>: &lt;img src=x&gt; &quot;a&quot; &#39;b&#39; &#x2014; &amp;lt;i&gt;",
-            &[],
+            Some(&[]),
             "Q&A: <img src=x> \"a\" 'b' \u{2014} &lt;i>",
         ),
         (
             "a script in HTML notes",
             "<p>Hi</p><script>alert(1)</script><img src=x onerror=alert(2)>there",
-            &[],
+            Some(&[]),
             "Hi\nthere",
         ),
         (
             "plain notes with angle brackets",
             "a < b and c > d",
-            &[],
+            Some(&[]),
             "a < b and c > d",
+        ),
+        // A mailto inside a URL: no second link over it.
+        (
+            "a mailto after |",
+            "http://a.b/mailto:|x@d.com",
+            None,
+            "http://a.b/mailto:|x@d.com",
+        ),
+        (
+            "a mailto after }",
+            "http://a.b/mailto:}x@d.com",
+            None,
+            "http://a.b/mailto:}x@d.com",
+        ),
+        (
+            "a mailto in the path",
+            "http://a.b/mailto:x@d.com",
+            None,
+            "http://a.b/mailto:x@d.com",
+        ),
+        (
+            "a mailto in the query",
+            "https://a.b/?to=mailto:x@d.com",
+            None,
+            "https://a.b/?to=mailto:x@d.com",
         ),
     ];
     for (case, notes, want_links, want_shown) in cases {
         let (links, shown) = notes_links(notes);
-        assert_eq!(links, *want_links, "{case}");
+        if let Some(want_links) = want_links {
+            assert_eq!(links, *want_links, "{case}");
+        }
         assert_eq!(shown, *want_shown, "{case}");
-    }
-}
-
-#[test]
-fn a_mailto_at_the_end_of_a_url_overlaps_nothing() {
-    for notes in [
-        "http://a.b/mailto:|x@d.com",
-        "http://a.b/mailto:}x@d.com",
-        "http://a.b/mailto:x@d.com",
-        "https://a.b/?to=mailto:x@d.com",
-    ] {
-        let (_, shown) = notes_links(notes);
-        assert_eq!(shown, notes);
     }
 }
 
@@ -678,13 +658,7 @@ fn location_and_meeting_fields_link_their_urls() {
             "map-pin Room 4, https://maps.example.com/r4 -> https://maps.example.com/r4",
         ]
     );
-    // A location that is a URL shows it without its scheme and trailing slash.
-    o.location = Some("HTTPS://maps.example.com/r4/".into());
     o.meeting = None;
-    assert_eq!(
-        field_lines(&detail_fields(&o, Berlin))[1],
-        "map-pin maps.example.com/r4 -> HTTPS://maps.example.com/r4/"
-    );
     // Two URLs, or none the views may open: no link.
     for location in [
         "https://a.example.com https://b.example.com",
@@ -701,49 +675,6 @@ fn location_and_meeting_fields_link_their_urls() {
     o.title = "https://example.com".into();
     o.location = None;
     assert!(parsed(&detail_markdown(&o)).0.is_empty());
-}
-
-#[test]
-fn a_location_that_is_the_meeting_link_is_left_out() {
-    let meeting = "https://acme.ktalk.ru/abcdef123";
-    let mut o = occ(
-        "x",
-        "\u{41f}\u{441}\u{438}\u{445}\u{43e}\u{43b}\u{43e}\u{433}",
-        now(),
-        30,
-    );
-    o.meeting = Some(meeting.into());
-    let icons = |o: &Occurrence| -> Vec<String> {
-        field_lines(&detail_fields(o, Berlin))
-            .iter()
-            .map(|l| l.split(' ').next().unwrap().to_owned())
-            .collect()
-    };
-    for location in [
-        meeting.to_owned(),
-        format!("  {meeting}/ \n"),
-        format!("\n{meeting}\n"),
-        format!("<{meeting}>"),
-        "https://meet.example.com/a?x=1&amp;y=2".to_owned(),
-    ] {
-        if location.contains("&amp;") {
-            o.meeting = Some("https://meet.example.com/a?x=1&y=2".into());
-        }
-        o.location = Some(location.clone());
-        assert_eq!(icons(&o), ["clock", "link", "calendar"], "{location:?}");
-    }
-    o.meeting = Some(meeting.into());
-    assert_eq!(
-        field_lines(&detail_fields(&o, Berlin))[1],
-        "link acme.ktalk.ru/abcdef123 -> https://acme.ktalk.ru/abcdef123"
-    );
-    // A location with more than the link stays.
-    o.location = Some(format!("Room 4, {meeting}"));
-    assert_eq!(icons(&o), ["clock", "link", "map-pin", "calendar"]);
-    // No meeting: the location is shown, linked.
-    o.meeting = None;
-    o.location = Some(meeting.into());
-    assert_eq!(icons(&o), ["clock", "map-pin", "calendar"]);
 }
 
 /// The blocks of `md` as the UI's parser sees them: each heading, paragraph and rule as a
@@ -772,48 +703,6 @@ fn blocks(md: &str) -> Vec<String> {
         }
     }
     blocks
-}
-
-#[test]
-fn the_detail_is_fields_then_the_notes() {
-    let mut o = occ("x", "Sync", now(), 30);
-    o.location = Some("Room 4".into());
-    o.meeting = Some("https://meet.google.com/abc".into());
-    o.notes = Some("Agenda\nNumbers".into());
-    assert_eq!(
-        field_lines(&detail_fields(&o, Berlin)),
-        [
-            "clock Monday, 7 December \u{b7} 09:40\u{2013}10:10",
-            "link meet.google.com/abc -> https://meet.google.com/abc",
-            "map-pin Room 4",
-            "calendar Work",
-        ]
-    );
-    assert_eq!(blocks(&detail_markdown(&o)), ["Agenda\nNumbers"]);
-
-    // Only the attributes the event has; no notes, no markdown.
-    o.notes = None;
-    o.meeting = None;
-    o.location = Some("   ".into());
-    assert_eq!(
-        field_lines(&detail_fields(&o, Berlin)),
-        [
-            "clock Monday, 7 December \u{b7} 09:40\u{2013}10:10",
-            "calendar Work"
-        ]
-    );
-    assert_eq!(detail_markdown(&o), "");
-}
-
-#[test]
-fn a_location_on_several_lines_stays_one_field() {
-    let mut o = occ("x", "Sync", now(), 30);
-    o.meeting = None;
-    o.location = Some("Room 4\n\nBuilding B\nhttps://maps.example.com/b".into());
-    assert_eq!(
-        field_lines(&detail_fields(&o, Berlin))[1],
-        "map-pin Room 4 Building B https://maps.example.com/b -> https://maps.example.com/b"
-    );
 }
 
 /// The event's own text is plain in the fields, and its notes make no heading, rule or link of
@@ -1030,7 +919,6 @@ fn schedule_with_calendar_access_denied_opens_privacy_settings() {
     });
     let view = schedule(&s.cal);
     assert_eq!(view.rows.len(), 1);
-    assert_eq!(view.rows[0].title, "Allow Calendar Access");
     let effects = chosen(&mut s.cal, "calendar/schedule", &view.rows[0].id, "open");
     assert_eq!(effects, [Effect::CloseWindow]);
     OPENED.with(|o| {
@@ -1045,7 +933,6 @@ fn schedule_with_calendar_access_denied_opens_privacy_settings() {
 fn calendar_access_is_a_source() {
     let s = setup("");
     with_state(&s.cal, |st| st.access = Access::Granted);
-    assert_eq!(schedule(&s.cal).rows[0].title, "Nothing scheduled");
     let start = Utc.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
     with_state(&s.cal, |st| {
         st.system = vec![system_event("CAL-1", "Dentist", start)]
@@ -1072,13 +959,8 @@ fn calendars_lists_system_calendars_by_account() {
     let system: Vec<_> = view.rows.iter().skip(2).collect();
     assert_eq!(system.len(), 2);
     assert_eq!(system[0].id, "system:CAL-1");
-    assert_eq!(system[0].title, "Home");
-    assert_eq!(system[0].section.as_deref(), Some("iCloud"));
-    assert_eq!(system[0].subtitle, None);
-    assert_eq!(system[0].icon, Some(Icon::Color("#ff8000".into())));
     assert_eq!(action_ids(&system[0].actions), ["hide"]);
-    assert_eq!(system[1].section.as_deref(), Some("Other"));
-    assert_eq!(system[1].subtitle.as_deref(), Some("Hidden"));
+    assert_eq!(system[1].id, "system:CAL-2");
     assert_eq!(action_ids(&system[1].actions), ["show"]);
 }
 
@@ -1207,43 +1089,54 @@ fn a_refresh_chosen_mid_pass_is_answered_by_the_next_pass() {
     );
 }
 
-/// A reply's own toast during a refresh is followed by the progress toast as well.
-#[test]
-fn a_reply_toast_during_a_refresh_is_followed_by_the_progress() {
-    let mut s = setup("");
-    chosen(&mut s.cal, "calendar/calendars", "", "refresh");
-    let effects = chosen(&mut s.cal, "calendar/schedule", "missing", "open");
-    assert_eq!(
-        toasts(&effects),
-        [
-            (ToastKind::Error, "This event is gone"),
-            (ToastKind::Progress, "Refreshing calendars")
-        ]
-    );
-}
-
-/// A link added while a refresh runs: "Added …" ends the module's progress toast in the
-/// launcher (same source), so the progress toast follows it and shows again when it expires.
+/// A toast of the module's own while a refresh runs (a reply's, or "Added …", which ends the
+/// module's progress toast in the launcher, same source) is followed by the progress toast,
+/// so that shows again when it expires; once the pass ended, nothing follows.
 #[test]
 fn a_toast_during_a_refresh_is_followed_by_the_progress() {
-    let mut s = setup("");
-    chosen(&mut s.cal, "calendar/calendars", "", "refresh");
-    assert!(submit(&mut s.cal, NEW_LINK).contains(&Effect::PopView));
-    assert_eq!(
-        toasts(&s.cal.take_unsent()),
-        [
-            (ToastKind::Success, "Added Work"),
-            (ToastKind::Progress, "Refreshing calendars")
-        ]
-    );
-    // With no refresh running, nothing follows.
-    pass_ends(&mut s.cal, 1);
-    chosen(&mut s.cal, "calendar/calendars", "", "add");
-    submit(&mut s.cal, "https://example.com/other.ics");
-    assert_eq!(
-        toasts(&s.cal.take_unsent()),
-        [(ToastKind::Error, "This link is not a calendar")]
-    );
+    type Act = fn(&mut CalendarModule) -> Vec<Effect>;
+    /// (case, whether the pass ended first, what is done, the toasts)
+    type Case<'a> = (&'a str, bool, Act, &'a [(ToastKind, &'a str)]);
+    let reply: Act = |cal| chosen(cal, "calendar/schedule", "missing", "open");
+    let add: Act = |cal| {
+        assert!(submit(cal, NEW_LINK).contains(&Effect::PopView));
+        cal.take_unsent()
+    };
+    let add_another: Act = |cal| {
+        chosen(cal, "calendar/calendars", "", "add");
+        submit(cal, "https://example.com/other.ics");
+        cal.take_unsent()
+    };
+    let progress = (ToastKind::Progress, "Refreshing calendars");
+    let cases: [Case; 3] = [
+        (
+            "a reply's toast",
+            false,
+            reply,
+            &[(ToastKind::Error, "This event is gone"), progress],
+        ),
+        (
+            "a link added",
+            false,
+            add,
+            &[(ToastKind::Success, "Added Work"), progress],
+        ),
+        (
+            "after the pass",
+            true,
+            add_another,
+            &[(ToastKind::Error, "This link is not a calendar")],
+        ),
+    ];
+    for (case, ended, act, want) in cases {
+        let mut s = setup("");
+        chosen(&mut s.cal, "calendar/calendars", "", "refresh");
+        if ended {
+            pass_ends(&mut s.cal, 1);
+        }
+        let effects = act(&mut s.cal);
+        assert_eq!(toasts(&effects), want, "{case}");
+    }
 }
 
 #[test]

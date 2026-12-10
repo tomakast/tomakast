@@ -231,25 +231,6 @@ mod tests {
         Arc::new(Mutex::new(state))
     }
 
-    /// Each link the pass fetches is announced as it starts, with its place among them.
-    #[test]
-    fn a_pass_announces_each_link_it_fetches() {
-        let shared = with_links(
-            unreachable,
-            &[
-                "https://example.com/a.ics",
-                "https://example.com/b.ics",
-                "https://example.com/c.ics",
-            ],
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let seen = Mutex::new(Vec::new());
-        refresh_pass(&shared, &Cache::new(dir.path()), &|n, total| {
-            seen.lock().unwrap().push((n, total))
-        });
-        assert_eq!(*seen.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
-    }
-
     /// After a panicked pass a link keeps the reason it already has; only a link the pass did
     /// not reach gets the generic one.
     #[test]

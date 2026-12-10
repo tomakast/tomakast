@@ -439,27 +439,29 @@ mod merge_tests {
 
     const T: &str = "2026-12-08T10:00:00Z";
 
+    /// Copies are one event only when both the UID and the start agree, in two EventKit
+    /// calendars too; the first calendar's copy is kept.
     #[test]
-    fn the_same_uid_and_start_in_two_eventkit_calendars_is_one() {
-        let s = state(vec![occ("a", "u1", "Sync", T), occ("b", "u1", "Sync", T)]);
-        let all = s.occurrences();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].calendar.key, "a");
-    }
-
-    #[test]
-    fn the_same_uid_at_another_start_is_two() {
-        let s = state(vec![
-            occ("a", "u1", "Sync", T),
-            occ("b", "u1", "Sync", "2026-12-09T10:00:00Z"),
-        ]);
-        assert_eq!(s.occurrences().len(), 2);
-    }
-
-    #[test]
-    fn another_uid_with_the_same_title_and_start_is_two() {
-        let s = state(vec![occ("a", "u1", "Sync", T), occ("b", "u2", "Sync", T)]);
-        assert_eq!(s.occurrences().len(), 2);
+    fn copies_are_one_by_uid_and_start() {
+        // (case, the second copy's UID and start, events left)
+        for (case, uid, start, left) in [
+            ("the same UID and start", "u1", T, 1),
+            (
+                "the same UID at another start",
+                "u1",
+                "2026-12-09T10:00:00Z",
+                2,
+            ),
+            ("another UID, the same title and start", "u2", T, 2),
+        ] {
+            let s = state(vec![
+                occ("a", "u1", "Sync", T),
+                occ("b", uid, "Sync", start),
+            ]);
+            let all = s.occurrences();
+            assert_eq!(all.len(), left, "{case}");
+            assert_eq!(all[0].calendar.key, "a", "{case}");
+        }
     }
 
     #[test]

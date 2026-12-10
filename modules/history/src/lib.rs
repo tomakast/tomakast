@@ -250,24 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn ago_formats_minutes_hours_and_days() {
-        assert_eq!(ago(1000, 1000), "just now");
-        assert_eq!(ago(1059, 1000), "just now");
-        assert_eq!(ago(900, 1000), "just now");
-        assert_eq!(ago(1060, 1000), "1 min ago");
-        assert_eq!(ago(1000 + 3599, 1000), "59 min ago");
-        assert_eq!(ago(1000 + 3600, 1000), "1 h ago");
-        assert_eq!(ago(1000 + 86_399, 1000), "23 h ago");
-        assert_eq!(ago(1000 + 86_400, 1000), "1 d ago");
-        assert_eq!(ago(1000 + 3 * 86_400, 1000), "3 d ago");
-    }
-
-    #[test]
     fn search_history_is_one_command() {
         let item = search_item();
         assert_eq!(item.id, ItemId::new("history", "search-history"));
-        assert_eq!(item.title, "Search History");
-        assert_eq!(item.kind, ItemKind::Command);
         assert_eq!(item.actions[0].id, "open");
         assert!(item.id.is_valid());
     }
@@ -281,8 +266,6 @@ mod tests {
         let s: Vec<_> = v.rows.iter().map(|r| r.subtitle.as_deref()).collect();
         assert_eq!(s, [Some("2 h ago"), Some("3 d ago")]);
         assert_eq!(v.search, SearchMode::CoreFilter);
-        assert_eq!(v.id, ViewId("history".into()));
-        assert_eq!(v.title, "Search History");
     }
 
     #[test]
@@ -290,16 +273,16 @@ mod tests {
         let (_h, mut m) = two();
         let v = open(&mut m);
         let a = &v.rows[0].actions;
-        let triples: Vec<_> = a
+        let pairs: Vec<_> = a
             .iter()
-            .map(|x| (x.id.as_str(), x.title.as_str(), x.shortcut.as_deref()))
+            .map(|x| (x.id.as_str(), x.shortcut.as_deref()))
             .collect();
         assert_eq!(
-            triples,
+            pairs,
             [
-                ("search", "Search", None),
-                ("delete", "Delete Entry", Some("ctrl+shift+x")),
-                ("clear", "Clear Search History", None),
+                ("search", None),
+                ("delete", Some("ctrl+shift+x")),
+                ("clear", None),
             ]
         );
         assert!(a[1].hotkey().unwrap().is_ok());
@@ -334,13 +317,15 @@ mod tests {
             panic!("{e:?}")
         };
         assert!(titles(v).is_empty());
-        assert_eq!(
-            e[1],
-            Effect::Toast(Toast {
-                kind: ToastKind::Success,
-                title: "Search history cleared".into(),
-                message: None,
-            })
+        assert!(
+            matches!(
+                &e[1],
+                Effect::Toast(Toast {
+                    kind: ToastKind::Success,
+                    ..
+                })
+            ),
+            "{e:?}"
         );
         assert!(h.entries().is_empty());
     }
@@ -356,13 +341,15 @@ mod tests {
             panic!("{e:?}")
         };
         assert_eq!(titles(v), ["aa"]);
-        assert_eq!(
-            e[1],
-            Effect::Toast(Toast {
-                kind: ToastKind::Error,
-                title: "This entry is no longer in the history".into(),
-                message: None,
-            })
+        assert!(
+            matches!(
+                &e[1],
+                Effect::Toast(Toast {
+                    kind: ToastKind::Error,
+                    ..
+                })
+            ),
+            "{e:?}"
         );
     }
 

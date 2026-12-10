@@ -190,94 +190,79 @@ fn tidy(text: &str) -> String {
 mod tests {
     use super::{MAX_HTML, looks_like_html, plain};
 
+    /// HTML notes as text: an anchor's text then its href when that differs (web and mail
+    /// links only), block tags as line breaks with blank runs collapsed, scripts and styles
+    /// dropped with what they hold.
     #[test]
-    fn google_description_reads_as_lines() {
-        let notes = "<p>Agenda:</p><b>Launcher</b>, part 2<br>Bring the numbers<br/><br/>\
-                     <br><br>Join: <a href=\"https://meet.google.com/abc-defg-hij\">\
-                     https://meet.google.com/abc-defg-hij</a><br>";
-        assert_eq!(
-            plain(notes),
-            "Agenda:\nLauncher, part 2\nBring the numbers\n\n\
-             Join: https://meet.google.com/abc-defg-hij"
-        );
-    }
-
-    #[test]
-    fn anchor_text_then_a_different_href() {
-        assert_eq!(
-            plain("See <a href=\"https://e.com/doc?a=1&amp;b=2\">the doc </a>now"),
-            "See the doc (https://e.com/doc?a=1&b=2)now"
-        );
-        assert_eq!(
-            plain("<a href=\"MAILTO:me@example.com\">me@example.com</a>"),
-            "me@example.com (MAILTO:me@example.com)"
-        );
-        // An href equal to the text but for a trailing slash is not repeated.
-        assert_eq!(
-            plain("<a href=\"https://e.com/\">https://e.com</a>"),
-            "https://e.com"
-        );
-        // An empty anchor shows its href; other schemes are never shown.
-        assert_eq!(plain("<a href=\"https://e.com\"></a>"), "https://e.com");
-        assert_eq!(
-            plain("<a href=\"javascript:alert(1)\">click</a><br><a href=\"ftp://x\"></a>"),
-            "click"
-        );
-    }
-
-    #[test]
-    fn plain_text_is_unchanged() {
-        for notes in [
-            "a < b and c > d",
-            "x <bold claim\nand > that",
-            "1 <a\n> 2",
-            "Q&amp;A at <noon>",
-            "  indented\n\n\n\nkept  ",
-            "<img src=x>",
-        ] {
-            assert!(!looks_like_html(notes), "{notes}");
-            assert_eq!(plain(notes), notes);
-        }
-    }
-
-    #[test]
-    fn known_tags_in_any_form() {
-        for notes in [
-            "a<BR>b",
-            "a<br/>b",
-            "a<br />b",
-            "<P dir=\"ltr\">a</P>",
-            "</b>",
-        ] {
-            assert!(looks_like_html(notes), "{notes}");
-        }
-    }
-
-    #[test]
-    fn entities_are_decoded_once() {
-        assert_eq!(
-            plain(
-                "<b>Q&amp;A</b> &lt;b&gt; &quot;x&quot; &#39;y&#39; a&nbsp;b &#8212; &#x41; &amp;lt;"
+    fn html_reads_as_plain_text() {
+        // (case, notes, text)
+        for (case, notes, text) in [
+            (
+                "an anchor with another href",
+                "See <a href=\"https://e.com/doc?a=1&amp;b=2\">the doc </a>now",
+                "See the doc (https://e.com/doc?a=1&b=2)now",
             ),
-            "Q&A <b> \"x\" 'y' a b \u{2014} A &lt;"
-        );
+            (
+                "a mail anchor",
+                "<a href=\"MAILTO:me@example.com\">me@example.com</a>",
+                "me@example.com (MAILTO:me@example.com)",
+            ),
+            // An href equal to the text but for a trailing slash is not repeated.
+            (
+                "an href with a trailing slash",
+                "<a href=\"https://e.com/\">https://e.com</a>",
+                "https://e.com",
+            ),
+            // An empty anchor shows its href; other schemes are never shown.
+            (
+                "an empty anchor",
+                "<a href=\"https://e.com\"></a>",
+                "https://e.com",
+            ),
+            (
+                "other schemes",
+                "<a href=\"javascript:alert(1)\">click</a><br><a href=\"ftp://x\"></a>",
+                "click",
+            ),
+            (
+                "list items and divs",
+                "Intro<ul><li>one</li><li>two</li></ul>Outro<div>a</div><div>b</div>",
+                "Intro\none\ntwo\nOutro\na\nb",
+            ),
+            ("blank runs", "<p>a</p>\n\n\n<p> </p>\n\n<p>b</p>", "a\n\nb"),
+            (
+                "scripts and styles",
+                "<b>Hi</b><script>alert(1)</script><style>b{}</style> there",
+                "Hi there",
+            ),
+        ] {
+            assert_eq!(plain(notes), text, "{case}");
+        }
     }
 
+    /// Notes are HTML when they hold a known tag in any form; text with `<` and `>` in it
+    /// is not, and is shown unchanged.
     #[test]
-    fn blocks_break_lines_and_blank_runs_collapse() {
-        assert_eq!(
-            plain("Intro<ul><li>one</li><li>two</li></ul>Outro<div>a</div><div>b</div>"),
-            "Intro\none\ntwo\nOutro\na\nb"
-        );
-        assert_eq!(plain("<p>a</p>\n\n\n<p> </p>\n\n<p>b</p>"), "a\n\nb");
-    }
-
-    #[test]
-    fn scripts_and_styles_are_dropped() {
-        assert_eq!(
-            plain("<b>Hi</b><script>alert(1)</script><style>b{}</style> there"),
-            "Hi there"
-        );
+    fn html_is_told_by_known_tags() {
+        // (notes, whether they are HTML)
+        for (notes, html) in [
+            ("a<BR>b", true),
+            ("a<br/>b", true),
+            ("a<br />b", true),
+            ("<P dir=\"ltr\">a</P>", true),
+            ("</b>", true),
+            ("a < b and c > d", false),
+            ("x <bold claim\nand > that", false),
+            ("1 <a\n> 2", false),
+            ("Q&amp;A at <noon>", false),
+            ("  indented\n\n\n\nkept  ", false),
+            ("<img src=x>", false),
+        ] {
+            assert_eq!(looks_like_html(notes), html, "{notes}");
+            if !html {
+                assert_eq!(plain(notes), notes);
+            }
+        }
     }
 
     #[test]

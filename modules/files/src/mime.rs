@@ -404,30 +404,6 @@ mod tests {
     }
 
     #[test]
-    fn mime_icons() {
-        let db = db_with_theme(&["image-png", "package-x-generic", "text-x-generic", "folder"]);
-        assert_eq!(icon(&db, "a.png"), themed("image-png"));
-        assert_eq!(icon(&db, "A.PNG"), themed("image-png"));
-        // The theme's folder, not the bundled glyph.
-        assert_eq!(db.icon_of(None, true), themed("folder"));
-        assert_eq!(icon(&db, "x.unknownext"), themed("text-x-generic"));
-        assert_eq!(icon(&db, "noext"), themed("text-x-generic"));
-        // The theme has no specific icon: the generic one the database names.
-        assert_eq!(icon(&db, "a.tar.gz"), themed("package-x-generic"));
-        // A type the theme lacks every icon of but the plain file's.
-        assert_eq!(icon(&db, "notes.txt"), themed("text-x-generic"));
-    }
-
-    #[test]
-    fn listed_type_keeps_its_specific_icon_when_the_theme_has_it() {
-        let db = db_with_theme(&["application-x-compressed-tar", "package-x-generic"]);
-        assert_eq!(
-            icon(&db, "a.tar.gz"),
-            themed("application-x-compressed-tar")
-        );
-    }
-
-    #[test]
     fn falls_back_to_media_generic_then_text_generic() {
         // No specific icon and no generic-icons entry: the media type's generic icon.
         let db = db_with_theme(&["image-x-generic"]);

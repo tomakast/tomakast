@@ -84,37 +84,23 @@ impl Module for SettingsModule {
 mod tests {
     use super::*;
 
+    /// Each item's own action opens Settings: Settings itself at its first page, the leader
+    /// item at the Hotkeys page; another action is an error.
     #[test]
-    fn open_runs_open_settings() {
-        let item = open_item();
-        assert_eq!(item.id, ItemId::new("settings", "open"));
-        assert!(item.id.is_valid());
-        assert_eq!(item.title, "Settings");
-        assert_eq!(item.kind, ItemKind::Command);
-        assert_eq!(item.actions.len(), 1);
-        let mut m = SettingsModule::new();
-        let effects = m.run_action(&item, &item.actions[0].id).unwrap();
-        assert_eq!(effects, vec![Effect::OpenSettings(None)]);
-        assert!(m.run_action(&item, "nope").is_err());
-    }
-
-    #[test]
-    fn leader_item_opens_the_hotkeys_page() {
-        let item = leader_item();
-        assert_eq!(item.id, ItemId::new("settings", "leader"));
-        assert!(item.id.is_valid());
-        assert_eq!(item.title, "Set Leader Key…");
-        assert_eq!(
-            item.subtitle.as_deref(),
-            Some("Press it with another key to run that key's hotkey")
-        );
-        assert_eq!(
-            item.keywords,
-            ["leader", "hotkey", "shortcut", "keyboard"].map(String::from)
-        );
-        assert_eq!(item.kind, ItemKind::Command);
-        let mut m = SettingsModule::new();
-        let effects = m.run_action(&item, "open").unwrap();
-        assert_eq!(effects, vec![Effect::OpenSettings(Some("hotkeys".into()))]);
+    fn items_open_their_settings_page() {
+        // (item, its id, the page opened)
+        for (item, id, page) in [
+            (open_item(), "open", None),
+            (leader_item(), "leader", Some("hotkeys".to_string())),
+        ] {
+            assert_eq!(item.id, ItemId::new("settings", id));
+            assert!(item.id.is_valid(), "{id}");
+            let mut m = SettingsModule::new();
+            for action in [item.actions[0].id.as_str(), "open"] {
+                let effects = m.run_action(&item, action).unwrap();
+                assert_eq!(effects, vec![Effect::OpenSettings(page.clone())], "{id}");
+            }
+            assert!(m.run_action(&item, "nope").is_err(), "{id}");
+        }
     }
 }

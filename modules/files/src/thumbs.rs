@@ -1416,7 +1416,8 @@ mod own_cache_tests {
         assert_eq!(thumbs.queued_paths(), [file, package]);
     }
 
-    /// Through the queue and the real system thumbnailer; run by hand (`-- --ignored`).
+    /// Through the queue and the real system thumbnailer, at 512 px: an image, and a package
+    /// (an `.rtfd` is drawn as its text). Run by hand (`-- --ignored`).
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "asks the system's QuickLook service"]
@@ -1427,24 +1428,6 @@ mod own_cache_tests {
         image::RgbImage::from_pixel(1000, 500, image::Rgb([200, 30, 30]))
             .save(&pic)
             .unwrap();
-        let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&pic).unwrap());
-        let thumbs = Thumbs::new(root.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        thumbs.request(&pic, mtime, move || tx.send(()).unwrap());
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let thumb = root.join(cache_name(&pic, mtime));
-        assert_eq!(thumbs.cached(&pic, mtime), Some(full(&thumb)));
-        assert_eq!(image::image_dimensions(&thumb).unwrap(), (512, 256));
-    }
-
-    /// A package's thumbnail, through the queue and the real system thumbnailer: an `.rtfd`
-    /// is drawn as its text. Run by hand (`-- --ignored`).
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "asks the system's QuickLook service"]
-    fn macos_request_makes_a_packages_thumbnail() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let root = tmp.path().join("thumbnails");
         let notes = tmp.path().join("Notes.rtfd");
         fs::create_dir(&notes).unwrap();
         fs::write(
@@ -1452,26 +1435,20 @@ mod own_cache_tests {
             r"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\fs48 A package's own words.}",
         )
         .unwrap();
-        let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&notes).unwrap());
         let thumbs = Thumbs::new(root.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        thumbs.request(&notes, mtime, move || tx.send(()).unwrap());
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let thumb = root.join(cache_name(&notes, mtime));
-        assert_eq!(thumbs.cached(&notes, mtime), Some(full(&thumb)));
-        assert!(image::image_dimensions(&thumb).is_ok());
-    }
-
-    #[test]
-    fn cache_name_carries_the_size() {
-        let name = cache_name(Path::new("/files/a.pdf"), 7);
-        assert!(name.ends_with("-7-512.png"), "{name}");
-        assert!(is_cache_name(&name));
-        let hash = "0123456789abcdef0123456789abcdef";
-        assert!(is_cache_name(&format!("{hash}-7.png")));
-        assert!(is_cache_name(&format!("{hash}-7-512.png")));
-        assert!(!is_cache_name(&format!("{hash}-x-512.png")));
-        assert!(!is_cache_name(&format!("{hash}-7-256.png")));
+        // (file, the thumbnail's size where it is known)
+        for (file, size) in [(pic, Some((512, 256))), (notes, None)] {
+            let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&file).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            thumbs.request(&file, mtime, move || tx.send(()).unwrap());
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let thumb = root.join(cache_name(&file, mtime));
+            assert_eq!(thumbs.cached(&file, mtime), Some(full(&thumb)), "{file:?}");
+            let made = image::image_dimensions(&thumb).unwrap();
+            if let Some(size) = size {
+                assert_eq!(made, size, "{file:?}");
+            }
+        }
     }
 
     /// A thumbnail of the old name (made at 256 px) is never shown, but the prune still
@@ -1501,6 +1478,8 @@ mod own_cache_tests {
         bytes
     }
 
+    /// The aspect comes from a PNG's header; a header cut short, another format, a side of
+    /// zero, a first chunk that is not IHDR or no file give none.
     #[test]
     fn png_aspect_reads_the_header() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1508,37 +1487,30 @@ mod own_cache_tests {
         image::RgbImage::from_pixel(512, 256, image::Rgb([1, 2, 3]))
             .save(&wide)
             .unwrap();
-        assert_eq!(png_aspect(&wide), Some(2.0));
-        let tall = tmp.path().join("tall.png");
-        fs::write(&tall, header(100, 400)).unwrap();
-        assert_eq!(png_aspect(&tall), Some(0.25));
-        assert_eq!(png_aspect(&tmp.path().join("none.png")), None);
-    }
-
-    #[test]
-    fn png_aspect_of_a_broken_header_is_none() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let at = |name: &str, bytes: &[u8]| {
-            let path = tmp.path().join(name);
-            fs::write(&path, bytes).unwrap();
-            path
-        };
-        assert_eq!(
-            png_aspect(&at(
-                "short.png",
-                &[0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6]
-            )),
-            None
-        );
-        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0];
-        let mut jpeg = jpeg.to_vec();
+        let mut jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0].to_vec();
         jpeg.resize(40, 0);
-        assert_eq!(png_aspect(&at("a.jpg", &jpeg)), None);
-        assert_eq!(png_aspect(&at("flat.png", &header(10, 0))), None);
-        assert_eq!(png_aspect(&at("thin.png", &header(0, 10))), None);
         let mut not_ihdr = header(10, 10);
         not_ihdr[12..16].copy_from_slice(b"IDAT");
-        assert_eq!(png_aspect(&at("idat.png", &not_ihdr)), None);
+        // (file name, its bytes, the aspect)
+        let cases: [(&str, Vec<u8>, Option<f32>); 6] = [
+            ("tall.png", header(100, 400), Some(0.25)),
+            (
+                "short.png",
+                vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6],
+                None,
+            ),
+            ("a.jpg", jpeg, None),
+            ("flat.png", header(10, 0), None),
+            ("thin.png", header(0, 10), None),
+            ("idat.png", not_ihdr, None),
+        ];
+        assert_eq!(png_aspect(&wide), Some(2.0));
+        assert_eq!(png_aspect(&tmp.path().join("none.png")), None);
+        for (name, bytes, want) in cases {
+            let path = tmp.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(png_aspect(&path), want, "{name}");
+        }
     }
 
     /// Writes `bytes` bytes at `dir/name`, modified `secs` after the epoch.

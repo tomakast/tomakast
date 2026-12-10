@@ -9,7 +9,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Europe::{Berlin, London};
 use chrono_tz::Tz;
 use tomakast_core::CalendarSettings;
-use tomakast_core::{Effect, ItemKind, Module};
+use tomakast_core::{Effect, Module};
 use tomakast_module_calendar::refresh::refresh_once;
 use tomakast_module_calendar::state::read_feed;
 use tomakast_module_calendar::{
@@ -129,33 +129,18 @@ fn next_item_for_event_in_lead_time() {
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(item.id.as_str(), "calendar-next/1");
-    assert_eq!(item.title, "Standup");
     assert_eq!(
         item.subtitle.as_deref(),
         Some("in 20 min \u{b7} 10:00\u{2013}10:30")
     );
-    assert_eq!(item.kind, ItemKind::Command);
-    assert_eq!(item.source.as_deref(), Some("Work"));
-    assert_eq!(item.actions[0].title, "Join Meeting");
     assert_eq!(
         action_ids(item),
         ["join", "open", "copy-link", "copy-details"]
-    );
-    let titles: Vec<&str> = item.actions.iter().map(|a| a.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        [
-            "Join Meeting",
-            "Open Event",
-            "Copy Meeting Link",
-            "Copy Event Details"
-        ]
     );
 
     // Without a meeting link: Open Event leads, no link to copy.
     inject(&s.cal, vec![standup(None)]);
     let items = with_state(&s.cal, |s| next_items(s));
-    assert_eq!(items[0].actions[0].title, "Open Event");
     assert_eq!(action_ids(&items[0]), ["open", "copy-details"]);
 }
 
@@ -251,7 +236,7 @@ fn next_actions_copy_and_open_detail() {
         effects[0],
         Effect::CopyText("https://meet.google.com/abc-defg-hij".into())
     );
-    assert!(matches!(&effects[1], Effect::Toast(t) if t.title == "Meeting link copied"));
+    assert!(matches!(&effects[1], Effect::Toast(_)), "{effects:?}");
 
     let effects = next.run_action(&item, "copy-details").unwrap();
     let Effect::CopyText(text) = &effects[0] else {

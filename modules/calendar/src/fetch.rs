@@ -182,21 +182,22 @@ mod tests {
         port
     }
 
+    /// A link is trimmed and `webcal://` read as `https://`; plain http and what is no link
+    /// are refused.
     #[test]
-    fn normalize_trims_and_rewrites_webcal() {
-        assert_eq!(
-            normalize_link("  webcal://x.com/a.ics\n").as_deref(),
-            Ok("https://x.com/a.ics")
-        );
-    }
-
-    #[test]
-    fn normalize_refuses_http_and_junk() {
-        assert_eq!(
-            normalize_link("http://x.com/a.ics"),
-            Err(LinkError::NotHttps)
-        );
-        assert_eq!(normalize_link("hello"), Err(LinkError::NotALink));
+    fn normalize_link_accepts_https_only() {
+        // (input, the link or why it is refused)
+        for (input, want) in [
+            ("  webcal://x.com/a.ics\n", Ok("https://x.com/a.ics")),
+            ("http://x.com/a.ics", Err(LinkError::NotHttps)),
+            ("hello", Err(LinkError::NotALink)),
+        ] {
+            assert_eq!(
+                normalize_link(input).as_deref(),
+                want.as_ref().map(|s| *s),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]
@@ -220,13 +221,26 @@ mod tests {
         assert!(!err.to_string().contains("secret-token"));
     }
 
+    /// A calendar body is taken; another status than 2xx is reported with its code.
     #[test]
-    fn fetch_accepts_calendar_body() {
-        let port = serve_once(
-            "HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR",
-        );
-        let body = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false).unwrap();
-        assert!(body.starts_with("BEGIN:VCALENDAR"));
+    fn fetch_takes_a_calendar_or_reports_the_status() {
+        // (response, a calendar or the error)
+        let cases: [(&'static str, Result<bool, FetchError>); 2] = [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR",
+                Ok(true),
+            ),
+            (
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                Err(FetchError::Status(404)),
+            ),
+        ];
+        for (response, want) in cases {
+            let port = serve_once(response);
+            let got = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false);
+            let got = got.map(|body| body.starts_with("BEGIN:VCALENDAR"));
+            assert_eq!(got, want, "{response:?}");
+        }
     }
 
     /// A listener that records whether anything connected to it.
@@ -272,16 +286,6 @@ mod tests {
         assert_eq!(
             fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false),
             Err(FetchError::TooLarge)
-        );
-    }
-
-    #[test]
-    fn fetch_reports_status() {
-        let port =
-            serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        assert_eq!(
-            fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), false),
-            Err(FetchError::Status(404))
         );
     }
 

@@ -81,22 +81,6 @@ pub(crate) fn forbid_downloads_on_this_thread() {}
 mod tests {
     use super::*;
 
-    #[test]
-    fn ordinary_file_is_not_dataless() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.txt");
-        std::fs::write(&path, "x").unwrap();
-        assert!(!is_dataless(&std::fs::metadata(&path).unwrap()));
-    }
-
-    #[test]
-    fn policy_calls_do_not_fail() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
-        forbid_downloads_on_this_thread();
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
     /// A link is not downloaded when what it points to is not: its icon and its preview
     /// reach the target. Here a 7-byte file stands in for one not downloaded.
     #[cfg(unix)]

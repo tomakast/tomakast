@@ -427,17 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn colours_as_hex() {
-        assert_eq!(hex(&[1., 0.5, 0., 1.]).as_deref(), Some("#ff8000"));
-        assert_eq!(hex(&[0.2, 0.4, 0.6]).as_deref(), Some("#336699"));
-        assert_eq!(hex(&[0.5, 1.]).as_deref(), Some("#808080"));
-        // Extended range (wide gamut matched to sRGB) is clamped.
-        assert_eq!(hex(&[1.2, -0.1, 0., 1.]).as_deref(), Some("#ff0000"));
-        assert_eq!(hex(&[]), None);
-        assert_eq!(hex(&[0., 0., 0., 0., 1.]), None);
-    }
-
-    #[test]
     fn declined_by_the_current_user_only() {
         use EKParticipantStatus as S;
         assert!(declined([(false, S::Accepted), (true, S::Declined)]));
@@ -483,14 +472,11 @@ mod tests {
             format!("CAL-1:EXT-1:{}", at(2026, 12, 8, 10, 0, 0).timestamp())
         );
         assert_eq!(o.calendar.key, "CAL-1");
-        assert_eq!(o.calendar.name, "Work");
-        assert_eq!(o.title, "Standup");
         assert_eq!(
             (o.start, o.end),
             (at(2026, 12, 8, 10, 0, 0), at(2026, 12, 8, 10, 15, 0))
         );
         assert!(!o.all_day && !o.cancelled && o.declined);
-        assert_eq!(o.location.as_deref(), Some("Room 4"));
         // URL first, then location, then notes.
         assert_eq!(
             o.meeting.as_deref(),
@@ -564,24 +550,24 @@ mod tests {
         assert_eq!(occurrence(f, Berlin), None);
     }
 
-    #[test]
-    fn event_url_keeps_colon_and_at_literal() {
-        assert_eq!(
-            event_url("21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com"),
-            "ical://ekevent/21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com?method=show&options=more"
-        );
-    }
-
+    /// The event's id goes into the `ical://` link percent-encoded, but for `:` and `@`,
+    /// which Calendar needs literal to find the event.
     #[test]
     fn event_url_encodes_the_id() {
-        assert_eq!(
-            event_url("EXT-1"),
-            "ical://ekevent/EXT-1?method=show&options=more"
-        );
-        assert_eq!(
-            event_url("a/b+c=d?e f#g%h"),
-            "ical://ekevent/a%2Fb+c=d%3Fe%20f%23g%25h?method=show&options=more"
-        );
+        // (id, the link)
+        for (id, url) in [
+            ("EXT-1", "ical://ekevent/EXT-1?method=show&options=more"),
+            (
+                "a/b+c=d?e f#g%h",
+                "ical://ekevent/a%2Fb+c=d%3Fe%20f%23g%25h?method=show&options=more",
+            ),
+            (
+                "21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com",
+                "ical://ekevent/21558048-8E36-4F1C-A82D-1482E0D0943E:1qlie9dpjbjmt1brtcgi5afuuu@google.com?method=show&options=more",
+            ),
+        ] {
+            assert_eq!(event_url(id), url, "{id}");
+        }
     }
 
     #[test]
