@@ -641,6 +641,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reserved_is_the_old_set() {
+        assert!(reserved("km") && reserved("week"));
+        assert!(!reserved("hours") && !reserved("C") && !reserved("cup"));
+        // `t` is free for a variable (`t = 2 h`); the other 19 are not.
+        assert!(!reserved("t"));
+        assert_eq!(UNITS.iter().filter(|(u, _)| reserved(u.name)).count(), 19);
+    }
+
+    #[test]
     fn names_are_unique() {
         let mut names: Vec<&str> = UNITS
             .iter()

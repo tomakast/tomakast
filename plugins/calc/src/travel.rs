@@ -567,6 +567,8 @@ mod tests {
             panic!("a fetch");
         };
         t.started(1, key, 0);
+        // An answer to a request travel did not make (a rate feed's) is no route's.
+        assert_eq!(t.answered(8, Ok((1.0, 1.0))), None);
         assert!(t.searched(Some(second)));
         assert_eq!(t.rested(), Next::Nothing);
         assert_eq!(t.answered(1, parse(200, OK)), Some(false));

@@ -584,6 +584,22 @@ mod tests {
     }
 
     #[test]
+    fn the_crypto_url_names_every_id_in_table_order() {
+        assert_eq!(
+            crypto_url(),
+            format!(
+                "https://api.coingecko.com/api/v3/simple/price?ids={}&vs_currencies=usd",
+                CRYPTO
+                    .iter()
+                    .map(|(_, id)| *id)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        );
+        assert!(crypto_url().contains("?ids=bitcoin,ethereum,tether,"));
+    }
+
+    #[test]
     fn parses_the_er_api_fixture() {
         let table = parse_fiat(200, FIAT_FIXTURE, NOW).expect("the fixture parses");
         assert_eq!(table.values["USD"], 1.0);
