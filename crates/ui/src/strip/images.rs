@@ -231,6 +231,8 @@ struct Cache {
     /// The tasks looking for the jobs' answers while the launcher shows, by job.
     polls: HashMap<u64, Task<()>>,
     next_job: u64,
+    /// The stall limit in place of [`stall_limit`]: a test's shorter one.
+    stall: Option<Duration>,
 }
 
 thread_local! {
@@ -412,7 +414,7 @@ fn lookup(
         }
         let id = cache.next_job;
         cache.next_job += 1;
-        let limit = timed.then(stall_limit);
+        let limit = timed.then(|| cache.stall_limit());
         let started = worker::submit(id, Box::new(work), limit, &cache.inbox);
         #[cfg(test)]
         SUBMITTED.with(|submitted| submitted.set(submitted.get() + 1));
@@ -476,6 +478,11 @@ async fn poll(id: u64, cx: &mut AsyncApp) {
 }
 
 impl Cache {
+    /// [`stall_limit`], or the one a test set.
+    fn stall_limit(&self) -> Duration {
+        self.stall.unwrap_or_else(stall_limit)
+    }
+
     /// Applies what the jobs gave, and refuses an image whose job runs past
     /// [`stall_limit`] (its plugin's slot stays taken until the job returns, and its poll
     /// goes on); whether an image came or went.
@@ -510,7 +517,7 @@ impl Cache {
                 Err(problem) => self.refuse(&job.key, &problem),
             }
         }
-        let limit = stall_limit();
+        let limit = self.stall_limit();
         let stalled: Vec<Key> = self
             .jobs
             .values_mut()
@@ -963,6 +970,14 @@ mod tests {
     /// jobs run one at a time, so a job held at its gate never holds up another test's.
     static POOL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// A stall limit for the jobs of this test's cache: short, for tests that wait for a
+    /// held job to run past it.
+    const SHORT_STALL: Duration = Duration::from_millis(16);
+
+    fn short_stalls() {
+        CACHE.with(|cache| cache.borrow_mut().stall = Some(SHORT_STALL));
+    }
+
     fn pool_lock() -> std::sync::MutexGuard<'static, ()> {
         POOL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -1000,6 +1015,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_stalled_raster_is_refused(cx: &mut TestAppContext) {
         let _pool = pool_lock();
+        short_stalls();
         let (gate, slow) = gated();
         assert!(
             cx.update(|cx| lookup(key("slow"), || 0, true, cx, slow))
@@ -1028,6 +1044,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_plugin_with_a_stalled_job_starts_no_other(cx: &mut TestAppContext) {
         let _pool = pool_lock();
+        short_stalls();
         let other = Key {
             image: ("pinned".into(), "other".into(), 1),
             raster: None,
@@ -1056,7 +1073,8 @@ mod tests {
     #[gpui_kit::test]
     fn an_overrun_while_hidden_is_refused_on_the_next_show(cx: &mut TestAppContext) {
         let _pool = pool_lock();
-        let stall = stall_limit();
+        short_stalls();
+        let stall = SHORT_STALL;
         let (gate, slow) = gated();
         cx.update(|cx| lookup(key("hidden"), || 0, true, cx, slow));
         stop_polls();
