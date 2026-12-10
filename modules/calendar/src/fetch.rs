@@ -244,24 +244,15 @@ mod tests {
     }
 
     /// A listener that records whether anything connected to it.
-    fn watch_connections() -> (u16, std::sync::mpsc::Receiver<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            if listener.accept().is_ok() {
-                let _ = tx.send(());
-            }
-        });
-        (port, rx)
-    }
-
     // The https-only path cannot be driven end to end without TLS, so this runs the helper with
     // `https_only = true` against plain-http servers: the first hop is already refused, and the
     // second listener (an http redirect target) must never be reached either.
     #[test]
     fn https_only_never_follows_to_http() {
-        let (port2, reached) = watch_connections();
+        // The redirect target: a connection to it would wait in its backlog, never accepted.
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let port2 = target.local_addr().unwrap().port();
         let redirect: &'static str = Box::leak(
             format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port2}/x.ics\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .into_boxed_str(),
@@ -270,7 +261,8 @@ mod tests {
         let err = fetch_url(&format!("http://127.0.0.1:{port}/a.ics"), true).unwrap_err();
         assert_eq!(err, FetchError::Unreachable);
         // Refused before any second hop: one would have connected before the error returned.
-        assert!(reached.recv_timeout(Duration::from_millis(50)).is_err());
+        let second_hop = target.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(second_hop, Err(std::io::ErrorKind::WouldBlock));
     }
 
     #[test]
