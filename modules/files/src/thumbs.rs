@@ -979,7 +979,7 @@ mod tests {
         assert!(make(&root, &file, mtime, &mut InProcess));
         let out = root.join("x-large").join(md5_name(&file));
         assert_eq!(image::image_dimensions(&out).unwrap(), (512, 256));
-        assert_eq!(files_in(&root), [out.clone()]);
+        assert_eq!(files_in(&root), std::slice::from_ref(&out));
         let thumbs = Thumbs::new(root.clone());
         assert_eq!(found(&thumbs, &file, mtime), Some((out, true)));
     }
