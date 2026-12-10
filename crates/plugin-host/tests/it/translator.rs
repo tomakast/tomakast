@@ -307,17 +307,19 @@ fn the_phrase_shows_a_tile_and_enter_copies() {
     assert_eq!(param(&tile.params, "text"), Some("hello"));
     assert_eq!(param(&tile.params, "to"), Some("ru"));
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let shown = loop {
         let shown = h
             .render("translation")
             .map(|f| texts(&f))
             .unwrap_or_default();
         if shown.contains(&"бегать".to_string()) {
-            break;
+            break shown;
         }
         assert!(Instant::now() < deadline, "the tile shows {shown:?}");
         h.settle(Duration::from_millis(20));
-    }
+    };
+    // The phrase under the language detected, the translation under the one asked for.
+    assert_eq!(shown, ["hello", "English (detected)", "бегать", "Russian"]);
     let copy = WidgetEvent::Action {
         node: None,
         action: "copy".into(),

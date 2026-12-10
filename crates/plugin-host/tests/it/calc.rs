@@ -890,7 +890,9 @@ fn the_cap_drops_an_empty_sheet_first() {
     calc.open_calculator();
     calc.choose("sheet:0", "sheet:0", "new");
     let effects = calc.type_text("sheet:2s", 1, "7");
-    drop_notice(&effects);
+    // A blank sheet has no text to name, so the notice says what it was, as a sentence.
+    let message = drop_notice(&effects);
+    assert!(message.starts_with("An empty sheet "), "{message}");
     let stored = listed(&calc);
     assert_eq!(stored.len(), 100);
     // The oldest empty one: `a` is older than `b`.
