@@ -585,7 +585,7 @@ mod tests {
     /// Run by hand on a KDE session: `cargo test -p tomakast-platform -- --ignored kde_live`.
     /// Uses its own component and removes what it made; presses come from `invokeShortcut`.
     #[test]
-    #[ignore]
+    #[ignore = "needs a live KDE session"]
     fn kde_live() {
         use std::sync::mpsc;
         use std::time::Duration;

@@ -196,7 +196,7 @@ fn skeleton_reaches_the_other_script_part_of_a_mixed_text() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
 fn score_text_2000_rows_under_5ms() {
     let texts: Vec<String> = (0..2_000)
         .map(|i| {
