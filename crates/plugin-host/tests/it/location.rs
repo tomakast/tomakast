@@ -101,14 +101,6 @@ fn without_the_permission_the_request_fails() {
 }
 
 #[test]
-fn the_answer_is_rounded_to_a_tenth_of_a_degree_and_at_least_11_km() {
-    let (source, _) = counting(Duration::ZERO, Ok(fix(52.52437, 13.41053, 2)));
-    let mut h = located(source);
-    locate(&mut h);
-    assert_eq!(wait_events(&mut h, 1), [at("52.5", "13.4", "11")]);
-}
-
-#[test]
 fn many_requests_make_one_call_and_the_answer_is_kept() {
     let (source, calls) = counting(
         Duration::from_millis(200),

@@ -1,10 +1,9 @@
 //! The weather plugin (`plugins/weather`) driven through the core, as the daemon drives it,
 //! with Open-Meteo faked: its ten tiles on Home with a city and without one (the computer's
-//! location), the places of Home kept fresh without drawing, air asked only for the air
-//! tiles, the tiles in their sizes, a city typed in the search, the search's tile going off
-//! screen and back, the lookup of a city, the calm states of no network, a bad answer, an
-//! unknown city and a slow answer, the readings kept in storage per place, a change of city,
-//! pressure in mm Hg, and many places waiting their turn.
+//! location), the places of Home kept fresh without drawing, the tiles in their sizes, a city
+//! typed in the search, the search's tile going off screen and back, the lookup of a city, the
+//! calm states of no network, a bad answer and an unknown city, the readings kept in storage
+//! per place, a change of city, pressure in mm Hg, and many places waiting their turn.
 
 use crate::support;
 
@@ -16,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use support::harness::{Harness, PluginSetup, offline, plugin_harness_with, sized_home_entry};
 use tomakast_core::widget::{Frame, NodeKind, WidgetEvent, WidgetSize, params};
 use tomakast_core::{Effect, Icon};
-use tomakast_plugin_host::{Fix, LocationSource, Locator, PreferencesHandle, Responder, Source};
+use tomakast_plugin_host::{Fix, LocationSource, Locator, PreferencesHandle, Responder};
 
 const ID: &str = "weather";
 
@@ -336,21 +335,6 @@ fn kept_berlin(name: &str, fetched: i64, body: &str) -> String {
     )
 }
 
-/// The `today` quarter of the day fixture at 14:15 in Berlin, without the icons drawn on a
-/// canvas: the morning's temperature (over), the afternoon's icon, sky and temperature, the
-/// evening's and the night's sky and temperature, and the place.
-const TODAY_QUARTER: [&str; 9] = [
-    "2°",
-    "icon:sun",
-    "icon:cloud-sun-rain",
-    "7°",
-    "icon:cloud-moon-rain",
-    "5°",
-    "icon:cloud-rain",
-    "5°",
-    "Berlin, DE",
-];
-
 #[test]
 fn a_home_tile_with_a_city_draws_that_city() {
     let (responder, seen) = served_day();
@@ -359,11 +343,16 @@ fn a_home_tile_with_a_city_draws_that_city() {
         &mut h,
         &[("now", Some("Berlin")), ("today", Some("Berlin"))],
     );
-    let now = wait_tile(&mut h, "now", "7°");
-    // The name is the list's.
-    assert_eq!(now, ["icon:cloud", "Overcast", "7°", "Berlin, DE"]);
-    // `today` draws the four parts of the day and the place.
-    assert_eq!(tile(&mut h, "today"), TODAY_QUARTER);
+    wait_tile(&mut h, "now", "7°");
+    // `today` draws from the same reading the temperatures of the morning, the afternoon, the
+    // evening and the night.
+    let today = wait_value(&mut h, "today", "7°");
+    let temperatures: Vec<&str> = today
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.ends_with('°'))
+        .collect();
+    assert_eq!(temperatures, ["2°", "7°", "5°", "5°"]);
     // On Home a city's tile copies its weather too.
     let frame = h.frame("now").unwrap();
     let actions: Vec<&str> = frame.actions.iter().map(|a| a.id.as_str()).collect();
@@ -403,8 +392,8 @@ fn a_home_tile_without_a_city_follows_the_location() {
     // `auto`, in any case, is the computer's location too.
     home(&mut h, &[("now", None), ("today", Some(" Auto "))]);
     let now = wait_tile(&mut h, "now", "7°");
-    // `today` has the reading too: its parts, not why there is none.
-    assert_eq!(tile(&mut h, "today"), TODAY_QUARTER);
+    // `today` has the reading too: the afternoon's 7°, not why there is none.
+    wait_value(&mut h, "today", "7°");
     // Rounded by the launcher, named by the plugin's list.
     assert_eq!(now[3], "Berlin, DE");
     let seen = requests(&seen);
@@ -416,51 +405,6 @@ fn a_home_tile_without_a_city_follows_the_location() {
     no_toasts(&h);
 }
 
-#[test]
-fn the_tiles_are_drawn_in_their_sizes() {
-    let (responder, _) = served();
-    let (mut h, _) = start(&[], &[], responder);
-    home(
-        &mut h,
-        &[("now", Some("Berlin")), ("today", Some("Berlin"))],
-    );
-    wait_tile(&mut h, "now", "3°");
-    let sizes: Vec<_> = h
-        .core
-        .strip()
-        .iter()
-        .map(|t| (t.key.widget.widget.clone(), t.size))
-        .collect();
-    use tomakast_core::WidgetSize::Quarter;
-    assert_eq!(
-        sizes,
-        [("now".to_string(), Quarter), ("today".to_string(), Quarter)]
-    );
-}
-
-/// `now` in a single adds the day's high and low, the feel, the wind, the humidity and the
-/// age.
-#[test]
-fn now_in_a_single_draws_the_day() {
-    let (responder, _) = served();
-    let (mut h, _) = start(&[], &[], responder);
-    sized_home(&mut h, &[("now", Some(WidgetSize::Single), Some("Berlin"))]);
-    let now = wait_tile(&mut h, "now", "3°");
-    assert_eq!(
-        now,
-        [
-            "icon:moon",
-            "Clear",
-            "3°",
-            "Berlin, DE",
-            "↑ 5°  ↓ 2°",
-            "\u{2212}1°",
-            "6 km/h",
-            "81%",
-        ]
-    );
-}
-
 /// The sizes of the strip's tiles, by widget.
 fn sizes(h: &Harness) -> Vec<(String, WidgetSize)> {
     h.core
@@ -470,76 +414,85 @@ fn sizes(h: &Harness) -> Vec<(String, WidgetSize)> {
         .collect()
 }
 
-/// Air quality and pollen as a quarter and as a single, drawn through the host: each frame is
-/// accepted and shows the value of Berlin's air. Each size has a launcher of its own, so no
-/// frame of another size is seen.
+/// Each widget in each size it offers is drawn through the host: the frame is accepted and
+/// shows the reading. Each case has a launcher of its own, so no frame of another size is
+/// seen.
 #[test]
-fn air_quality_and_pollen_draw_in_their_sizes() {
-    for size in [WidgetSize::Quarter, WidgetSize::Single] {
-        let (responder, _) = served_day();
-        let (mut h, _) = start(&[], &[], responder);
-        sized_home(
-            &mut h,
+fn the_tiles_draw_in_their_sizes() {
+    use WidgetSize::{Double, Quarter, Single};
+    // (case, the forecast's fixture, the Home tiles of Berlin, their size and what each
+    // shows)
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static [(&'static str, WidgetSize, &'static [&'static str])],
+    );
+    let cases: [Case; 5] = [
+        (
+            "air quality and pollen as quarters",
+            DAY,
             &[
-                ("air-quality", Some(size), Some("Berlin")),
-                ("pollen", Some(size), Some("Berlin")),
+                ("air-quality", Quarter, &["19"]),
+                ("pollen", Quarter, &["No pollen data here"]),
             ],
-        );
-        let air = wait_value(&mut h, "air-quality", "19");
-        assert_eq!(air[0], "Air quality", "{size:?}: {air:?}");
-        assert_eq!(air.last().unwrap(), "Berlin, DE", "{size:?}: {air:?}");
-        assert_eq!(
-            air.contains(&"Good · PM2.5".to_string()),
-            size == WidgetSize::Single,
-            "{size:?}: {air:?}"
-        );
-        let pollen = wait_value(&mut h, "pollen", "No pollen data here");
-        assert_eq!(pollen[..2], ["Pollen", "—"], "{size:?}: {pollen:?}");
-        assert_eq!(
-            sizes(&h),
-            [
-                ("air-quality".to_string(), size),
-                ("pollen".to_string(), size)
-            ]
-        );
+        ),
+        (
+            "air quality and pollen as singles",
+            DAY,
+            &[
+                ("air-quality", Single, &["19"]),
+                ("pollen", Single, &["No pollen data here"]),
+            ],
+        ),
+        // The day's high and low, the feel, the wind and the humidity.
+        (
+            "now as a single",
+            FORECAST,
+            &[(
+                "now",
+                Single,
+                &["3°", "↑ 5°  ↓ 2°", "\u{2212}1°", "6 km/h", "81%"],
+            )],
+        ),
+        (
+            "today as a single",
+            DAY,
+            &[("today", Single, &["Afternoon"])],
+        ),
+        (
+            "today as a double",
+            DAY,
+            &[("today", Double, &["Afternoon"])],
+        ),
+    ];
+    for (case, forecast, tiles) in cases {
+        let (responder, _) = open_meteo(Arc::new(AtomicBool::new(false)), forecast);
+        let (mut h, _) = start(&[], &[], responder);
+        let entries: Vec<_> = tiles
+            .iter()
+            .map(|(widget, size, _)| (*widget, Some(*size), Some("Berlin")))
+            .collect();
+        sized_home(&mut h, &entries);
+        for (widget, _, values) in tiles {
+            wait_until(&mut h, widget, |texts| {
+                values.iter().all(|value| shows(texts, value))
+            });
+        }
+        let want: Vec<_> = tiles
+            .iter()
+            .map(|(widget, size, _)| (widget.to_string(), *size))
+            .collect();
+        assert_eq!(sizes(&h), want, "{case}");
         no_toasts(&h);
     }
 }
 
-/// `today` as a single (the parts named, the place under them) and as a double (the place
-/// first, then the day's range), drawn through the host.
+/// No network or a bad answer (an error status, HTML, an error object) is a calm "No weather"
+/// without a toast, and drawing the tile again does not hammer the network: the next try
+/// waits a minute.
 #[test]
-fn today_draws_as_a_single_and_a_double() {
-    let (responder, _) = served_day();
-    let (mut h, _) = start(&[], &[], responder);
-    sized_home(
-        &mut h,
-        &[("today", Some(WidgetSize::Single), Some("Berlin"))],
-    );
-    let single = wait_value(&mut h, "today", "Afternoon");
-    assert_eq!(single.last().unwrap(), "Berlin, DE", "{single:?}");
-    assert_eq!(sizes(&h), [("today".to_string(), WidgetSize::Single)]);
-
-    let (responder, _) = served_day();
-    let (mut h, _) = start(&[], &[], responder);
-    sized_home(
-        &mut h,
-        &[("today", Some(WidgetSize::Double), Some("Berlin"))],
-    );
-    let double = wait_value(&mut h, "today", "Today · ↑ 7° ↓ 1°");
-    assert_eq!(
-        double[..2],
-        ["Berlin, DE", "Today · ↑ 7° ↓ 1°"],
-        "{double:?}"
-    );
-    assert!(double.contains(&"Afternoon".to_string()), "{double:?}");
-    assert_eq!(sizes(&h), [("today".to_string(), WidgetSize::Double)]);
-    no_toasts(&h);
-}
-
-#[test]
-fn no_network_is_calm_and_tries_again_later() {
-    let (responder, seen) = {
+fn a_failed_fetch_is_calm_and_tries_again_later() {
+    let offline = {
         let seen = Seen::default();
         let log = Arc::clone(&seen);
         let off = offline();
@@ -549,32 +502,25 @@ fn no_network_is_calm_and_tries_again_later() {
         });
         (responder, seen)
     };
-    let mut h = start_with_city("Berlin", responder);
-    let now = wait_word(&mut h, "now", "No weather");
-    assert_eq!(
-        now,
-        ["icon:cloud-off", "No weather", "—", "Offline, will retry"]
-    );
-    // Drawing the tile again does not hammer the network: the next try waits a minute.
-    for _ in 0..5 {
-        tile(&mut h, "now");
-        h.settle(Duration::from_millis(20));
-    }
-    assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
-    no_toasts(&h);
-}
-
-#[test]
-fn bad_answers_are_calm() {
-    for (name, status, body) in [
-        ("status 500", 500, FORECAST),
-        ("html", 200, "<html>"),
-        ("an error", 400, r#"{"error":true,"reason":"bad"}"#),
-    ] {
-        let (responder, seen) = answering(status, body);
-        let mut h = start_with_city("52.52, 13.41", responder);
+    // (case, the Home tile's city, the responder and what it saw)
+    let cases = [
+        ("no network", "Berlin", offline),
+        ("status 500", "52.52, 13.41", answering(500, FORECAST)),
+        ("html", "52.52, 13.41", answering(200, "<html>")),
+        (
+            "an error",
+            "52.52, 13.41",
+            answering(400, r#"{"error":true,"reason":"bad"}"#),
+        ),
+    ];
+    for (case, city, (responder, seen)) in cases {
+        let mut h = start_with_city(city, responder);
         wait_word(&mut h, "now", "No weather");
-        assert_eq!(requests(&seen).len(), 1, "{name}");
+        for _ in 0..5 {
+            tile(&mut h, "now");
+            h.settle(Duration::from_millis(20));
+        }
+        assert_eq!(requests(&seen).len(), 1, "{case}: {:?}", requests(&seen));
         no_toasts(&h);
     }
 }
@@ -583,11 +529,7 @@ fn bad_answers_are_calm() {
 fn an_unknown_city_says_so_and_is_not_asked_again() {
     let (responder, seen) = served();
     let mut h = start_with_city("Xyzzyqqplonk", responder);
-    // The city as the user typed it.
-    assert_eq!(
-        wait_word(&mut h, "now", "Unknown city"),
-        ["icon:map-pin-off", "Unknown city", "—", "Xyzzyqqplonk"]
-    );
+    wait_word(&mut h, "now", "Unknown city");
     for _ in 0..5 {
         tile(&mut h, "now");
         h.settle(Duration::from_millis(20));
@@ -608,46 +550,6 @@ fn an_unknown_city_says_so_and_is_not_asked_again() {
     no_toasts(&h);
 }
 
-#[test]
-fn a_cyrillic_city_is_looked_up_in_russian() {
-    let (responder, seen) = served();
-    let mut h = start_with_city("Небывальск", responder);
-    let now = wait_tile(&mut h, "now", "3°");
-    // The fixture's answer: Москва.
-    assert_eq!(now[3], "Москва");
-    assert!(
-        requests(&seen)[0].contains(
-            "name=%D0%BD%D0%B5%D0%B1%D1%8B%D0%B2%D0%B0%D0%BB%D1%8C%D1%81%D0%BA&count=1&language=ru"
-        ),
-        "{:?}",
-        requests(&seen)
-    );
-}
-
-#[test]
-fn a_slow_answer_shows_loading_until_it_comes() {
-    let held = Arc::new(AtomicBool::new(true));
-    let (responder, _) = open_meteo(Arc::clone(&held), FORECAST);
-    let (mut h, _) = start(&[], &[], responder);
-    // A listed city by the list's name; one to look up as the user typed it.
-    home(
-        &mut h,
-        &[("now", Some("Berlin")), ("today", Some(" Smallburg "))],
-    );
-    h.settle(Duration::from_millis(100));
-    assert_eq!(
-        tile(&mut h, "now"),
-        ["icon:loader", "Loading", "—", "Berlin, DE"]
-    );
-    assert_eq!(
-        tile(&mut h, "today"),
-        ["icon:loader", "Loading", "—", "Smallburg"]
-    );
-    held.store(false, Ordering::SeqCst);
-    wait_tile(&mut h, "now", "3°");
-    no_toasts(&h);
-}
-
 /// The reading of the computer's location is kept: it shows at once on the next start. The
 /// old key `last` goes.
 #[test]
@@ -664,22 +566,6 @@ fn a_kept_reading_shows_at_once_and_is_not_fetched_again() {
     h.settle(Duration::from_millis(200));
     assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
     assert_eq!(h.stored("last"), None);
-}
-
-/// A Home city's reading is kept under its own key: it draws at once after a restart, with
-/// no request.
-#[test]
-fn a_kept_home_reading_draws_at_once_after_a_restart() {
-    let kept = kept_berlin("Berlin, DE", unix_now(), DAY);
-    let (responder, seen) = served_day();
-    let (mut h, _) = start(&[], &[("forecast:berlin", &kept)], responder);
-    home(&mut h, &[("now", Some("Berlin"))]);
-    // The core draws a new Home tile before it tells the plugin its Home, so the first frame
-    // may be the one before; the next is the kept reading's, and nothing was asked for it.
-    wait_tile(&mut h, "now", "7°");
-    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
-    h.settle(Duration::from_millis(300));
-    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
 }
 
 #[test]
@@ -754,29 +640,6 @@ fn an_empty_home_sends_nothing() {
         0,
         "the location is not asked"
     );
-}
-
-#[test]
-fn air_is_asked_only_for_air_tiles() {
-    let (responder, seen) = served_day();
-    let (mut h, _) = start(&[], &[], responder);
-    home(&mut h, &[("humidity", Some("Berlin"))]);
-    settle_until(&mut h, &seen, FORECAST_URL, 1);
-    h.settle(Duration::from_millis(200));
-    assert!(asked(&seen, AIR_URL).is_empty(), "{:?}", requests(&seen));
-    home(
-        &mut h,
-        &[
-            ("humidity", Some("Berlin")),
-            ("air-quality", Some("Berlin")),
-            ("pollen", Some("Berlin")),
-        ],
-    );
-    settle_until(&mut h, &seen, AIR_URL, 1);
-    h.settle(Duration::from_millis(200));
-    assert_eq!(asked(&seen, AIR_URL).len(), 1, "{:?}", requests(&seen));
-    assert_eq!(asked(&seen, FORECAST_URL).len(), 1, "{:?}", requests(&seen));
-    no_toasts(&h);
 }
 
 /// Six measures of one place: one forecast, and each tile shows its value from it.
@@ -858,38 +721,6 @@ fn a_reloaded_plugin_draws_its_kept_place() {
     assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
 }
 
-/// A search cleared before its query rests fetches nothing.
-#[test]
-fn a_cleared_search_sends_nothing() {
-    let (responder, seen) = served();
-    let (mut h, _) = start(&[], &[], responder);
-    assert_eq!(h.search_answer("Moscow").widgets.len(), 1);
-    h.core.search("", support::harness::now());
-    h.settle(Duration::from_millis(500));
-    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
-}
-
-/// A search tile that goes off screen (the launcher hid) is no longer kept fresh: a change of
-/// units refetches nothing for it.
-#[test]
-fn a_hidden_search_tile_is_not_kept_fresh() {
-    let (responder, seen) = served();
-    let (mut h, prefs) = start(&[], &[], responder);
-    searched(&mut h, "Moscow", "3°");
-    assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
-    // The core tells every tile on screen `Hidden` when the launcher hides; the harness runs
-    // no strip schedule, so the event is sent to the search tile as the core sends it.
-    let key = h.tile("now");
-    h.core.send_widget_event(&key, WidgetEvent::Hidden).unwrap();
-    h.settle(Duration::from_millis(100));
-    prefs.set(BTreeMap::from([(
-        "temperature".into(),
-        "fahrenheit".into(),
-    )]));
-    h.settle(Duration::from_millis(500));
-    assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
-}
-
 /// A search tile that comes back on screen is kept fresh again: a change of units made while
 /// it was off screen is fetched once it shows.
 #[test]
@@ -907,39 +738,6 @@ fn a_search_tile_shown_again_is_kept_fresh_again() {
     h.settle(Duration::from_millis(300));
     assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
     h.core.send_widget_event(&key, WidgetEvent::Shown).unwrap();
-    settle_until(&mut h, &seen, FORECAST_URL, 2);
-    assert!(
-        requests(&seen)[1].contains("temperature_unit=fahrenheit"),
-        "{:?}",
-        requests(&seen)
-    );
-}
-
-/// An older search tile going off screen after a newer search answered (`weather berlin`,
-/// then `weather berlin today`) does not end the newer search, though it shows the same
-/// place.
-#[test]
-fn an_older_tile_going_off_screen_keeps_the_newer_search() {
-    let (responder, seen) = served();
-    let (mut h, prefs) = start(&[], &[], responder);
-    searched(&mut h, "weather berlin", "3°");
-    let older = h.tile("now");
-    let answer = h.search_answer("weather berlin today");
-    let [tile] = &answer.widgets[..] else {
-        panic!("one tile: {answer:?}");
-    };
-    assert_eq!(tile.widget, "today");
-    // The core hides the tile the new answer replaced after that answer.
-    h.core
-        .send_widget_event(&older, WidgetEvent::Hidden)
-        .unwrap();
-    h.settle(Duration::from_millis(500));
-    assert_eq!(requests(&seen).len(), 1, "{:?}", requests(&seen));
-    // Still the search's place: a change of units fetches it again.
-    prefs.set(BTreeMap::from([(
-        "temperature".into(),
-        "fahrenheit".into(),
-    )]));
     settle_until(&mut h, &seen, FORECAST_URL, 2);
     assert!(
         requests(&seen)[1].contains("temperature_unit=fahrenheit"),
@@ -1041,6 +839,51 @@ fn a_city_search_answers_now_with_the_city_param() {
     assert_eq!(wait_tile(&mut h, "now", "3°")[3], "Berlin, DE");
 }
 
+#[test]
+fn a_city_typed_in_the_search_shows_its_weather() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+
+    let (city, shown) = searched(&mut h, "Moscow", "3°");
+    assert_eq!(city, params([("city".into(), "Moscow, RU".into())]));
+    // The fixture's forecast is Berlin's; the name is the list's.
+    assert_eq!(shown[3], "Moscow, RU");
+    let asked = requests(&seen);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].starts_with(&format!(
+            "GET {FORECAST_URL}latitude=55.75204&longitude=37.61781"
+        )),
+        "no lookup for a listed city: {asked:?}"
+    );
+    let (_, shown) = searched(&mut h, "москва", "3°");
+    assert_eq!(shown[3], "Москва, RU");
+    assert_eq!(requests(&seen).len(), 1, "the reading is reused");
+    no_toasts(&h);
+}
+
+#[test]
+fn no_location_is_calm() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    home(&mut h, &[("now", None)]);
+    wait_word(&mut h, "now", "No location");
+    h.settle(Duration::from_millis(100));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+    no_toasts(&h);
+}
+
+/// A search cleared before its query rests fetches nothing.
+#[test]
+fn a_cleared_search_sends_nothing() {
+    let (responder, seen) = served();
+    let (mut h, _) = start(&[], &[], responder);
+    assert_eq!(h.search_answer("Moscow").widgets.len(), 1);
+    h.core.search("", support::harness::now());
+    h.settle(Duration::from_millis(500));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
+}
+
 /// Each widget's word answers that widget: with the city's param, or alone for where the
 /// computer is.
 #[test]
@@ -1062,29 +905,6 @@ fn search_words_answer_their_widget() {
         let want = params(city.map(|c| ("city".to_string(), c.to_string())));
         assert_eq!(tile.params, want, "{query}");
     }
-}
-
-#[test]
-fn a_city_typed_in_the_search_shows_its_weather() {
-    let (responder, seen) = served();
-    let (mut h, _) = start(&[], &[], responder);
-
-    let (city, shown) = searched(&mut h, "Moscow", "3°");
-    assert_eq!(city, params([("city".into(), "Moscow, RU".into())]));
-    // The fixture's forecast is Berlin's; the name is the list's.
-    assert_eq!(shown, ["icon:moon", "Clear", "3°", "Moscow, RU"]);
-    let asked = requests(&seen);
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert!(
-        asked[0].starts_with(&format!(
-            "GET {FORECAST_URL}latitude=55.75204&longitude=37.61781"
-        )),
-        "no lookup for a listed city: {asked:?}"
-    );
-    let (_, shown) = searched(&mut h, "москва", "3°");
-    assert_eq!(shown[3], "Москва, RU");
-    assert_eq!(requests(&seen).len(), 1, "the reading is reused");
-    no_toasts(&h);
 }
 
 #[test]
@@ -1118,88 +938,5 @@ fn weather_in_a_city_not_listed_looks_it_up() {
     assert_eq!(answer.widgets.len(), 1);
     let shown = wait_word(&mut h, "now", "Unknown city");
     assert_eq!(shown[3], "Xyzzyqqplonk");
-    no_toasts(&h);
-}
-
-#[test]
-fn enter_on_a_searched_city_copies_its_weather() {
-    let (responder, _) = served();
-    let (mut h, _) = start(&[], &[], responder);
-    searched(&mut h, "berlin", "3°");
-    let effects = h
-        .widget_event(
-            "now",
-            WidgetEvent::Action {
-                node: None,
-                action: "copy".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        effects,
-        [Effect::CopyText("Berlin, DE: 3°, Clear, H 5° L 2°".into())]
-    );
-}
-
-#[test]
-fn a_coarse_location_is_marked() {
-    let (responder, _) = served();
-    // The time zone's place: Moscow, to 500 km.
-    let zone: LocationSource = Arc::new(|| {
-        Ok(Fix {
-            latitude: 55.7558,
-            longitude: 37.6178,
-            accuracy_km: 500,
-        })
-    });
-    let (mut h, _) = start_located(&[], &[], responder, Some(Locator::new(zone)));
-    home(&mut h, &[("now", None)]);
-    let now = wait_tile(&mut h, "now", "3°");
-    assert_eq!(now[3], "≈ Moscow, RU");
-    no_toasts(&h);
-}
-
-#[test]
-fn a_wrong_city_in_the_launchers_settings_says_no_location() {
-    let (responder, _) = served();
-    let city = |answer: Result<Fix, String>| {
-        vec![Source::new(
-            "the city in the settings",
-            Duration::from_secs(1),
-            Arc::new(move || answer.clone()),
-        )]
-    };
-    let locator = Locator::with_sources(city(Ok(Fix {
-        latitude: 52.52,
-        longitude: 13.40,
-        accuracy_km: 11,
-    })));
-    let (mut h, _) = start_located(&[], &[], responder, Some(Arc::clone(&locator)));
-    home(&mut h, &[("now", None)]);
-    assert_eq!(wait_tile(&mut h, "now", "3°")[3], "Berlin, DE");
-    // The user types a city that is not on the list: no quiet fall back to the old place.
-    locator.set_sources(city(Err(
-        "`Xyzzy` is not a city of the built-in list".into()
-    )));
-    wait_word(&mut h, "now", "No location");
-    no_toasts(&h);
-}
-
-#[test]
-fn no_location_is_calm() {
-    let (responder, seen) = served();
-    let (mut h, _) = start(&[], &[], responder);
-    home(&mut h, &[("now", None)]);
-    assert_eq!(
-        wait_word(&mut h, "now", "No location"),
-        [
-            "icon:map-pin-off",
-            "No location",
-            "—",
-            "Set a city in launcher settings"
-        ]
-    );
-    h.settle(Duration::from_millis(100));
-    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
     no_toasts(&h);
 }

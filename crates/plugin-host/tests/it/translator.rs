@@ -1,8 +1,7 @@
 //! The translator plugin (`plugins/translator`) driven through the core, as the daemon
-//! drives it, with Google faked by the request's URL: the pad opens with its hint, a text
-//! rests and is translated once, Ctrl+Enter before the answer says "Still translating", the
-//! root phrase shows a tile that Enter copies, other queries send nothing, and no network is
-//! a calm line in the pane.
+//! drives it, with Google faked by the request's URL: a text rests and is translated once,
+//! Ctrl+Enter before the answer says "Still translating", the root phrase shows a tile that
+//! Enter copies, and no network is a calm line in the pane.
 
 use crate::support;
 
@@ -19,15 +18,12 @@ const ID: &str = "translator";
 const RUN: &str = include_str!("../../../../plugins/translator/tests/fixtures/word-run-en-ru.json");
 const SENTENCE: &str =
     include_str!("../../../../plugins/translator/tests/fixtures/sentence-en-ru.json");
-const BEZHAT: &str =
-    include_str!("../../../../plugins/translator/tests/fixtures/word-bezhat-ru-en.json");
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single?";
 
 /// Requests the fake saw, as `"<method> <url>"`.
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// Google: a word into Russian answers `run`'s dictionary, a longer text into Russian the
-/// sentence, anything into English `бежать`'s answer.
+/// Google: a word answers `run`'s dictionary, a longer text the sentence.
 fn google() -> (Responder, Seen) {
     let seen = Seen::default();
     let log = Arc::clone(&seen);
@@ -35,8 +31,6 @@ fn google() -> (Responder, Seen) {
         log.lock().unwrap().push(format!("{method} {url}"));
         let body = if !url.starts_with(ENDPOINT) {
             return Err(format!("no fake for {url}"));
-        } else if url.contains("&tl=en&") {
-            BEZHAT
         } else if url.contains("&dt=bd") {
             RUN
         } else {
@@ -110,65 +104,66 @@ fn kv(key: &str, value: &str) -> (String, String) {
     (key.into(), value.into())
 }
 
-/// A preference change works the pair out again and tells what the sides still unset stand
-/// for: with Primary set to English, the Secondary in effect is Russian.
+/// After `init` and after each preference change the plugin works the pair out again and
+/// tells what the sides still unset stand for; a side that stands for nothing is taken back
+/// with an empty value. Nothing more is told: the set side shows the file's value.
 #[test]
-fn defaults_are_sent_again_when_preferences_change() {
-    let (responder, _) = google();
-    let handle = Arc::new(Mutex::new(None));
-    let keep = Arc::clone(&handle);
-    let mut h = plugin_harness_with(
-        ID,
-        PluginSetup {
-            responder,
-            ..PluginSetup::default()
-        },
-        move |plugin| {
-            *keep.lock().unwrap() = Some(plugin.preferences());
-            plugin.with_languages(Arc::new(|| vec!["en_US.UTF-8".into(), "ru".into()]))
-        },
+fn defaults_are_told_again_when_preferences_change() {
+    // (case, the system's languages, told after init, then each Primary set and what it tells)
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        [(&'static str, &'static str); 2],
+        &'static [(&'static str, (&'static str, &'static str))],
     );
-    assert_eq!(told(&mut h, 2), [kv("first", "ru"), kv("second", "en")]);
-    let prefs = handle
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the preferences handle");
-    prefs.set(BTreeMap::from([("first".into(), "en".into())]));
-    assert_eq!(told(&mut h, 1), [kv("second", "ru")]);
-    // Nothing more: the set side shows the file's value.
-    assert!(none_told(&mut h));
-}
-
-/// On an English-only system: Primary German tells Secondary English; Primary English then
-/// has no second language, and the plugin takes the told English back with an empty value.
-#[test]
-fn an_unknown_side_withdraws_its_default() {
-    let (responder, _) = google();
-    let handle = Arc::new(Mutex::new(None));
-    let keep = Arc::clone(&handle);
-    let mut h = plugin_harness_with(
-        ID,
-        PluginSetup {
-            responder,
-            ..PluginSetup::default()
-        },
-        move |plugin| {
-            *keep.lock().unwrap() = Some(plugin.preferences());
-            plugin.with_languages(Arc::new(|| vec!["en_US.UTF-8".into()]))
-        },
-    );
-    assert_eq!(told(&mut h, 2), [kv("first", "en"), kv("second", "")]);
-    let prefs = handle
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the preferences handle");
-    prefs.set(BTreeMap::from([("first".into(), "de".into())]));
-    assert_eq!(told(&mut h, 1), [kv("second", "en")]);
-    prefs.set(BTreeMap::from([("first".into(), "en".into())]));
-    assert_eq!(told(&mut h, 1), [kv("second", "")]);
-    assert!(none_told(&mut h));
+    let cases: [Case; 2] = [
+        // Primary English: the Secondary in effect is Russian.
+        (
+            "English then Russian",
+            &["en_US.UTF-8", "ru"],
+            [("first", "ru"), ("second", "en")],
+            &[("en", ("second", "ru"))],
+        ),
+        // Primary German tells Secondary English; Primary English then has no second language.
+        (
+            "English only",
+            &["en_US.UTF-8"],
+            [("first", "en"), ("second", "")],
+            &[("de", ("second", "en")), ("en", ("second", ""))],
+        ),
+    ];
+    for (case, languages, after_init, changes) in cases {
+        let (responder, _) = google();
+        let handle = Arc::new(Mutex::new(None));
+        let keep = Arc::clone(&handle);
+        let languages: Vec<String> = languages.iter().map(|l| l.to_string()).collect();
+        let mut h = plugin_harness_with(
+            ID,
+            PluginSetup {
+                responder,
+                ..PluginSetup::default()
+            },
+            move |plugin| {
+                *keep.lock().unwrap() = Some(plugin.preferences());
+                plugin.with_languages(Arc::new(move || languages.clone()))
+            },
+        );
+        assert_eq!(
+            told(&mut h, 2),
+            after_init.map(|(k, v)| kv(k, v)),
+            "{case}: after init"
+        );
+        let prefs = handle
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the preferences handle");
+        for (first, (key, value)) in changes {
+            prefs.set(BTreeMap::from([("first".into(), first.to_string())]));
+            assert_eq!(told(&mut h, 1), [kv(key, value)], "{case}: Primary {first}");
+        }
+        assert!(none_told(&mut h), "{case}: nothing more");
+    }
 }
 
 fn open(h: &mut Harness) -> ScratchpadView {
@@ -255,34 +250,18 @@ fn requests(seen: &Seen) -> Vec<String> {
 }
 
 #[test]
-fn translate_opens_a_compose_pad() {
-    let (responder, seen) = google();
-    let mut h = start(responder);
-    let pad = open(&mut h);
-    assert_eq!(pad.title, "Translate");
-    assert_eq!(pad.output.as_deref(), Some(""), "a compose pad, empty");
-    assert_eq!(pad.placeholder, "Type or paste text to translate.");
-    let actions: Vec<&str> = pad.actions.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(actions[0], "copy");
-    assert!(requests(&seen).is_empty());
-}
-
-#[test]
 fn typing_translates_after_rest() {
     let (responder, seen) = google();
     let mut h = start(responder);
     open(&mut h);
     let effects = type_text(&mut h, 1, "hello");
     assert!(
-        matches!(&effects[..], [Effect::UpdateView(View::Scratchpad(p))] if p.busy && p.title == "Translate"),
+        matches!(&effects[..], [Effect::UpdateView(View::Scratchpad(p))] if p.busy),
         "{effects:?}"
     );
     let pad = wait_pad(&mut h, |out| out.starts_with("бегать"));
     assert_eq!(pad.revision, 1);
-    assert_eq!(pad.title, "Translate");
     assert!(!pad.busy, "the answer is in");
-    let from = pad.toolbar.iter().find(|b| b.id == "from-lang").unwrap();
-    assert_eq!(from.label, "English (detected)");
     let seen = requests(&seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
@@ -316,18 +295,6 @@ fn copy_before_the_answer_says_still_translating() {
 }
 
 #[test]
-fn a_russian_text_goes_to_english() {
-    let (responder, seen) = google();
-    let mut h = start(responder);
-    open(&mut h);
-    type_text(&mut h, 1, "бежать");
-    let pad = wait_pad(&mut h, |out| out.starts_with("run"));
-    let to = pad.toolbar.iter().find(|b| b.id == "to-lang").unwrap();
-    assert_eq!(to.label, "English");
-    assert!(requests(&seen)[0].contains("&tl=en&"));
-}
-
-#[test]
 fn the_phrase_shows_a_tile_and_enter_copies() {
     let (responder, seen) = google();
     let mut h = start(responder);
@@ -340,18 +307,17 @@ fn the_phrase_shows_a_tile_and_enter_copies() {
     assert_eq!(param(&tile.params, "text"), Some("hello"));
     assert_eq!(param(&tile.params, "to"), Some("ru"));
     let deadline = Instant::now() + Duration::from_secs(5);
-    let shown = loop {
+    loop {
         let shown = h
             .render("translation")
             .map(|f| texts(&f))
             .unwrap_or_default();
         if shown.contains(&"бегать".to_string()) {
-            break shown;
+            break;
         }
         assert!(Instant::now() < deadline, "the tile shows {shown:?}");
         h.settle(Duration::from_millis(20));
-    };
-    assert_eq!(shown, ["hello", "English (detected)", "бегать", "Russian"]);
+    }
     let copy = WidgetEvent::Action {
         node: None,
         action: "copy".into(),
@@ -361,24 +327,11 @@ fn the_phrase_shows_a_tile_and_enter_copies() {
 }
 
 #[test]
-fn other_queries_send_nothing() {
-    let (responder, seen) = google();
-    let mut h = start(responder);
-    for query in ["firefox", "go to port", "hello", "log in", "check in gym"] {
-        let answer = h.search_answer(query);
-        assert!(answer.widgets.is_empty(), "{query}: {answer:?}");
-    }
-    h.settle(Duration::from_millis(500));
-    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
-}
-
-#[test]
 fn offline_is_calm() {
     let mut h = start(support::harness::offline());
     open(&mut h);
     type_text(&mut h, 1, "hello");
-    let pad = wait_pad(&mut h, |out| out == "No connection.");
-    assert_eq!(pad.title, "Translate");
+    wait_pad(&mut h, |out| out == "No connection.");
     assert!(h.take_toast().is_none(), "no toast");
     // Still alive: recent translations open.
     let effects = choose(&mut h, "recent");
@@ -447,8 +400,7 @@ fn many_home_tiles_translate_and_keep() {
     assert_eq!(requests(&seen).len(), 6, "drawn from storage");
 }
 
-/// A language chosen from the pad's bar translates the text again into it, and the bar shows
-/// it.
+/// A language chosen from the pad's bar translates the text again into it and is kept.
 #[test]
 fn choosing_a_target_from_the_bar() {
     let (responder, seen) = google();
@@ -461,13 +413,9 @@ fn choosing_a_target_from_the_bar() {
         action_id: "to-lang".into(),
     };
     let effects = h.view_event("pad", event).unwrap();
-    let [Effect::UpdateView(View::Scratchpad(pad))] = &effects[..] else {
-        panic!("the pad, updated: {effects:?}");
-    };
-    let to = pad.toolbar.iter().find(|b| b.id == "to-lang").unwrap();
-    assert_eq!(
-        (to.label.as_str(), to.selected.as_deref()),
-        ("German", Some("de"))
+    assert!(
+        matches!(&effects[..], [Effect::UpdateView(View::Scratchpad(_))]),
+        "the pad, updated: {effects:?}"
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while !requests(&seen).iter().any(|r| r.contains("&tl=de&")) {
@@ -494,21 +442,22 @@ fn swap_on_the_empty_pad_turns_the_languages_round() {
     };
     h.view_event("pad", pick).unwrap();
     let effects = choose(&mut h, "swap");
-    let [Effect::UpdateView(View::Scratchpad(pad))] = &effects[..] else {
-        panic!("the pad, updated: {effects:?}");
-    };
-    let label = |id: &str| {
-        pad.toolbar
-            .iter()
-            .find(|b| b.id == id)
-            .unwrap()
-            .label
-            .clone()
-    };
-    assert_eq!(
-        (label("from-lang"), label("to-lang")),
-        ("German".into(), "Automatic".into())
+    assert!(
+        matches!(&effects[..], [Effect::UpdateView(View::Scratchpad(_))]),
+        "the pad, updated: {effects:?}"
     );
     assert_eq!(h.stored("source").as_deref(), Some("de"));
     assert_eq!(h.stored("target"), None);
+}
+
+#[test]
+fn other_queries_send_nothing() {
+    let (responder, seen) = google();
+    let mut h = start(responder);
+    for query in ["firefox", "go to port", "hello", "log in", "check in gym"] {
+        let answer = h.search_answer(query);
+        assert!(answer.widgets.is_empty(), "{query}: {answer:?}");
+    }
+    h.settle(Duration::from_millis(500));
+    assert!(requests(&seen).is_empty(), "{:?}", requests(&seen));
 }

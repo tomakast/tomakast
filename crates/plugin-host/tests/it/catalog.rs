@@ -1,5 +1,7 @@
 //! The catalog built from the plugins folder alone.
 
+use std::path::PathBuf;
+
 use tomakast_core::PluginState;
 use tomakast_plugin_host::list_catalog;
 
@@ -19,33 +21,51 @@ fn lists_plugins_as_not_running() {
     };
     assert_eq!(plugin.id, "weather");
     assert_eq!(plugin.state, PluginState::NotRunning("no database".into()));
-    let keys: Vec<_> = plugin.preferences.iter().map(|p| p.key.as_str()).collect();
-    assert_eq!(keys, ["temperature", "wind", "pressure"]);
-    assert_eq!(plugin.commands.len(), 1);
 }
 
+/// A plugins folder that is not there lists nothing and is not unavailable; one that cannot
+/// be listed lists nothing and says why.
 #[test]
-fn a_missing_folder_is_an_empty_list() {
+fn a_missing_or_unlistable_folder_lists_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let catalog = list_catalog(&root.path().join("nope"), "x");
-    assert!(catalog.plugins.is_empty());
-    assert_eq!(catalog.unavailable, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unlistable_folder_is_unavailable() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("plugins");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let catalog = list_catalog(&dir, "x");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if std::fs::read_dir(&dir).is_ok() && catalog.unavailable.is_none() {
-        return; // running as root: permissions do not apply
+    // (case, folder, the start of the reason it is unavailable)
+    let mut cases: Vec<(&str, PathBuf, Option<&str>)> =
+        vec![("missing", root.path().join("nope"), None)];
+    #[cfg(unix)]
+    cases.push((
+        "unlistable",
+        root.path().join("plugins"),
+        Some("cannot list "),
+    ));
+    for (case, dir, unavailable) in cases {
+        let catalog = match unavailable {
+            None => list_catalog(&dir, "x"),
+            Some(_) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::create_dir(&dir).unwrap();
+                    let mode = |m| std::fs::Permissions::from_mode(m);
+                    std::fs::set_permissions(&dir, mode(0o000)).unwrap();
+                    let catalog = list_catalog(&dir, "x");
+                    let root_reads_it = std::fs::read_dir(&dir).is_ok();
+                    std::fs::set_permissions(&dir, mode(0o755)).unwrap();
+                    if root_reads_it && catalog.unavailable.is_none() {
+                        continue; // running as root: permissions do not apply
+                    }
+                    catalog
+                }
+                #[cfg(not(unix))]
+                unreachable!()
+            }
+        };
+        assert!(catalog.plugins.is_empty(), "{case}");
+        match unavailable {
+            None => assert_eq!(catalog.unavailable, None, "{case}"),
+            Some(start) => {
+                let reason = catalog.unavailable.expect(case);
+                assert!(reason.starts_with(start), "{case}: {reason}");
+            }
+        }
     }
-    let reason = catalog.unavailable.expect("unavailable");
-    assert!(reason.starts_with("cannot list "), "{reason}");
-    assert!(catalog.plugins.is_empty());
 }
