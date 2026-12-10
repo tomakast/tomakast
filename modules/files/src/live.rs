@@ -1153,7 +1153,7 @@ mod tests {
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::fs;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::time::Instant;
     use tempfile::TempDir;
