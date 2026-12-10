@@ -20,42 +20,29 @@ fn location(dir: &tempfile::TempDir) -> SocketLocation {
 }
 
 #[test]
-fn request_roundtrip() {
+fn requests_are_one_line_each_way() {
     let id = ItemId::parse("apps/x.desktop").unwrap();
-    for req in [
-        Request::Toggle,
-        Request::Ping,
-        Request::Quit,
-        Request::Run(id),
-    ] {
-        assert_eq!(Request::decode(&req.encode()).unwrap(), req);
+    // Each request, its line, and whether `encode` writes that line (else only `decode`
+    // reads it).
+    let cases = [
+        (Request::Toggle, "toggle", true),
+        (Request::Ping, "ping", true),
+        (Request::Quit, "quit", true),
+        (Request::Run(id), "run apps/x.desktop", true),
+        (Request::Settings(None), "settings", true),
+        (Request::Settings(None), "settings ", false),
+        (
+            Request::Settings(Some("plugin:weather".into())),
+            "settings plugin:weather",
+            true,
+        ),
+    ];
+    for (request, line, written) in cases {
+        if written {
+            assert_eq!(request.encode(), line, "{line:?}");
+        }
+        assert_eq!(Request::decode(line).unwrap(), request, "{line:?}");
     }
-    assert_eq!(Request::Toggle.encode(), "toggle");
-    assert_eq!(Request::Ping.encode(), "ping");
-    assert_eq!(Request::Quit.encode(), "quit");
-    assert_eq!(
-        Request::Run(ItemId::parse("apps/x.desktop").unwrap()).encode(),
-        "run apps/x.desktop"
-    );
-}
-
-#[test]
-fn settings_request_round_trips() {
-    for req in [
-        Request::Settings(None),
-        Request::Settings(Some("plugin:weather".into())),
-    ] {
-        assert_eq!(Request::decode(&req.encode()).unwrap(), req);
-    }
-    assert_eq!(Request::Settings(None).encode(), "settings");
-    assert_eq!(
-        Request::decode("settings ").unwrap(),
-        Request::Settings(None)
-    );
-    assert_eq!(
-        Request::Settings(Some("plugin:weather".into())).encode(),
-        "settings plugin:weather"
-    );
 }
 
 #[test]

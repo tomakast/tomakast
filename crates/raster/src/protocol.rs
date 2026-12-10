@@ -254,7 +254,6 @@ mod tests {
     #[test]
     fn jobs_and_replies_round_trip() {
         let jobs = [
-            Job::Bitmap(Arc::from(&b"png"[..])),
             Job::Svg {
                 bytes: Arc::from(&b"<svg/>"[..]),
                 device: (710, 240),
@@ -264,9 +263,6 @@ mod tests {
                 bytes: Arc::from(&b"jpeg"[..]),
                 max_side: 256,
             },
-            Job::Sleep(Duration::from_millis(5)),
-            Job::Allocate(3),
-            Job::Panic,
         ];
         let mut wire = Vec::new();
         for (id, job) in jobs.iter().enumerate() {

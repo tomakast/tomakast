@@ -249,39 +249,31 @@ mod linux {
         }
 
         #[test]
-        fn kde_icon_theme_comes_from_the_icons_group_of_kdeglobals() {
-            // `[Icons] Theme=` wins over `kdedefaults/` and over `Theme=` in other groups.
-            assert_eq!(
-                detect_icon_theme(&config_fixture("kde"), &desktops(&["KDE"])),
-                "Papirus-Dark"
-            );
-            // Plasma writes the default only to `kdedefaults/kdeglobals`.
-            assert_eq!(
-                detect_icon_theme(&config_fixture("kde-defaults-only"), &desktops(&["KDE"])),
-                "breeze-dark"
-            );
-            // No theme configured at all: Plasma's built-in default.
-            assert_eq!(
-                detect_icon_theme(&config_fixture("missing"), &desktops(&["KDE"])),
-                "breeze"
-            );
-        }
-
-        #[test]
-        fn other_desktops_use_the_gtk_icon_theme_then_hicolor() {
-            assert_eq!(
-                detect_icon_theme(&config_fixture("gtk"), &desktops(&["GNOME"])),
-                "Papirus"
-            );
-            // kdeglobals is ignored outside KDE.
-            assert_eq!(
-                detect_icon_theme(&config_fixture("kde"), &desktops(&["GNOME"])),
-                "hicolor"
-            );
-            assert_eq!(
-                detect_icon_theme(&config_fixture("missing"), &[]),
-                "hicolor"
-            );
+        fn the_icon_theme_is_kdes_on_kde_else_gtks_then_hicolor() {
+            let cases: [(&str, &str, &[&str], &str); 6] = [
+                // `[Icons] Theme=` wins over `kdedefaults/` and over `Theme=` in other groups.
+                ("the [Icons] group on KDE", "kde", &["KDE"], "Papirus-Dark"),
+                // Plasma writes the default only to `kdedefaults/kdeglobals`.
+                (
+                    "kdedefaults on KDE",
+                    "kde-defaults-only",
+                    &["KDE"],
+                    "breeze-dark",
+                ),
+                // No theme configured at all: Plasma's built-in default.
+                ("nothing configured on KDE", "missing", &["KDE"], "breeze"),
+                ("the GTK theme elsewhere", "gtk", &["GNOME"], "Papirus"),
+                // kdeglobals is ignored outside KDE.
+                ("kdeglobals outside KDE", "kde", &["GNOME"], "hicolor"),
+                ("nothing configured, no desktop", "missing", &[], "hicolor"),
+            ];
+            for (what, fixture, names, theme) in cases {
+                assert_eq!(
+                    detect_icon_theme(&config_fixture(fixture), &desktops(names)),
+                    theme,
+                    "{what}"
+                );
+            }
         }
 
         #[test]

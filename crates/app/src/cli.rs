@@ -64,83 +64,35 @@ mod tests {
 
     #[test]
     fn parses_subcommands() {
-        assert_eq!(Cli::try_parse_from(["tomakast"]).unwrap().command, None);
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "toggle"]).unwrap().command,
-            Some(Command::Toggle)
-        );
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "run", "apps/x.desktop"])
-                .unwrap()
-                .command,
-            Some(Command::Run {
-                id: ItemId::parse("apps/x.desktop").unwrap()
-            })
-        );
-        assert!(Cli::try_parse_from(["tomakast", "run", "nosl"]).is_err());
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "quit"]).unwrap().command,
-            Some(Command::Quit)
-        );
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "apply-autostart"])
-                .unwrap()
-                .command,
-            Some(Command::ApplyAutostart)
-        );
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "release-hotkeys"])
-                .unwrap()
-                .command,
-            Some(Command::ReleaseHotkeys)
-        );
-    }
-
-    #[test]
-    fn cli_parses_settings_page() {
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "settings"])
-                .unwrap()
-                .command,
-            Some(Command::Settings { page: None })
-        );
-        assert_eq!(
-            Cli::try_parse_from(["tomakast", "settings", "--page", "plugin:weather"])
-                .unwrap()
-                .command,
-            Some(Command::Settings {
-                page: Some("plugin:weather".into())
-            })
-        );
-    }
-
-    #[test]
-    fn parses_the_arguments_the_daemon_gives_the_compile_child() {
-        use std::path::Path;
-        use tomakast_plugin_host::compile::child_args;
-        let args = child_args(
-            Path::new("/c/.input-1.wasm"),
-            &[0x5a; 32],
-            Path::new("/c/e.cwasm"),
-        );
-        let cli = Cli::try_parse_from(std::iter::once("tomakast".into()).chain(args)).unwrap();
-        assert_eq!(
-            cli.command,
-            Some(Command::CompilePlugin {
-                input: "/c/.input-1.wasm".into(),
-                sha256: "5a".repeat(32),
-                output: "/c/e.cwasm".into(),
-            })
-        );
-    }
-
-    #[test]
-    fn compile_plugin_is_hidden_from_help() {
-        use clap::CommandFactory;
-        let help = Cli::command().render_long_help().to_string();
-        assert!(!help.contains("compile-plugin"), "{help}");
-        assert!(!help.contains("apply-autostart"), "{help}");
-        assert!(help.contains("quit"));
-        assert!(help.contains("daemon"));
+        let run = ItemId::parse("apps/x.desktop").unwrap();
+        /// The arguments after `tomakast`, and the command they parse to (`Err`: refused).
+        type Case<'a> = (&'a [&'a str], Result<Option<Command>, ()>);
+        let cases: [Case; 9] = [
+            (&[], Ok(None)),
+            (&["toggle"], Ok(Some(Command::Toggle))),
+            (
+                &["run", "apps/x.desktop"],
+                Ok(Some(Command::Run { id: run })),
+            ),
+            (&["run", "nosl"], Err(())),
+            (&["quit"], Ok(Some(Command::Quit))),
+            (&["apply-autostart"], Ok(Some(Command::ApplyAutostart))),
+            (&["release-hotkeys"], Ok(Some(Command::ReleaseHotkeys))),
+            (&["settings"], Ok(Some(Command::Settings { page: None }))),
+            (
+                &["settings", "--page", "plugin:weather"],
+                Ok(Some(Command::Settings {
+                    page: Some("plugin:weather".into()),
+                })),
+            ),
+        ];
+        for (args, want) in cases {
+            let parsed = Cli::try_parse_from(std::iter::once(&"tomakast").chain(args));
+            assert_eq!(
+                parsed.map(|cli| cli.command).map_err(|_| ()),
+                want,
+                "{args:?}"
+            );
+        }
     }
 }

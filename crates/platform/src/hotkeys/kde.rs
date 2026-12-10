@@ -491,23 +491,23 @@ mod tests {
     }
 
     #[test]
-    fn a_combination_held_by_another_app_is_refused_with_its_name() {
-        let holders = [holder("_launch", "Launch", "kitty.desktop", "kitty")];
-        assert_eq!(
-            holders_conflict(&holders, "dev.tomakast.Tomakast"),
-            Some("used by kitty: Launch".to_string())
-        );
-    }
-
-    #[test]
-    fn our_own_actions_are_not_a_conflict() {
-        let holders = [holder(
-            "apps/kitty",
-            "Kitty",
-            "dev.tomakast.Tomakast",
-            "tomakast",
-        )];
-        assert_eq!(holders_conflict(&holders, "dev.tomakast.Tomakast"), None);
+    fn a_combination_another_app_holds_is_a_conflict_named_after_it() {
+        let own = "dev.tomakast.Tomakast";
+        let cases = [
+            (
+                "another app's action",
+                holder("_launch", "Launch", "kitty.desktop", "kitty"),
+                Some("used by kitty: Launch".to_string()),
+            ),
+            (
+                "our own action",
+                holder("apps/kitty", "Kitty", own, "tomakast"),
+                None,
+            ),
+        ];
+        for (what, held, conflict) in cases {
+            assert_eq!(holders_conflict(&[held], own), conflict, "{what}");
+        }
     }
 
     #[test]
@@ -524,21 +524,34 @@ mod tests {
     }
 
     #[test]
-    fn shift_with_a_digit_is_also_registered_as_its_symbol() {
-        // KDE stores shifted symbols without Shift (`Meta++`), so both forms are set.
+    fn keys_of_a_hotkey_are_the_sequences_kde_stores() {
         let ctrl = 0x0400_0000;
         let shift = 0x0200_0000;
-        assert_eq!(
-            keys_of(&Hotkey::parse("ctrl+shift+1").unwrap()).unwrap(),
-            [
-                (vec![ctrl | 0x21, 0, 0, 0],),
-                (vec![ctrl | shift | 0x31, 0, 0, 0],)
-            ]
-        );
-        assert_eq!(
-            keys_of(&Hotkey::parse("ctrl+shift+t").unwrap()).unwrap(),
-            [(vec![ctrl | shift | 0x54, 0, 0, 0],)]
-        );
+        let cases = [
+            // KDE stores shifted symbols without Shift (`Meta++`), so both forms are set.
+            (
+                "shift with a digit, also as its symbol",
+                Hotkey::parse("ctrl+shift+1").unwrap(),
+                vec![
+                    (vec![ctrl | 0x21, 0, 0, 0],),
+                    (vec![ctrl | shift | 0x31, 0, 0, 0],),
+                ],
+            ),
+            (
+                "shift with a letter",
+                Hotkey::parse("ctrl+shift+t").unwrap(),
+                vec![(vec![ctrl | shift | 0x54, 0, 0, 0],)],
+            ),
+            // KDE pads every sequence to four keys, as it stores Plasma's own lone Meta.
+            (
+                "a lone ctrl",
+                Hotkey::parse_leader("Ctrl").unwrap(),
+                vec![(vec![0x0100_0021, 0, 0, 0],)],
+            ),
+        ];
+        for (what, hotkey, keys) in cases {
+            assert_eq!(keys_of(&hotkey), Ok(keys), "{what}");
+        }
     }
 
     #[test]
@@ -559,15 +572,6 @@ mod tests {
         assert_eq!(
             event_of("globalShortcutPressed", "kwin", "leader".into(), own),
             None
-        );
-    }
-
-    #[test]
-    fn keys_of_a_lone_ctrl() {
-        // KDE pads every sequence to four keys, as it stores Plasma's own lone Meta.
-        assert_eq!(
-            keys_of(&Hotkey::parse_leader("Ctrl").unwrap()),
-            Ok(vec![(vec![0x0100_0021, 0, 0, 0],)])
         );
     }
 

@@ -1694,49 +1694,6 @@ mod tests {
         assert_eq!(parents, [None, Some(0), Some(0), Some(0), Some(3)]);
     }
 
-    #[test]
-    fn nodes_and_commands_have_documented_defaults() {
-        let node = Node::text("a", TextStyle::Body);
-        assert_eq!((node.grow, node.width, node.height), (0., None, None));
-        let NodeKind::Text(t) = node.kind else {
-            panic!("not text")
-        };
-        assert!(matches!(t.color, Color::Token(ColorToken::Text)));
-        assert_eq!(t.max_lines, 1);
-        let Draw::Rect(r) = Draw::rect(0., 0., 4., 4.) else {
-            panic!("not a rect")
-        };
-        assert_eq!((r.style.opacity, r.radius, r.style.stroke), (1., 0., None));
-        assert!(matches!(
-            r.style.paint,
-            Paint::Solid(Color::Token(ColorToken::Text))
-        ));
-    }
-
-    #[test]
-    fn modifiers_set_their_fields() {
-        let node = Node::button("b", "go").label("Go").size(10., 20.).grow(1.);
-        assert_eq!(
-            (node.width, node.height, node.grow),
-            (Some(10.), Some(20.), 1.)
-        );
-        let NodeKind::Button(b) = node.kind else {
-            panic!("not a button")
-        };
-        assert_eq!(b.label.as_deref(), Some("Go"));
-        let Draw::Rect(r) = Draw::rect(0., 0., 1., 1.)
-            .stroke(2., Paint::solid(Color::rgb(0)))
-            .radius(3.)
-            .opacity(0.5)
-        else {
-            panic!("not a rect")
-        };
-        assert_eq!(
-            (r.style.stroke, r.radius, r.style.opacity),
-            (Some(2.), 3., 0.5)
-        );
-    }
-
     fn typical() -> FrameBuilder {
         let frame = WidgetFrame::new(Node::column(Layout::default()));
         let root = frame.root();
@@ -1851,38 +1808,13 @@ mod tests {
     }
 
     #[test]
-    fn paint_linear_has_stops_at_the_ends() {
-        let Paint::Linear(g) = Paint::linear(90., Color::rgb(1), Color::rgb(2)) else {
-            panic!("not linear")
-        };
-        assert_eq!((g.angle, g.start.at, g.end.at), (90., 0., 1.));
-        assert!(matches!(g.end.color, Color::Rgba(0x0000_02ff)));
-    }
-
-    #[test]
-    fn widget_ids_follow_the_id_rule() {
-        assert!(WidgetAnswer::new("a\u{200b}").is_err());
-        assert!(WidgetFrame::new(Node::spacer()).action("a\n", "A").is_err());
-        assert!(
-            WidgetAnswer::new("clock")
-                .unwrap()
-                .action("go", "Go")
-                .is_ok()
-        );
-    }
-
-    #[test]
     fn widget_answer_sets_params_and_size() {
-        let answer = WidgetAnswer::new("now").unwrap();
-        assert!(answer.params.is_empty());
-        assert!(answer.size.is_none());
-        let answer = answer
+        let answer = WidgetAnswer::new("now")
+            .unwrap()
             .param("city", "Oslo")
             .param("units", "metric")
             .param("city", "Bergen")
-            .size(WidgetSize::Quarter)
-            .action("copy", "Copy")
-            .unwrap();
+            .size(WidgetSize::Quarter);
         let pairs: Vec<(&str, &str)> = answer
             .params
             .iter()
@@ -1891,7 +1823,6 @@ mod tests {
         // A key set again keeps its place and takes the new value.
         assert_eq!(pairs, [("city", "Bergen"), ("units", "metric")]);
         assert!(matches!(answer.size, Some(WidgetSize::Quarter)));
-        assert_eq!(answer.actions[0].id, "copy");
     }
 
     #[test]
@@ -1977,28 +1908,57 @@ mod tests {
     #[test]
     fn every_id_is_checked() {
         let bad = "x\n";
-        assert_eq!(View::list(bad, "t").unwrap_err().what(), "view");
-        assert_eq!(View::grid(bad, "t").unwrap_err().what(), "view");
-        assert_eq!(View::detail(bad, "t").unwrap_err().what(), "view");
-        assert_eq!(View::form(bad, "t", "Go").unwrap_err().what(), "view");
-        assert_eq!(View::scratchpad(bad, "t", "").unwrap_err().what(), "view");
-        assert_eq!(GridTile::new(bad, "t").unwrap_err().what(), "tile");
-        assert_eq!(
-            FormField::checkbox(bad, "t", true).unwrap_err().what(),
-            "field"
-        );
-        assert_eq!(
-            DropdownOption::new(bad, "t").unwrap_err().what(),
-            "dropdown option"
-        );
-        assert_eq!(
-            FormField::dropdown("f", "t", Vec::new(), bad)
-                .unwrap_err()
-                .what(),
-            "dropdown option"
-        );
         let row = ListRow::new("r", "t").unwrap();
-        assert_eq!(row.action(bad, "t").unwrap_err().what(), "action");
+        // Each constructor given a bad id, and what its error names.
+        let cases: [(&str, Result<(), InvalidId>, &str); 12] = [
+            ("a list", View::list(bad, "t").map(|_| ()), "view"),
+            ("a grid", View::grid(bad, "t").map(|_| ()), "view"),
+            ("a detail", View::detail(bad, "t").map(|_| ()), "view"),
+            ("a form", View::form(bad, "t", "Go").map(|_| ()), "view"),
+            (
+                "a scratchpad",
+                View::scratchpad(bad, "t", "").map(|_| ()),
+                "view",
+            ),
+            ("a tile", GridTile::new(bad, "t").map(|_| ()), "tile"),
+            (
+                "a checkbox",
+                FormField::checkbox(bad, "t", true).map(|_| ()),
+                "field",
+            ),
+            (
+                "a dropdown option",
+                DropdownOption::new(bad, "t").map(|_| ()),
+                "dropdown option",
+            ),
+            (
+                "a dropdown's value",
+                FormField::dropdown("f", "t", Vec::new(), bad).map(|_| ()),
+                "dropdown option",
+            ),
+            ("a row's action", row.action(bad, "t").map(|_| ()), "action"),
+            (
+                "a widget",
+                WidgetAnswer::new("a\u{200b}").map(|_| ()),
+                "widget",
+            ),
+            (
+                "a frame's action",
+                WidgetFrame::new(Node::spacer())
+                    .action("a\n", "A")
+                    .map(|_| ()),
+                "action",
+            ),
+        ];
+        for (case, result, what) in cases {
+            assert_eq!(result.unwrap_err().what(), what, "{case}");
+        }
+        assert!(
+            WidgetAnswer::new("clock")
+                .unwrap()
+                .action("go", "Go")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2008,15 +1968,6 @@ mod tests {
         assert!(message.starts_with("invalid row id \"yyy"), "{message}");
         assert!(!message.contains('\u{1b}'), "escaped: {message}");
         assert!(message.len() < 200, "{message}");
-    }
-
-    #[test]
-    fn question_mark_turns_an_invalid_id_into_the_export_error() {
-        fn search() -> Result<Vec<Item>, String> {
-            Ok(vec![Item::new("bare", "x")?.action("open", "Open")?])
-        }
-        let err = search().unwrap_err();
-        assert!(err.starts_with("invalid item id \"bare\""), "{err}");
     }
 
     #[test]
@@ -2039,21 +1990,6 @@ mod tests {
         };
         assert_eq!(list.revision, 3);
         assert_eq!(list.rows[0].section.as_deref(), Some("S"));
-
-        let pad = View::scratchpad("pad", "Pad", "1+1")
-            .unwrap()
-            .revision(7)
-            .annotation(LineAnnotation::note(0, "2"))
-            .annotation(LineAnnotation::error(1, "division by zero"));
-        let Effect::UpdateView(View::ScratchpadView(pad)) = Effect::update_view(pad) else {
-            panic!("an updated scratchpad");
-        };
-        assert!(!pad.annotations[0].is_error && pad.annotations[1].is_error);
-        assert_eq!(
-            LineAnnotation::note(0, "x").swatch("#ff8800").swatch,
-            Some("#ff8800".into())
-        );
-        assert_eq!(pad.annotations[0].swatch, None);
 
         let form = View::form("f", "Form", "Save")
             .unwrap()

@@ -113,9 +113,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_id_name_and_publicness_of_each_container() {
-        let dir = bundle_with(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+    fn containers_are_read_with_their_name_and_publicness() {
+        let containers = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>NSUbiquitousContainers</key><dict>
 <key>iCloud.b</key><dict>
@@ -123,31 +122,41 @@ mod tests {
 <key>NSUbiquitousContainerIsDocumentScopePublic</key><true/>
 </dict>
 <key>iCloud.a</key><dict/>
-</dict></dict></plist>"#,
-        );
-        assert_eq!(
-            ubiquitous_containers(&dir.path().join("Some.app")),
-            vec![
-                Container {
-                    id: "iCloud.a".into(),
-                    name: None,
-                    public: false
-                },
-                Container {
-                    id: "iCloud.b".into(),
-                    name: Some("Bee".into()),
-                    public: true
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_bundle_without_the_key_or_the_plist_has_none() {
-        let dir = bundle_with(
-            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>A</key><string>b</string></dict></plist>"#,
-        );
-        assert!(ubiquitous_containers(&dir.path().join("Some.app")).is_empty());
-        assert!(ubiquitous_containers(&dir.path().join("Missing.app")).is_empty());
+</dict></dict></plist>"#;
+        let without_the_key = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>A</key><string>b</string></dict></plist>"#;
+        let cases = [
+            (
+                "each container of the key",
+                containers,
+                "Some.app",
+                vec![
+                    Container {
+                        id: "iCloud.a".into(),
+                        name: None,
+                        public: false,
+                    },
+                    Container {
+                        id: "iCloud.b".into(),
+                        name: Some("Bee".into()),
+                        public: true,
+                    },
+                ],
+            ),
+            (
+                "a plist without the key",
+                without_the_key,
+                "Some.app",
+                vec![],
+            ),
+            ("no plist", without_the_key, "Missing.app", vec![]),
+        ];
+        for (what, plist, bundle, want) in cases {
+            let dir = bundle_with(plist);
+            assert_eq!(
+                ubiquitous_containers(&dir.path().join(bundle)),
+                want,
+                "{what}"
+            );
+        }
     }
 }

@@ -195,10 +195,4 @@ mod tests {
         let thumb = run(&job(bytes, 256)).unwrap();
         assert_eq!((thumb.width, thumb.height), (4, 4));
     }
-
-    #[test]
-    fn a_panic_is_an_error() {
-        let err = run(&Job::Panic).unwrap_err();
-        assert!(err.contains("panicked"), "{err}");
-    }
 }

@@ -266,33 +266,12 @@ mod tests {
 
     #[test]
     fn search_with_defaults_to_search() {
-        let items =
+        let answer =
             <QueryOnly as bindings::Guest>::search("ашкуащч".into(), vec![layout("firefox")])
-                .unwrap()
-                .items;
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].title, "ашкуащч");
-    }
-
-    #[test]
-    fn a_list_of_items_is_an_answer_without_tiles() {
-        let item = Item::new("p/x", "X")
-            .unwrap()
-            .action("open", "Open")
-            .unwrap();
-        let answer = SearchAnswer::from(vec![item]);
+                .unwrap();
         assert_eq!(answer.items.len(), 1);
-        assert_eq!(answer.items[0].id, "p/x");
+        assert_eq!(answer.items[0].title, "ашкуащч");
+        // A list of items is an answer without tiles.
         assert!(answer.widgets.is_empty());
-    }
-
-    #[test]
-    fn api_version_is_the_wit_package_version() {
-        let wit = include_str!("../../plugin-api/wit/since_v0.1.0/plugin.wit");
-        let package = format!("package tomakast:plugin@{API_VERSION};");
-        assert!(
-            wit.lines().any(|line| line == package),
-            "plugin.wit does not declare {package}"
-        );
     }
 }

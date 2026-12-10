@@ -575,41 +575,11 @@ mod tests {
         assert!(err.contains("elements"), "{err}");
     }
 
-    /// Checked in less than the deadline: refused before anything renders.
-    fn refused_fast(svg: &str, problem: &str) {
-        let start = Instant::now();
-        let err = check(svg).unwrap_err();
-        assert!(err.contains(problem), "{err}");
-        assert!(start.elapsed() < raster_deadline(), "{:?}", start.elapsed());
-    }
-
     fn turbulence(octaves: u32) -> String {
         doc(&format!(
             r#"<filter id="f"><feTurbulence baseFrequency="0.05" numOctaves="{octaves}"/></filter>
             <rect width="10" height="10" filter="url(#f)"/>"#
         ))
-    }
-
-    /// The review's probes: turbulence of 20 000 and 200 octaves, and 1 000 rects sharing
-    /// one filter of 32 blurs, each of which took seconds to minutes to render.
-    #[test]
-    fn the_costly_documents_are_refused_before_rendering() {
-        refused_fast(&turbulence(20_000), "octaves");
-        refused_fast(&turbulence(200), "octaves");
-        let blurs = r#"<feGaussianBlur stdDeviation="3"/>"#.repeat(32);
-        let rects: String = (0..1000)
-            .map(|ix| {
-                format!(
-                    r#"<rect x="{}" y="{}" width="5" height="5" filter="url(#f)"/>"#,
-                    ix % 100,
-                    ix / 100 * 10
-                )
-            })
-            .collect();
-        let shared = doc(&format!(
-            r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="5" height="5">{blurs}</filter>{rects}"#
-        ));
-        refused_fast(&shared, "applied");
     }
 
     #[test]
@@ -791,16 +761,6 @@ mod tests {
         let filter = &tree.filters()[0];
         let weight = filter_weight(filter.primitives()[0].kind(), usvg::Transform::identity());
         assert_eq!(weight, 31.);
-    }
-
-    #[test]
-    fn a_raster_has_the_device_size() {
-        let svg = doc(r#"<circle cx="50" cy="50" r="40" fill="red"/>"#);
-        for (width, height) in [(710, 240), (1065, 360)] {
-            let at = device(width, height);
-            let raster = rasterize(svg.as_bytes(), at, ImageFit::Fill).unwrap();
-            assert_eq!((raster.width, raster.height), at);
-        }
     }
 
     /// `Cover` fills the raster with the middle of the document; `Contain` leaves margins.

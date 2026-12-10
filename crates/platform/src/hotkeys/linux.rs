@@ -282,50 +282,59 @@ mod tests {
     }
 
     #[test]
-    fn a_press_older_than_a_delivered_release_is_dropped() {
-        let ms = Duration::from_millis;
-        let mut order = Releases::default();
-        assert!(order.keep(Signal::Deactivated, "leader", ms(20)));
-        assert!(!order.keep(Signal::Activated, "leader", ms(10)));
-        // Other shortcuts are not affected.
-        assert!(order.keep(Signal::Activated, "apps/kitty", ms(10)));
-    }
-
-    #[test]
-    fn a_press_stamped_as_its_release_is_kept() {
-        let ms = Duration::from_millis;
-        let mut order = Releases::default();
-        assert!(order.keep(Signal::Deactivated, "leader", ms(20)));
-        assert!(order.keep(Signal::Activated, "leader", ms(20)));
-    }
-
-    #[test]
-    fn a_portal_without_timestamps_loses_no_press() {
-        let zero = Duration::ZERO;
-        let mut order = Releases::default();
-        for signal in [
-            Signal::Activated,
-            Signal::Deactivated,
-            Signal::Activated,
-            Signal::Deactivated,
-        ] {
-            assert!(order.keep(signal, "leader", zero));
+    fn a_press_older_than_a_delivered_release_is_dropped_and_the_rest_kept() {
+        use super::Signal::{Activated as Press, Deactivated as Release};
+        /// A signal of a shortcut, its time in ms (0: the portal gave none), and whether it
+        /// is kept.
+        type Step = (Signal, &'static str, u64, bool);
+        let cases: [(&str, &[Step]); 4] = [
+            (
+                "a press older than a delivered release",
+                &[
+                    (Release, "leader", 20, true),
+                    (Press, "leader", 10, false),
+                    // Other shortcuts are not affected.
+                    (Press, "apps/kitty", 10, true),
+                ],
+            ),
+            (
+                "a press stamped as its release",
+                &[(Release, "leader", 20, true), (Press, "leader", 20, true)],
+            ),
+            (
+                "a portal without timestamps",
+                &[
+                    (Press, "leader", 0, true),
+                    (Release, "leader", 0, true),
+                    (Press, "leader", 0, true),
+                    (Release, "leader", 0, true),
+                    // An unknown time is kept even after a stamped release.
+                    (Release, "leader", 20, true),
+                    (Press, "leader", 0, true),
+                ],
+            ),
+            (
+                "presses and releases in order",
+                &[
+                    (Press, "leader", 10, true),
+                    (Release, "leader", 20, true),
+                    (Press, "leader", 30, true),
+                    // A release older than a delivered press stays.
+                    (Release, "leader", 25, true),
+                    (Release, "leader", 40, true),
+                ],
+            ),
+        ];
+        for (what, steps) in cases {
+            let mut order = Releases::default();
+            for (ix, &(signal, id, ms, kept)) in steps.iter().enumerate() {
+                assert_eq!(
+                    order.keep(signal, id, Duration::from_millis(ms)),
+                    kept,
+                    "{what}: step {ix}"
+                );
+            }
         }
-        // An unknown time is kept even after a stamped release.
-        assert!(order.keep(Signal::Deactivated, "leader", Duration::from_millis(20)));
-        assert!(order.keep(Signal::Activated, "leader", zero));
-    }
-
-    #[test]
-    fn presses_and_releases_in_order_are_kept() {
-        let ms = Duration::from_millis;
-        let mut order = Releases::default();
-        assert!(order.keep(Signal::Activated, "leader", ms(10)));
-        assert!(order.keep(Signal::Deactivated, "leader", ms(20)));
-        assert!(order.keep(Signal::Activated, "leader", ms(30)));
-        // A release older than a delivered press stays.
-        assert!(order.keep(Signal::Deactivated, "leader", ms(25)));
-        assert!(order.keep(Signal::Deactivated, "leader", ms(40)));
     }
 
     #[test]

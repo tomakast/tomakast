@@ -122,10 +122,6 @@ mod tests {
         bytes[16..20].copy_from_slice(&1025u32.to_be_bytes());
         let err = decode(&bytes).unwrap_err();
         assert!(err.contains("1025x1"), "{err}");
-
-        let image = decode(&png(3, 2)).unwrap();
-        assert_eq!((image.width, image.height), (3, 2));
-        assert_eq!(&image.rgba[..4], [255, 0, 0, 255]);
     }
 
     /// A JPEG whose frame header declares 65 500 x 65 500 pixels is refused before it

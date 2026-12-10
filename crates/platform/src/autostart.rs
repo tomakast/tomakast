@@ -415,63 +415,95 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_that_reaches_its_target_runs_the_service() {
+    fn the_plan_picks_the_backend_and_its_steps() {
+        use Probe::*;
         use Step::*;
-        assert_eq!(
-            plan(Probe::SessionTarget, true, Some(true)),
-            (Backend::Systemd, vec![WriteUnit, Enable, RemoveXdg])
+        /// What is planned: probe, graphical, enabled, the backend and its steps.
+        type Case = (
+            &'static str,
+            Probe,
+            bool,
+            Option<bool>,
+            (Backend, Vec<Step>),
         );
-        assert_eq!(
-            plan(Probe::SessionTarget, true, Some(false)),
-            (Backend::Systemd, vec![WriteUnit, Disable, RemoveXdg])
-        );
-    }
-
-    #[test]
-    fn a_broken_config_still_writes_the_unit_and_leaves_the_rest() {
-        assert_eq!(
-            plan(Probe::SessionTarget, true, None),
-            (Backend::Systemd, vec![Step::WriteUnit])
-        );
-        assert_eq!(
-            plan(Probe::NoSessionTarget, true, None),
-            (Backend::Xdg, vec![Step::WriteUnit])
-        );
-        assert_eq!(
-            plan(Probe::NoUserManager, true, None),
-            (Backend::Xdg, vec![])
-        );
-    }
-
-    #[test]
-    fn without_systemd_the_xdg_entry_is_used() {
-        assert_eq!(
-            plan(Probe::NoUserManager, true, Some(true)),
-            (Backend::Xdg, vec![Step::WriteXdg])
-        );
-        assert_eq!(
-            plan(Probe::NoUserManager, false, Some(false)),
-            (Backend::Xdg, vec![Step::RemoveXdg])
-        );
-    }
-
-    #[test]
-    fn a_graphical_session_without_the_target_falls_back_to_xdg() {
-        use Step::*;
-        // The unit would never start at login there: it stays written, but disabled.
-        assert_eq!(
-            plan(Probe::NoSessionTarget, true, Some(true)),
-            (Backend::Xdg, vec![WriteUnit, Disable, WriteXdg])
-        );
-        assert_eq!(
-            plan(Probe::NoSessionTarget, true, Some(false)),
-            (Backend::Xdg, vec![WriteUnit, Disable, RemoveXdg])
-        );
-        // From a text console the target says nothing about the desktop.
-        assert_eq!(
-            plan(Probe::NoSessionTarget, false, Some(true)),
-            (Backend::Systemd, vec![WriteUnit, Enable, RemoveXdg])
-        );
+        let cases: [Case; 10] = [
+            (
+                "a session that reaches its target, on",
+                SessionTarget,
+                true,
+                Some(true),
+                (Backend::Systemd, vec![WriteUnit, Enable, RemoveXdg]),
+            ),
+            (
+                "a session that reaches its target, off",
+                SessionTarget,
+                true,
+                Some(false),
+                (Backend::Systemd, vec![WriteUnit, Disable, RemoveXdg]),
+            ),
+            // A broken config still writes the unit and leaves the rest.
+            (
+                "a broken config, with the target",
+                SessionTarget,
+                true,
+                None,
+                (Backend::Systemd, vec![WriteUnit]),
+            ),
+            (
+                "a broken config, without the target",
+                NoSessionTarget,
+                true,
+                None,
+                (Backend::Xdg, vec![WriteUnit]),
+            ),
+            (
+                "a broken config, without systemd",
+                NoUserManager,
+                true,
+                None,
+                (Backend::Xdg, vec![]),
+            ),
+            (
+                "without systemd, on",
+                NoUserManager,
+                true,
+                Some(true),
+                (Backend::Xdg, vec![WriteXdg]),
+            ),
+            (
+                "without systemd, off",
+                NoUserManager,
+                false,
+                Some(false),
+                (Backend::Xdg, vec![RemoveXdg]),
+            ),
+            // The unit would never start at login there: it stays written, but disabled.
+            (
+                "a graphical session without the target, on",
+                NoSessionTarget,
+                true,
+                Some(true),
+                (Backend::Xdg, vec![WriteUnit, Disable, WriteXdg]),
+            ),
+            (
+                "a graphical session without the target, off",
+                NoSessionTarget,
+                true,
+                Some(false),
+                (Backend::Xdg, vec![WriteUnit, Disable, RemoveXdg]),
+            ),
+            // From a text console the target says nothing about the desktop.
+            (
+                "a text console without the target, on",
+                NoSessionTarget,
+                false,
+                Some(true),
+                (Backend::Systemd, vec![WriteUnit, Enable, RemoveXdg]),
+            ),
+        ];
+        for (what, probe, graphical, enabled, want) in cases {
+            assert_eq!(plan(probe, graphical, enabled), want, "{what}");
+        }
     }
 
     #[test]

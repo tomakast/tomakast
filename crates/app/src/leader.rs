@@ -298,22 +298,6 @@ mod tests {
         assert!(s.driver.timer.is_none());
     }
 
-    #[gpui_kit::test]
-    fn a_tick_after_five_seconds_closes(cx: &mut TestAppContext) {
-        let mut s = Setup::new(cx, "f12", LeaderMode::Hold);
-        s.input(cx, LeaderInput::Pressed, NOW);
-        assert!(s.driver.timer.is_some());
-        s.input(
-            cx,
-            LeaderInput::Tick,
-            SAFETY_CLOSE - Duration::from_millis(1),
-        );
-        assert_eq!(s.window.closes(), 0);
-        s.input(cx, LeaderInput::Tick, SAFETY_CLOSE);
-        assert_eq!(s.window.closes(), 1);
-        assert!(s.driver.timer.is_none());
-    }
-
     /// The driver as the daemon holds it: a global, so its own timer can reach it.
     fn global_driver(cx: &mut TestAppContext, mode: LeaderMode) -> (FakeWindow, Instant) {
         let window = FakeWindow::default();
@@ -401,32 +385,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn reconfigure_while_open_closes(cx: &mut TestAppContext) {
-        let mut s = Setup::new(cx, "f12", LeaderMode::Hold);
-        s.input(cx, LeaderInput::Pressed, NOW);
-        cx.update(|cx| {
-            s.driver
-                .configure(Some(leader("f12")), LeaderMode::Tap, vec![], cx)
-        });
-        assert_eq!(s.window.closes(), 1);
-        assert!(s.driver.timer.is_none());
-        // Closed: the next press opens again, in the new mode.
-        s.input(cx, LeaderInput::Pressed, Duration::from_secs(1));
-        assert_eq!(s.window.opens(), 2);
-        s.input(cx, LeaderInput::Released, Duration::from_secs(1));
-        assert_eq!(s.window.closes(), 1);
-    }
-
-    #[gpui_kit::test]
-    fn another_leader_while_open_closes(cx: &mut TestAppContext) {
-        let mut s = Setup::new(cx, "f12", LeaderMode::Hold);
-        s.input(cx, LeaderInput::Pressed, NOW);
-        cx.update(|cx| {
-            s.driver
-                .configure(Some(leader("f11")), LeaderMode::Hold, vec![], cx)
-        });
-        assert_eq!(s.window.closes(), 1);
-        assert_eq!(s.driver.leader(), Some(&leader("f11")));
+    fn a_new_leader_or_mode_closes_an_open_window(cx: &mut TestAppContext) {
+        // The new leader and mode; the closes after the next press and release.
+        let cases = [
+            // Tap mode: the release leaves the window open.
+            ("another mode", "f12", LeaderMode::Tap, 1),
+            ("another leader", "f11", LeaderMode::Hold, 2),
+        ];
+        for (what, key, mode, closes) in cases {
+            let mut s = Setup::new(cx, "f12", LeaderMode::Hold);
+            s.input(cx, LeaderInput::Pressed, NOW);
+            cx.update(|cx| s.driver.configure(Some(leader(key)), mode, vec![], cx));
+            assert_eq!(s.window.closes(), 1, "{what}");
+            assert!(s.driver.timer.is_none(), "{what}");
+            assert_eq!(s.driver.leader(), Some(&leader(key)), "{what}");
+            // Closed: the next press opens again, in the new mode.
+            s.input(cx, LeaderInput::Pressed, Duration::from_secs(1));
+            assert_eq!(s.window.opens(), 2, "{what}");
+            s.input(cx, LeaderInput::Released, Duration::from_secs(1));
+            assert_eq!(s.window.closes(), closes, "{what}");
+        }
     }
 
     #[gpui_kit::test]
@@ -451,29 +429,38 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_modifier_leader_in_hold_mode_opens_nothing(cx: &mut TestAppContext) {
-        // Its `Leader+…` hotkeys are system hotkeys of their own: no window takes part.
-        let mut s = Setup::new(cx, "ctrl", LeaderMode::Hold);
-        s.input(cx, LeaderInput::Pressed, NOW);
-        s.key(cx, "leader+f", Duration::from_millis(100));
-        assert_eq!(s.window.opens(), 0);
-        assert!(s.ran().is_empty());
-        assert!(s.driver.timer.is_none());
-    }
-
-    #[gpui_kit::test]
-    fn a_modifier_leader_in_tap_mode_opens_the_window(cx: &mut TestAppContext) {
-        let mut s = Setup::new(cx, "ctrl", LeaderMode::Tap);
-        s.input(cx, LeaderInput::Pressed, NOW);
-        assert_eq!(s.window.opens(), 1);
-    }
-
-    #[gpui_kit::test]
-    fn no_leader_opens_nothing(cx: &mut TestAppContext) {
-        let mut s = Setup::new(cx, "f12", LeaderMode::Hold);
-        cx.update(|cx| s.driver.configure(None, LeaderMode::Hold, vec![], cx));
-        s.input(cx, LeaderInput::Pressed, NOW);
-        assert_eq!(s.window.opens(), 0);
+    fn a_press_opens_the_window_unless_the_leader_takes_none(cx: &mut TestAppContext) {
+        // The leader (`None`: none set), the mode, and whether a press opens the window.
+        let cases = [
+            // Its `Leader+…` hotkeys are system hotkeys of their own: no window takes part.
+            (
+                "a modifier leader in hold mode",
+                Some("ctrl"),
+                LeaderMode::Hold,
+                false,
+            ),
+            (
+                "a modifier leader in tap mode",
+                Some("ctrl"),
+                LeaderMode::Tap,
+                true,
+            ),
+            ("no leader", None, LeaderMode::Hold, false),
+        ];
+        for (what, key, mode, opens) in cases {
+            let mut s = Setup::new(cx, key.unwrap_or("f12"), mode);
+            if key.is_none() {
+                cx.update(|cx| s.driver.configure(None, mode, vec![], cx));
+            }
+            s.input(cx, LeaderInput::Pressed, NOW);
+            assert_eq!(s.window.opens(), u32::from(opens), "{what}");
+            if !opens {
+                s.key(cx, "leader+f", Duration::from_millis(100));
+                assert_eq!(s.window.opens(), 0, "{what}");
+                assert!(s.ran().is_empty(), "{what}");
+                assert!(s.driver.timer.is_none(), "{what}");
+            }
+        }
     }
 
     #[test]
