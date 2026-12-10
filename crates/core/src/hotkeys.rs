@@ -924,6 +924,12 @@ mod tests {
             system_form(&hk("leader+f"), &ks(Some("F12"), LeaderMode::Hold)),
             None
         );
+        // Without a leader, too.
+        assert!(!same_keys(
+            &hk("leader+f"),
+            &hk("ctrl+f"),
+            &ks(None, LeaderMode::Hold)
+        ));
     }
 
     #[test]
@@ -1024,6 +1030,22 @@ mod tests {
         );
         s.leader_mode = LeaderMode::Tap;
         assert_eq!(item_hotkeys(&s).0.len(), 2);
+    }
+
+    #[test]
+    fn the_keyspace_of_settings() {
+        let s = Settings::parse(
+            "[launcher]\nhotkey = \"Super+Space\"\nleader = \"Ctrl\"\nleader_mode = \"tap\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Keyspace::of(&s),
+            Keyspace {
+                launcher: hk("super+space"),
+                leader: Some(Hotkey::parse_leader("Ctrl").unwrap()),
+                mode: LeaderMode::Tap,
+            }
+        );
     }
 
     #[test]

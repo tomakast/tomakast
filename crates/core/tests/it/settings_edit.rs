@@ -108,13 +108,28 @@ fn a_comment_above_a_changed_entry_stays() {
     assert!(out.contains("# terminals"), "{out}");
 }
 
+/// Clearing an item's only hotkey removes its entry and keeps the `[hotkeys]` table, with the
+/// comment above the entry if there was one; the result takes a hotkey again.
 #[test]
 fn a_kept_comment_still_parses() {
-    let text =
-        "[hotkeys]\n# mine\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n\n[launcher]\nautostart = true\n";
-    let out = set_item_hotkey(text, &kitty(), None).unwrap();
-    assert_eq!(out, "[hotkeys]\n# mine\n\n[launcher]\nautostart = true\n");
-    assert!(set_item_hotkey(&out, &kitty(), Some(&hk("ctrl+alt+t"))).is_ok());
+    let cases = [
+        (
+            "[hotkeys]\n# mine\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n\n[launcher]\nautostart = true\n",
+            "[hotkeys]\n# mine\n\n[launcher]\nautostart = true\n",
+        ),
+        (
+            "[hotkeys]\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n",
+            "[hotkeys]\n",
+        ),
+    ];
+    for (text, cleared) in cases {
+        let out = set_item_hotkey(text, &kitty(), None).unwrap();
+        assert_eq!(out, cleared, "{text:?}");
+        assert!(
+            set_item_hotkey(&out, &kitty(), Some(&hk("ctrl+alt+t"))).is_ok(),
+            "{text:?}"
+        );
+    }
 }
 
 // --- set_key and the plugin tables ---

@@ -375,6 +375,8 @@ fn invalid_item_ids_are_dropped() {
         item("fake", "ok", "Valid"),
         item("fake", "b\nc", "Newline"),
         item("fake", "tab\tid", "Control"),
+        // Another provider's item.
+        item("other", "x", "Foreign"),
         Item {
             id: ItemId::parse(&long).unwrap(),
             ..item("fake", "x", "Long")

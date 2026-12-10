@@ -1,5 +1,5 @@
 use tomakast_core::store::Store;
-use tomakast_core::{ItemId, LocalNow, UsageRecord};
+use tomakast_core::{HistoryEntry, ItemId, LocalNow, UsageRecord};
 
 fn record(query: &str, unix: i64) -> UsageRecord {
     UsageRecord::new(
@@ -24,17 +24,29 @@ fn load_usage_filters_by_since() {
     );
 }
 
+/// Usage and the query history, with their times and ids, are read back from the file.
 #[test]
 fn file_store_persists_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tomakast.db");
     let r = record("x", 500);
-    {
+    let query = {
         let store = Store::open(&path).unwrap();
         store.record_usage(&r).unwrap();
-    }
+        store.upsert_query(&id(), "aa", 5).unwrap()
+    };
     let store = Store::open(&path).unwrap();
     assert_eq!(store.load_usage(0).unwrap(), vec![r]);
+    assert_eq!(
+        store.load_query_history(1000).unwrap(),
+        vec![HistoryEntry {
+            id: query.clone(),
+            query: "aa".to_owned(),
+            at_unix: 5
+        }]
+    );
+    // The query used again, under a new id, keeps the one it has.
+    assert_eq!(store.upsert_query(&id(), "aa", 6).unwrap(), query);
 }
 
 #[test]

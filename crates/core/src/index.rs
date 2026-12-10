@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// A provider indexing the same items again (each refresh of the applications) changes
-    /// nothing, the generation neither; any difference in one of them does.
+    /// nothing, the generation neither; any difference in one of them does, down to no items.
     #[test]
     fn the_same_items_again_keep_the_generation() {
         let mut index = Index::new();
@@ -424,7 +424,9 @@ mod tests {
                 titled("apps", "t", "Terminal"),
             ]
         };
+        let empty = index.generation();
         index.replace_provider("apps", items());
+        assert_ne!(index.generation(), empty, "the first items");
         index.replace_provider("demo", vec![titled("demo", "d", "Demo")]);
         let before = index.generation();
         let mut reversed = items();
@@ -444,6 +446,9 @@ mod tests {
         let before = index.generation();
         index.replace_provider("apps", vec![titled("apps", "f", "Firefox")]);
         assert_ne!(index.generation(), before, "one item fewer");
+        let before = index.generation();
+        index.replace_provider("apps", vec![]);
+        assert_ne!(index.generation(), before, "no items left");
     }
 
     #[test]

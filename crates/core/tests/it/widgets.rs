@@ -228,6 +228,14 @@ fn core_with_home(m: impl Module, home: Vec<HomeEntry>) -> Core {
 }
 
 /// Waits until `done` holds; fails the test after 5 s.
+#[test]
+fn widget_decl_of_builtin() {
+    let core = core_with(module());
+    assert_eq!(core.widget_decl(&wkey("fake/w")), Some(decl("w")));
+    assert_eq!(core.widget_decl(&wkey("fake/nope")), None);
+    assert_eq!(core.widget_decl(&wkey("other/w")), None);
+}
+
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
@@ -783,6 +791,19 @@ fn with_picture(_: &str, _: &WidgetContext) -> anyhow::Result<Frame> {
     let mut frame = frame("pic");
     frame.images.push(image("pic", &[7]));
     Ok(frame)
+}
+
+#[test]
+fn a_frames_images_are_stored() {
+    let mut core = core_with(module().with_render(with_picture));
+
+    render_and_apply(&mut core, Instant::now());
+
+    assert_eq!(
+        core.widget_image("fake", "pic"),
+        Some((1, image("pic", &[7])))
+    );
+    assert_eq!(core.widget_frame(&key()).as_deref(), Some(&frame("pic")));
 }
 
 fn redraw_and_toast(_: &str, _: &Params, _: WidgetEvent) -> anyhow::Result<Vec<Effect>> {
@@ -1523,6 +1544,7 @@ fn a_shown_tile_is_rendered_with_its_visibility() {
     assert_eq!(ctx.focused.as_deref(), Some("b"));
     assert_eq!(ctx.pointer, Some(pointer));
     assert_eq!((ctx.width, ctx.height), (355., 120.));
+    assert_eq!(ctx.scale, 2.);
     assert_eq!(ctx.query, None);
     assert!(ctx.params.is_empty());
 }
