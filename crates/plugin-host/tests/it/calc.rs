@@ -1512,6 +1512,25 @@ fn gated_rates(open: Arc<AtomicBool>) -> (Responder, Seen) {
     (responder, seen)
 }
 
+/// A responder that gives every request the same answer.
+fn answering(status: u16, body: &'static str) -> Responder {
+    Arc::new(move |_: &str, _: &str| Ok((status, body.into())))
+}
+
+/// The two good answers, padded with spaces (still valid JSON) to just over the 8 KiB calc
+/// reads of an answer.
+fn oversized() -> Responder {
+    let pad = |body: &str| format!("{body:<width$}", width = 8 * KIB + 1).into_bytes();
+    Arc::new(move |_: &str, url: &str| {
+        let body = if url == FIAT_URL {
+            FIAT_BODY
+        } else {
+            CRYPTO_BODY
+        };
+        Ok((200, pad(body)))
+    })
+}
+
 /// Calc over `seed`, its requests answered by `responder`.
 fn served(seed: &[(&str, String)], responder: Responder) -> Harness {
     let seed = seed
@@ -1591,6 +1610,30 @@ fn init_fetches_rates_and_search_uses_them() {
     );
     calc.settle(Duration::from_millis(20));
     assert!(calc.unsolicited.is_empty(), "{:?}", calc.unsolicited);
+}
+
+#[test]
+fn bad_rate_answers_store_nothing() {
+    for (name, responder) in [
+        ("offline", offline()),
+        ("status 500", answering(500, FIAT_BODY)),
+        ("html", answering(200, "<html>")),
+        ("error", answering(200, r#"{"result":"error"}"#)),
+        ("empty", answering(200, "{}")),
+        ("over 8 KiB", oversized()),
+    ] {
+        let mut calc = served(&[], responder);
+        calc.settle(Duration::from_millis(300));
+        assert_eq!(calc.get("rates:fiat"), None, "{name}");
+        assert_eq!(calc.get("rates:crypto"), None, "{name}");
+        assert!(calc.answers("100 usd in rub").is_empty(), "{name}");
+        assert_eq!(calc.answers("2+2")[0].result, "4", "{name}");
+        assert!(
+            calc.unsolicited.is_empty(),
+            "{name}: {:?}",
+            calc.unsolicited
+        );
+    }
 }
 
 #[test]

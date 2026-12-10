@@ -355,6 +355,27 @@ fn a_preference_default_reaches_the_manager_for_declared_keys_only() {
     assert!(h.take_toast().is_none());
 }
 
+/// `locale.languages` answers the source's languages cleaned to codes, read on every call.
+#[test]
+fn kitchen_sink_reads_the_languages() {
+    let langs = |h: &mut Harness| {
+        metadata(&h.run("kitchen-sink/indexed", "tz").unwrap())["languages"].clone()
+    };
+    let source = Arc::new(Mutex::new(vec![
+        "en_US.UTF-8".to_string(),
+        "ru".to_string(),
+    ]));
+    let read = Arc::clone(&source);
+    let mut h = harness_built(
+        |_| {},
+        BTreeMap::new(),
+        move |plugin| plugin.with_languages(Arc::new(move || read.lock().unwrap().clone())),
+    );
+    assert_eq!(langs(&mut h), "en,ru");
+    *source.lock().unwrap() = vec!["de_DE".into(), "C".into(), "de".into()];
+    assert_eq!(langs(&mut h), "de");
+}
+
 /// `locale.local-time-zone` answers what the zone source says, read on every call, and `UTC`
 /// when it cannot tell. The harness pins the source to "cannot tell".
 #[test]
