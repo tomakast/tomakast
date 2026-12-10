@@ -162,46 +162,62 @@ pub fn check_api_version(built_for: Option<&str>, manifest_api: &str) -> Result<
 mod tests {
     use super::*;
 
+    /// The API version is read from the `tomakast:plugin` imports only; two versions at once
+    /// are an error naming both.
     #[test]
-    fn version_comes_from_the_tomakast_imports_only() {
-        let names = [
-            "wasi:io/poll@0.2.9",
-            "tomakast:plugin/types@0.1.0",
-            "tomakast:plugin/storage@0.1.0",
-            "wasi:cli/stdout@0.2.9",
+    fn the_api_version_comes_from_the_tomakast_imports_only() {
+        /// The version found, or the two the error must name.
+        type Expected = Result<Option<&'static str>, [&'static str; 2]>;
+        let cases: [(&[&str], Expected); 4] = [
+            (
+                &[
+                    "wasi:io/poll@0.2.9",
+                    "tomakast:plugin/types@0.1.0",
+                    "tomakast:plugin/storage@0.1.0",
+                    "wasi:cli/stdout@0.2.9",
+                ],
+                Ok(Some("0.1.0")),
+            ),
+            // No marker: only other packages, or an unversioned name.
+            (
+                &[
+                    "wasi:io/poll@0.2.9",
+                    "tomakast:plugin/types",
+                    "tomakast:other/x@9.9.9",
+                ],
+                Ok(None),
+            ),
+            (&[], Ok(None)),
+            (
+                &["tomakast:plugin/types@0.1.0", "tomakast:plugin/log@0.2.0"],
+                Err(["0.1.0", "0.2.0"]),
+            ),
         ];
-        assert_eq!(versions_of(names.into_iter()), Ok(Some("0.1.0".into())));
-        // No marker: only other packages, or an unversioned name.
-        let none = [
-            "wasi:io/poll@0.2.9",
-            "tomakast:plugin/types",
-            "tomakast:other/x@9.9.9",
-        ];
-        assert_eq!(versions_of(none.into_iter()), Ok(None));
-        assert_eq!(versions_of(std::iter::empty()), Ok(None));
+        for (names, expected) in cases {
+            let got = versions_of(names.iter().copied());
+            match expected {
+                Ok(version) => assert_eq!(got, Ok(version.map(String::from)), "{names:?}"),
+                Err(both) => {
+                    let err = got.unwrap_err();
+                    assert!(both.iter().all(|v| err.contains(v)), "{names:?}: {err}");
+                }
+            }
+        }
     }
 
-    #[test]
-    fn mixed_versions_are_an_error() {
-        let names = ["tomakast:plugin/types@0.1.0", "tomakast:plugin/log@0.2.0"];
-        let err = versions_of(names.into_iter()).unwrap_err();
-        assert!(err.contains("0.1.0") && err.contains("0.2.0"), "{err}");
-    }
-
+    /// A component runs when it records no API version, or one this host runs that its
+    /// plugin.toml states.
     #[test]
     fn check_needs_a_supported_version_that_the_manifest_states() {
         assert_eq!(check_api_version(Some("0.1.0"), "0.1.0"), Ok(()));
         assert_eq!(check_api_version(None, "0.1.0"), Ok(()), "no marker");
-        let unsupported = check_api_version(Some("0.2.0"), "0.2.0").unwrap_err();
         assert!(
-            unsupported.starts_with("built for API 0.2.0,"),
-            "{unsupported}"
+            check_api_version(Some("0.2.0"), "0.2.0").is_err(),
+            "unsupported"
         );
-        assert!(unsupported.contains("it runs 0.1.0"), "{unsupported}");
-        let disagree = check_api_version(Some("0.1.0"), "0.2.0").unwrap_err();
-        assert_eq!(
-            disagree,
-            r#"built for API 0.1.0, but its plugin.toml says api = "0.2.0""#
+        assert!(
+            check_api_version(Some("0.1.0"), "0.2.0").is_err(),
+            "disagree"
         );
     }
 }

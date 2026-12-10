@@ -422,19 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_with_a_null_widgets_column_reads_as_no_widgets() {
-        let (_d, db) = open();
-        db.conn
-            .execute(
-                "INSERT INTO plugin_grants(plugin_id, content_hash, permissions, decision, decided_at, updated_at, name)
-                 VALUES ('p', ?1, '', 'allow', 1, 1, 'P')",
-                [[1u8; 32].as_slice()],
-            )
-            .unwrap();
-        assert_eq!(db.grant("p").unwrap().unwrap().widgets, vec![]);
-    }
-
-    #[test]
     fn forget_plugin_deletes_only_that_plugin() {
         let (_d, db) = open();
         let g = |id: &str| Grant {

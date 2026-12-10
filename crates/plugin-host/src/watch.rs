@@ -233,46 +233,51 @@ mod tests {
         assert_eq!(f.keys(event(remove, "/d/plugins")), [Key::All]);
     }
 
-    /// notify reports absolute paths for a relative watch path (a relative `TOMAKAST_HOME`).
+    /// The forms of the watched paths notify reports match: the absolute path of a relative
+    /// watch path (a relative `TOMAKAST_HOME`), and for a path through a symbolic link both
+    /// the given and the real path, which FSEvents reports (a temporary folder under `/var`
+    /// on macOS is `/private/var`).
     #[test]
-    fn relative_paths_match_the_absolute_paths_notify_reports() {
-        let f = Filter::new(Path::new("home/plugins"), Path::new("home/config.toml"));
+    fn reported_path_forms_match_the_watched_paths() {
         let cwd = std::env::current_dir().unwrap();
-        let modify = EventKind::Modify(notify::event::ModifyKind::Any);
-        let event = |path: PathBuf| Ok(notify::Event::new(modify).add_path(path));
-        assert_eq!(
-            f.keys(event(cwd.join("home/plugins/ks/plugin.toml"))),
-            [Key::Folder("ks".into())]
+        let relative = (
+            Filter::new(Path::new("home/plugins"), Path::new("home/config.toml")),
+            vec![cwd.join("home")],
         );
-        assert_eq!(f.keys(event(cwd.join("home/config.toml"))), [Key::Config]);
-    }
-
-    /// Paths reached through a symbolic link match the real paths FSEvents reports (a
-    /// temporary folder under `/var` on macOS is `/private/var`), and still the given ones.
-    #[cfg(unix)]
-    #[test]
-    fn paths_through_a_link_match_the_real_paths() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real");
-        std::fs::create_dir_all(real.join("plugins")).unwrap();
-        let link = tmp.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let f = Filter::new(&link.join("plugins"), &link.join("config.toml"));
-        let real = std::fs::canonicalize(&real).unwrap();
-        let modify = EventKind::Modify(notify::event::ModifyKind::Any);
+        #[cfg(unix)]
+        let (_tmp, linked) = {
+            let tmp = tempfile::tempdir().unwrap();
+            let real = tmp.path().join("real");
+            std::fs::create_dir_all(real.join("plugins")).unwrap();
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let filter = Filter::new(&link.join("plugins"), &link.join("config.toml"));
+            let homes = vec![std::fs::canonicalize(&real).unwrap(), link];
+            (tmp, Some((filter, homes)))
+        };
+        #[cfg(not(unix))]
+        let linked = None;
         let event = |kind, path: PathBuf| Ok(notify::Event::new(kind).add_path(path));
-        for home in [&real, &link] {
-            assert_eq!(
-                f.keys(event(modify, home.join("plugins/ks/plugin.toml"))),
-                [Key::Folder("ks".into())],
-                "{home:?}"
-            );
-            assert_eq!(
-                f.keys(event(modify, home.join("config.toml"))),
-                [Key::Config]
-            );
-            let remove = EventKind::Remove(notify::event::RemoveKind::Folder);
-            assert_eq!(f.keys(event(remove, home.join("plugins"))), [Key::All]);
+        let modify = EventKind::Modify(notify::event::ModifyKind::Any);
+        let remove = EventKind::Remove(notify::event::RemoveKind::Folder);
+        for (f, homes) in std::iter::once(relative).chain(linked) {
+            for home in homes {
+                assert_eq!(
+                    f.keys(event(modify, home.join("plugins/ks/plugin.toml"))),
+                    [Key::Folder("ks".into())],
+                    "{home:?}"
+                );
+                assert_eq!(
+                    f.keys(event(modify, home.join("config.toml"))),
+                    [Key::Config],
+                    "{home:?}"
+                );
+                assert_eq!(
+                    f.keys(event(remove, home.join("plugins"))),
+                    [Key::All],
+                    "{home:?}"
+                );
+            }
         }
     }
 }

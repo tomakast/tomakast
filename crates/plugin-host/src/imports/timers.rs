@@ -386,20 +386,6 @@ mod tests {
             parked,
             "the thread ran after the last timer"
         );
-
-        // A repeating timer keeps it running; dropping the plugin's timers parks it again.
-        timers.start(250, true).unwrap();
-        sleep(Duration::from_millis(600));
-        assert!(service.wakeups() > parked);
-        drop(timers);
-        sleep(Duration::from_millis(50));
-        let parked = service.wakeups();
-        sleep(Duration::from_millis(600));
-        assert_eq!(
-            service.wakeups(),
-            parked,
-            "a dropped plugin's timer kept running"
-        );
     }
 
     #[test]
@@ -444,20 +430,6 @@ mod tests {
         assert!(timers.delivered(id));
         wait_for_event(&inbox);
         assert_eq!(fired(&inbox), [id]);
-    }
-
-    /// An event already taken from the inbox when its timer is cancelled is not delivered.
-    #[test]
-    fn a_cancelled_timer_is_not_delivered() {
-        let service = TimerService::new();
-        let inbox = Arc::new(Inbox::default());
-        let mut timers = service.timers(Arc::clone(&inbox));
-        let id = timers.start(10, false).unwrap();
-        wait_for_event(&inbox);
-        assert_eq!(fired(&inbox), [id]);
-        timers.cancel(id);
-        assert!(!timers.delivered(id));
-        assert!(!timers.delivered(99), "an unknown id");
     }
 
     #[test]

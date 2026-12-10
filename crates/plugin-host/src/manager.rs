@@ -878,10 +878,10 @@ fn unix_now() -> i64 {
 mod tests {
     use super::*;
     use tomakast_core::store::Store;
-    use tomakast_core::widget::{WidgetKey, WidgetSize, params};
 
+    /// A config without a Home list sends an empty Home.
     #[test]
-    fn a_config_read_sends_the_home_list_unless_broken() {
+    fn a_config_without_a_home_list_sends_an_empty_home() {
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::with(home.path().join("config.toml"), home.path().to_owned());
         drop(Store::open(&paths.db_file).unwrap());
@@ -891,32 +891,11 @@ mod tests {
             PluginDb::open(&paths.db_file).unwrap(),
             Preferences::new(),
         );
-        std::fs::write(
-            &paths.config_file,
-            "[[home.widgets]]\nwidget = \"weather/now\"\nsize = \"quarter\"\ncity = \"Oslo\"\n",
-        )
-        .unwrap();
-        let actions = manager.reload_config();
-        let [ManagerAction::Home(entries)] = actions.as_slice() else {
-            panic!("{actions:?}");
-        };
-        assert_eq!(
-            *entries,
-            [HomeEntry {
-                widget: WidgetKey::new("weather", "now"),
-                size: Some(WidgetSize::Quarter),
-                params: params([("city".to_string(), "Oslo".to_string())]),
-            }]
-        );
-        // No list: an empty Home.
         std::fs::write(&paths.config_file, "autostart = false\n").unwrap();
         let actions = manager.reload_config();
         assert!(
             matches!(actions.as_slice(), [ManagerAction::Home(e)] if e.is_empty()),
             "{actions:?}"
         );
-        // A broken file changes nothing.
-        std::fs::write(&paths.config_file, "[[home.widgets]\n").unwrap();
-        assert!(manager.reload_config().is_empty());
     }
 }

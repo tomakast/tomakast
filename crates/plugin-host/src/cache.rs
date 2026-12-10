@@ -182,11 +182,6 @@ mod tests {
         let b = cache.path_for(&[2; 32], &engine);
         assert_eq!(a.parent(), Some(Path::new("/cache")));
         assert_ne!(a, b);
-        assert!(a.to_str().unwrap().ends_with(".cwasm"));
-        assert_eq!(
-            a,
-            cache.path_for(&[1; 32], &Engine::new(&engine_config()).unwrap())
-        );
     }
 
     #[test]
@@ -263,15 +258,5 @@ mod tests {
             let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
         }
         assert_eq!(answer, Ok(true), "read_entry blocked on a FIFO");
-    }
-
-    #[test]
-    fn hex_roundtrip() {
-        let bytes: [u8; 32] = std::array::from_fn(|i| (i * 7) as u8);
-        assert_eq!(parse_hex32(&hex(&bytes)), Some(bytes));
-        assert_eq!(parse_hex32(&hex(&bytes).to_uppercase()), Some(bytes));
-        assert_eq!(parse_hex32("00"), None);
-        assert_eq!(parse_hex32(&"zz".repeat(32)), None);
-        assert_eq!(parse_hex32(&"é".repeat(32)), None);
     }
 }

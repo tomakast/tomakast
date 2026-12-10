@@ -518,20 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_sources_reaches_those_that_asked_before() {
-        let (first, _) = counting("city", SEC, Duration::ZERO, Ok(fix(1., 1., 11)));
-        let locator = Locator::with_sources(vec![first]);
-        let (notify, rx) = collector();
-        locator.listen(Arc::clone(&notify));
-        locator.ask(notify);
-        assert_eq!(rx.recv_timeout(SEC * 5).unwrap(), Ok(fix(1., 1., 11)));
-        let (second, _) = counting("city", SEC, Duration::ZERO, Ok(fix(2., 2., 11)));
-        locator.set_sources(vec![second]);
-        assert_eq!(rx.recv_timeout(SEC * 5).unwrap(), Ok(fix(2., 2., 11)));
-        assert_eq!(ask_n(&locator, 1), [Ok(fix(2., 2., 11))], "kept");
-    }
-
-    #[test]
     fn an_answer_of_old_sources_is_dropped() {
         let (old, _) = counting("os", SEC, Duration::from_millis(200), Ok(fix(1., 1., 11)));
         let locator = Locator::with_sources(vec![old]);

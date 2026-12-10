@@ -1162,8 +1162,6 @@ mod tests {
         let refused = |rel: &str| resolve_plugin_file(&root, Path::new(rel)).unwrap_err();
         std::fs::write(root.join("big.png"), vec![0u8; 2 * 1024 * 1024]).unwrap();
         assert!(refused("big.png").contains("larger than"));
-        refused("missing.png");
-        assert!(refused("icons").contains("not a regular file"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;

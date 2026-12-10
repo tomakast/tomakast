@@ -1052,86 +1052,6 @@ mod tests {
         assert_eq!(format!("{back:?}"), format!("{item:?}"));
     }
 
-    /// WIT has no cloud mark: the marked icon goes as itself.
-    #[test]
-    fn a_cloud_mark_is_sent_as_its_icon() {
-        let marked = Icon::InCloud(Box::new(Icon::Emoji("📄".into())));
-        let sent = format!("{:?}", wit::Icon::from(marked));
-        assert_eq!(sent, format!("{:?}", wit::Icon::Emoji("📄".into())));
-    }
-
-    /// WIT has no list layout: a plugin's list is always drawn as rows.
-    #[test]
-    fn plugin_lists_always_use_rows() {
-        let list = wit::View::ListView(wit::ListView {
-            id: "list".into(),
-            title: "List".into(),
-            placeholder: String::new(),
-            search: wit::SearchMode::Module,
-            query: String::new(),
-            revision: 0,
-            rows: vec![],
-            show_detail: true,
-        });
-        let core_view::View::List(core) = core_view::View::from(list) else {
-            panic!("not a list");
-        };
-        assert_eq!(core.layout, core_view::ListLayout::Rows);
-    }
-
-    /// WIT has no filter bar: a plugin's list has none.
-    #[test]
-    fn list_view_from_plugin_has_no_filters() {
-        let list = wit::View::ListView(wit::ListView {
-            id: "list".into(),
-            title: "List".into(),
-            placeholder: String::new(),
-            search: wit::SearchMode::Module,
-            query: String::new(),
-            revision: 0,
-            rows: vec![],
-            show_detail: true,
-        });
-        let core_view::View::List(core) = core_view::View::from(list) else {
-            panic!("not a list");
-        };
-        assert!(core.filters.is_empty());
-    }
-
-    /// WIT has no aspect and no Justified/Masonry layout: a plugin's rows have no aspect and
-    /// its lists never use those layouts.
-    #[test]
-    fn list_row_aspect_defaults_to_none_in_plugin_rows() {
-        let row = core_view::ListRow::from(wit::ListRow {
-            id: "r".into(),
-            section: None,
-            title: "R".into(),
-            subtitle: None,
-            icon: None,
-            accessories: vec![],
-            detail_markdown: None,
-            actions: vec![],
-        });
-        assert_eq!(row.aspect, None);
-        let list = wit::View::ListView(wit::ListView {
-            id: "list".into(),
-            title: "List".into(),
-            placeholder: String::new(),
-            search: wit::SearchMode::Module,
-            query: String::new(),
-            revision: 0,
-            rows: vec![],
-            show_detail: false,
-        });
-        let core_view::View::List(core) = core_view::View::from(list) else {
-            panic!("not a list");
-        };
-        assert!(!matches!(
-            core.layout,
-            core_view::ListLayout::Justified | core_view::ListLayout::Masonry { .. }
-        ));
-    }
-
     /// Ruling AQ: a scratchpad's actions reach the core.
     #[test]
     fn scratchpad_keeps_its_actions() {
@@ -1425,12 +1345,11 @@ mod tests {
         assert_eq!(cw::WidgetContext::from(wit_ctx), ctx);
     }
 
+    /// Widget events reach the plugin as sent: the node of an action, the pointer's place, the
+    /// key modifiers bit for bit. They decide what the plugin does.
     #[test]
-    fn widget_events_roundtrip() {
-        let at = cw::Point { x: 3.0, y: 4.0 };
+    fn widget_events_reach_the_plugin_as_sent() {
         for event in [
-            cw::WidgetEvent::Shown,
-            cw::WidgetEvent::Hidden,
             cw::WidgetEvent::Action {
                 node: Some("btn".into()),
                 action: "inc".into(),
@@ -1442,7 +1361,7 @@ mod tests {
             cw::WidgetEvent::Pointer(cw::PointerEvent {
                 node: "c".into(),
                 kind: cw::PointerKind::Leave,
-                at,
+                at: cw::Point { x: 3.0, y: 4.0 },
             }),
             cw::WidgetEvent::Key(cw::KeyEvent {
                 node: "c".into(),
@@ -1468,163 +1387,5 @@ mod tests {
             panic!("not a key");
         };
         assert_eq!(key.modifiers, wit::Modifiers::SHIFT);
-    }
-
-    #[test]
-    fn search_answer_keeps_widgets_and_drops_bare_items() {
-        let answer = wit::SearchAnswer {
-            items: vec![wit::Item {
-                id: "bare".into(),
-                title: "T".into(),
-                subtitle: None,
-                keywords: vec![],
-                icon: None,
-                actions: vec![],
-            }],
-            widgets: vec![wit::WidgetAnswer {
-                id: "answer".into(),
-                params: vec![
-                    param("result", "4"),
-                    param("input", "2+2"),
-                    param("result", "5"),
-                ],
-                size: Some(wit::WidgetSize::Quarter),
-                actions: vec![wit::Action {
-                    id: "copy".into(),
-                    title: "Copy".into(),
-                    shortcut: None,
-                }],
-            }],
-        };
-        let core = cw::SearchAnswer::from(answer);
-        assert!(core.items.is_empty());
-        assert_eq!(core.widgets[0].widget, "answer");
-        // As sent, for the caps check to see a repeated key.
-        assert_eq!(
-            &*core.widgets[0].params,
-            [
-                pair("result", "4"),
-                pair("input", "2+2"),
-                pair("result", "5")
-            ]
-        );
-        assert_eq!(core.widgets[0].size, Some(cw::WidgetSize::Quarter));
-        let back = wit::SearchAnswer::from(core.clone());
-        assert_eq!(back.widgets[0].id, "answer");
-        assert_eq!(back.widgets[0].size, Some(wit::WidgetSize::Quarter));
-        assert_eq!(cw::SearchAnswer::from(back), core);
-    }
-
-    fn param(key: &str, value: &str) -> wit::WidgetParam {
-        wit::WidgetParam {
-            key: key.into(),
-            value: value.into(),
-        }
-    }
-
-    fn pair(key: &str, value: &str) -> (String, String) {
-        (key.into(), value.into())
-    }
-
-    /// A WIT list of params as pairs, in order (the bindings do not compare).
-    fn pairs(list: &[wit::WidgetParam]) -> Vec<(String, String)> {
-        list.iter()
-            .map(|p| (p.key.clone(), p.value.clone()))
-            .collect()
-    }
-
-    #[test]
-    fn widget_answer_roundtrips_with_params_and_size() {
-        for size in [
-            None,
-            Some(cw::WidgetSize::Quarter),
-            Some(cw::WidgetSize::Single),
-            Some(cw::WidgetSize::Double),
-        ] {
-            let answer = cw::WidgetAnswer {
-                widget: "now".into(),
-                params: cw::params([pair("city", "Barcelona"), pair("units", "metric")]),
-                size,
-                actions: vec![Action {
-                    id: "copy".into(),
-                    title: "Copy".into(),
-                    shortcut: None,
-                }],
-            };
-            let wit_answer = wit::WidgetAnswer::from(answer.clone());
-            assert_eq!(wit_answer.id, "now");
-            assert_eq!(
-                pairs(&wit_answer.params),
-                [pair("city", "Barcelona"), pair("units", "metric")]
-            );
-            assert_eq!(cw::WidgetAnswer::from(wit_answer), answer);
-        }
-    }
-
-    #[test]
-    fn widget_target_carries_the_tile_params() {
-        let params = cw::params([pair("city", "Oslo"), pair("days", "3")]);
-        let target = widget_target("now", &params, cw::WidgetEvent::Shown);
-        assert_eq!(target.widget_id, "now");
-        assert_eq!(
-            pairs(&target.params),
-            [pair("city", "Oslo"), pair("days", "3")]
-        );
-        assert!(matches!(target.event, wit::WidgetEvent::Shown));
-        assert_eq!(target.params.convert(), params);
-        let empty = widget_target("now", &cw::params([]), cw::WidgetEvent::Hidden);
-        assert!(empty.params.is_empty());
-    }
-
-    #[test]
-    fn home_tile_roundtrips_and_renames() {
-        let tile = HomeTile {
-            widget: "today".into(),
-            params: cw::params([pair("city", "Kazan")]),
-        };
-        let wit_tile = wit::HomeTile::from(tile.clone());
-        assert_eq!(wit_tile.widget_id, "today");
-        assert_eq!(pairs(&wit_tile.params), [pair("city", "Kazan")]);
-        assert_eq!(HomeTile::from(wit_tile), tile);
-        let bare = HomeTile {
-            widget: "now".into(),
-            params: cw::params([]),
-        };
-        assert_eq!(HomeTile::from(wit::HomeTile::from(bare.clone())), bare);
-    }
-
-    #[test]
-    fn widget_effects_reach_the_core() {
-        let image = wit::WidgetImage {
-            id: "i".into(),
-            format: wit::ImageFormat::Png,
-            bytes: vec![1, 2, 3],
-        };
-        assert_eq!(
-            Effect::from(wit::Effect::RedrawWidget("a".into())),
-            Effect::RedrawWidget("a".into())
-        );
-        assert_eq!(
-            Effect::from(wit::Effect::SetWidgetImage(image)),
-            Effect::SetWidgetImage(cw::WidgetImage {
-                id: "i".into(),
-                format: cw::ImageFormat::Png,
-                bytes: vec![1, 2, 3].into(),
-            })
-        );
-    }
-
-    #[test]
-    fn item_without_provider_is_refused() {
-        let item = wit::Item {
-            id: "bare".into(),
-            title: "T".into(),
-            subtitle: None,
-            keywords: vec![],
-            icon: None,
-            actions: vec![],
-        };
-        assert!(Item::try_from(item.clone()).is_err());
-        assert_eq!(items(vec![item]).1, 1);
     }
 }

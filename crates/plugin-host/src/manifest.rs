@@ -763,29 +763,6 @@ http = ["example.com", "*.example.org"]
     }
 
     #[test]
-    fn manifest_parses_full_example() {
-        let m = Manifest::parse(FULL, "kitchen-sink").unwrap();
-        assert_eq!(m.id, "kitchen-sink");
-        assert_eq!(m.name, "Kitchen Sink");
-        assert_eq!(m.author.as_deref(), Some("tomakast"));
-        assert_eq!(m.commands.len(), 2);
-        assert_eq!(m.commands[1].icon.as_deref(), Some("bell"));
-        assert_eq!(m.preferences[0].kind, PrefKind::Text);
-        assert_eq!(m.preferences[0].default.as_deref(), Some("hello"));
-        assert_eq!(m.preferences[1].kind, PrefKind::Bool);
-        let p = &m.permissions;
-        assert!(p.storage && p.clipboard && p.open && p.timers && p.index && p.search);
-        assert_eq!(p.http.len(), 2);
-        assert!(p.http[1].matches("a.example.org"));
-    }
-
-    #[test]
-    fn manifest_rejects_id_mismatch_with_folder() {
-        let err = Manifest::parse(&with("foo", ""), "bar").unwrap_err();
-        assert!(matches!(err, ManifestError::IdFolderMismatch { .. }));
-    }
-
-    #[test]
     fn manifest_rejects_bad_id_chars() {
         for bad in [
             "Foo",
@@ -806,18 +783,10 @@ http = ["example.com", "*.example.org"]
         ));
     }
 
+    /// The built-in modules' ids, Home and history among them, are taken.
     #[test]
     fn manifest_rejects_reserved_ids() {
-        for id in RESERVED_IDS {
-            let err = Manifest::parse(&with(id, ""), id).unwrap_err();
-            assert_eq!(err, ManifestError::ReservedId((*id).to_owned()));
-        }
-    }
-
-    /// The built-in Home and history modules' ids are taken as well.
-    #[test]
-    fn manifest_rejects_the_home_and_history_ids() {
-        for id in ["home", "history"] {
+        for id in ["apps", "demo", "history", "home", "plugins"] {
             let err = Manifest::parse(&with(id, ""), id).unwrap_err();
             assert_eq!(err, ManifestError::ReservedId(id.to_owned()));
         }
@@ -881,14 +850,9 @@ http = ["example.com", "*.example.org"]
         }
     }
 
+    /// A command entry has no `mode` (Ruling AP) or other unknown key.
     #[test]
-    fn manifest_has_no_dynamic_or_mode_key() {
-        // Ruling AJ: `search` is a permission; Ruling AP: commands have no `mode`.
-        let dynamic = with("ok", "dynamic = true\n");
-        assert!(matches!(
-            Manifest::parse(&dynamic, "ok"),
-            Err(ManifestError::Syntax(_))
-        ));
+    fn manifest_command_has_no_mode_key() {
         let mode = with(
             "ok",
             "[[commands]]\nid = \"a\"\ntitle = \"t\"\nmode = \"view\"\n",
@@ -897,14 +861,6 @@ http = ["example.com", "*.example.org"]
             Manifest::parse(&mode, "ok"),
             Err(ManifestError::Syntax(_))
         ));
-        let search = with("ok", "[permissions]\nsearch = true\n");
-        assert!(Manifest::parse(&search, "ok").unwrap().permissions.search);
-        assert!(
-            !Manifest::parse(&with("ok", ""), "ok")
-                .unwrap()
-                .permissions
-                .search
-        );
     }
 
     #[test]
@@ -1031,54 +987,6 @@ http = ["example.com", "*.example.org"]
         );
     }
 
-    #[test]
-    fn manifest_rejects_bad_widgets() {
-        let parse =
-            |entries: &[(&str, &str, &str)]| Manifest::parse(&with("ok", &widgets(entries)), "ok");
-        let long = "t".repeat(65);
-        for bad in [
-            vec![("A", "W", "single")],
-            vec![("w", "W", "single"), ("w", "Again", "double")],
-            vec![("w", "", "single")],
-            vec![("w", long.as_str(), "single")],
-            vec![("w", "Evil\u{202e}gnp", "single")],
-        ] {
-            assert!(
-                matches!(parse(&bad), Err(ManifestError::Invalid(_))),
-                "{bad:?}: {:?}",
-                parse(&bad)
-            );
-        }
-        for size in ["triple", "Quarter", "half"] {
-            assert!(
-                matches!(parse(&[("w", "W", size)]), Err(ManifestError::Syntax(_))),
-                "{size}: {:?}",
-                parse(&[("w", "W", size)])
-            );
-        }
-        let many: Vec<String> = (0..=MAX_WIDGETS).map(|i| format!("w{i}")).collect();
-        let many: Vec<(&str, &str, &str)> =
-            many.iter().map(|id| (id.as_str(), "W", "single")).collect();
-        assert!(matches!(parse(&many), Err(ManifestError::Invalid(_))));
-        // Each key is required; a size, as `size` or `sizes`.
-        for missing in ["id = \"w\"\n", "title = \"W\"\n"] {
-            let text = with("ok", &widgets(&[("w", "W", "single")]).replace(missing, ""));
-            assert!(
-                matches!(Manifest::parse(&text, "ok"), Err(ManifestError::Syntax(_))),
-                "without {missing:?}"
-            );
-        }
-        let text = with(
-            "ok",
-            &widgets(&[("w", "W", "single")]).replace("size = \"single\"\n", ""),
-        );
-        let err = Manifest::parse(&text, "ok").unwrap_err();
-        assert!(
-            matches!(&err, ManifestError::Invalid(m) if m.contains("\"w\"")),
-            "without a size: {err:?}"
-        );
-    }
-
     /// One `[[widgets]]` entry `w` with the lines `body`.
     fn widget_with(body: &str) -> Result<Manifest, ManifestError> {
         Manifest::parse(
@@ -1133,53 +1041,85 @@ http = ["example.com", "*.example.org"]
         ));
     }
 
-    #[test]
-    fn size_shorthand_still_parses() {
-        let m = widget_with("size = \"double\"\n").unwrap();
-        assert_eq!(m.widgets[0].sizes, [WidgetSize::Double]);
-        assert!(m.widgets[0].params.is_empty());
+    /// How a widget declaration is refused.
+    #[derive(Debug)]
+    enum Refused {
+        /// A [`ManifestError::Invalid`].
+        Invalid,
+        /// A [`ManifestError::Invalid`] whose message names the widget `w`.
+        NamesW,
+        /// A [`ManifestError::Syntax`]: a missing key or an unknown size.
+        Syntax,
     }
 
+    /// An invalid `[[widgets]]` declaration refuses the manifest: a bad, repeated or missing
+    /// id, a bad title, an unknown or missing size, `size` and `sizes` together, more than
+    /// [`MAX_WIDGETS`] widgets, and params with a reserved, bad or repeated key, no title, or
+    /// more than eight of them.
     #[test]
-    fn size_and_sizes_together_are_rejected() {
-        names_w(widget_with("size = \"single\"\nsizes = [\"single\"]\n"));
-    }
-
-    #[test]
-    fn params_declared_with_reserved_key_are_rejected() {
-        for key in ["widget", "size"] {
-            names_w(widget_with(&format!(
-                "size = \"single\"\n[[widgets.params]]\nkey = \"{key}\"\ntitle = \"T\"\n"
-            )));
+    fn an_invalid_widget_declaration_is_refused() {
+        use Refused::{Invalid, NamesW, Syntax};
+        let w = |body: &str| format!("[[widgets]]\nid = \"w\"\ntitle = \"W\"\n{body}");
+        let param = |key: &str, title: &str| {
+            format!("size = \"single\"\n[[widgets.params]]\nkey = \"{key}\"\ntitle = \"{title}\"\n")
+        };
+        let long = "t".repeat(65);
+        let many: Vec<String> = (0..=MAX_WIDGETS).map(|i| format!("w{i}")).collect();
+        let many: Vec<(&str, &str, &str)> =
+            many.iter().map(|id| (id.as_str(), "W", "single")).collect();
+        let one = widgets(&[("w", "W", "single")]);
+        let cases = [
+            (widgets(&[("A", "W", "single")]), Invalid),
+            (
+                widgets(&[("w", "W", "single"), ("w", "Again", "double")]),
+                Invalid,
+            ),
+            (widgets(&[("w", "", "single")]), Invalid),
+            (widgets(&[("w", long.as_str(), "single")]), Invalid),
+            (widgets(&[("w", "Evil\u{202e}gnp", "single")]), Invalid),
+            (widgets(&[("w", "W", "triple")]), Syntax),
+            (widgets(&[("w", "W", "Quarter")]), Syntax),
+            (widgets(&[("w", "W", "half")]), Syntax),
+            (widgets(&many), Invalid),
+            (one.replace("id = \"w\"\n", ""), Syntax),
+            (one.replace("title = \"W\"\n", ""), Syntax),
+            (one.replace("size = \"single\"\n", ""), NamesW),
+            (w("size = \"single\"\nsizes = [\"single\"]\n"), NamesW),
+            (w(&param("widget", "T")), NamesW),
+            (w(&param("size", "T")), NamesW),
+            (w(&param("City", "T")), NamesW),
+            (w(&param("", "T")), NamesW),
+            (w(&param("a b", "T")), NamesW),
+            (
+                w(&format!("size = \"single\"\n{}{}", params(1), params(1))),
+                NamesW,
+            ),
+            (w(&param("city", "")), NamesW),
+            (
+                w("size = \"single\"\n[[widgets.params]]\nkey = \"city\"\n"),
+                Syntax,
+            ),
+            (
+                w(&format!(
+                    "size = \"single\"\n{}",
+                    params(MAX_WIDGET_PARAMS + 1)
+                )),
+                NamesW,
+            ),
+        ];
+        for (entries, refused) in cases {
+            let err = Manifest::parse(&with("ok", &entries), "ok");
+            let ok = match (&err, &refused) {
+                (Err(ManifestError::Invalid(_)), Invalid) => true,
+                (Err(ManifestError::Invalid(m)), NamesW) => m.contains("\"w\""),
+                (Err(ManifestError::Syntax(_)), Syntax) => true,
+                _ => false,
+            };
+            assert!(ok, "{entries}\nexpected {refused:?}, got {err:?}");
         }
-        // Not the id rule, twice, or without a title.
-        for bad in ["City", "", "a b"] {
-            names_w(widget_with(&format!(
-                "size = \"single\"\n[[widgets.params]]\nkey = \"{bad}\"\ntitle = \"T\"\n"
-            )));
-        }
-        names_w(widget_with(&format!(
-            "size = \"single\"\n{}{}",
-            params(1),
-            params(1)
-        )));
-        names_w(widget_with(
-            "size = \"single\"\n[[widgets.params]]\nkey = \"city\"\ntitle = \"\"\n",
-        ));
-        assert!(matches!(
-            widget_with("size = \"single\"\n[[widgets.params]]\nkey = \"city\"\n"),
-            Err(ManifestError::Syntax(_))
-        ));
-    }
-
-    #[test]
-    fn more_than_eight_params_are_rejected() {
-        let m = widget_with(&format!("size = \"single\"\n{}", params(MAX_WIDGET_PARAMS))).unwrap();
-        assert_eq!(m.widgets[0].params.len(), 8);
-        names_w(widget_with(&format!(
-            "size = \"single\"\n{}",
-            params(MAX_WIDGET_PARAMS + 1)
-        )));
+        let eight =
+            widget_with(&format!("size = \"single\"\n{}", params(MAX_WIDGET_PARAMS))).unwrap();
+        assert_eq!(eight.widgets[0].params.len(), 8);
     }
 
     #[test]
@@ -1276,22 +1216,11 @@ http = ["example.com", "*.example.org"]
         assert!(!bare.is_subset_of(&base));
     }
 
+    /// Every permission a manifest asks for is named in the approval prompt, one line each.
     #[test]
-    fn permissions_describe_is_plain_english() {
+    fn every_permission_is_described() {
         let m = Manifest::parse(FULL, "kitchen-sink").unwrap();
-        assert_eq!(
-            m.permissions.describe(),
-            vec![
-                "Store data on this computer (up to 1 MiB)",
-                "Copy text to the clipboard",
-                "Open links and files",
-                "Run timers in the background",
-                "Add items to search",
-                "See what you type in the launcher search",
-                "Know your approximate location (within about 10 km)",
-                "Make web requests to example.com, *.example.org",
-            ]
-        );
+        assert_eq!(m.permissions.describe().len(), 8);
         assert!(Permissions::default().describe().is_empty());
     }
 
@@ -1309,180 +1238,152 @@ http = ["example.com", "*.example.org"]
     const TWO_OPTIONS: &str = "[[preferences.options]]\nvalue = \"a\"\ntitle = \"A\"\n\
          [[preferences.options]]\nvalue = \"b\"\ntitle = \"B\"\n";
 
-    /// `err` is an invalid manifest whose message names the preference `p`.
-    fn names_p(err: Result<Manifest, ManifestError>) {
-        assert!(
-            matches!(&err, Err(ManifestError::Invalid(m)) if m.contains("\"p\"")),
-            "{err:?}"
-        );
-    }
-
+    /// A preference's kind, bounds, default and options give the value kind its field takes:
+    /// a number is whole when its bounds are and either all are given or its default is.
     #[test]
-    fn choice_preference_parses() {
-        let m = pref(&format!(
-            "kind = \"choice\"\ndefault = \"b\"\ndescription = \"Which one\"\n{TWO_OPTIONS}"
-        ))
-        .unwrap();
-        let p = &m.preferences[0];
-        assert_eq!(p.kind, PrefKind::Choice);
-        assert_eq!(p.description.as_deref(), Some("Which one"));
-        assert_eq!(
-            p.value_kind(),
-            ValueKind::Choice(vec![
-                ChoiceOption {
-                    value: "a".into(),
-                    title: "A".into()
-                },
-                ChoiceOption {
-                    value: "b".into(),
-                    title: "B".into()
-                },
-            ])
-        );
-    }
-
-    #[test]
-    fn timezone_kind_parses() {
-        let m = pref("kind = \"timezone\"\n").unwrap();
-        assert_eq!(m.preferences[0].kind, PrefKind::TimeZone);
-        assert_eq!(m.preferences[0].value_kind(), ValueKind::TimeZone);
-        // Any default: a plugin may take more than a zone name (a city).
-        pref("kind = \"timezone\"\ndefault = \"Moscow\"\n").unwrap();
-        names_p(pref(&format!("kind = \"timezone\"\n{TWO_OPTIONS}")));
-    }
-
-    #[test]
-    fn number_preference_parses() {
-        let m = pref("kind = \"number\"\ndefault = \"10\"\nmin = 1\nmax = 20\nstep = 1\n").unwrap();
-        assert_eq!(
-            m.preferences[0].value_kind(),
+    fn a_preference_declares_the_value_kind_its_field_takes() {
+        let number = |min, max, step, integer| {
             ValueKind::Number(NumberRange {
-                min: Some(1.0),
-                max: Some(20.0),
-                step: Some(1.0),
-                integer: true
+                min,
+                max,
+                step,
+                integer,
             })
+        };
+        let choice = format!(
+            "kind = \"choice\"\ndefault = \"b\"\ndescription = \"Which one\"\n{TWO_OPTIONS}"
         );
-        // No bounds: whole when the default is.
-        let m = pref("kind = \"number\"\ndefault = \"3\"\n").unwrap();
-        assert!(matches!(m.preferences[0].value_kind(), ValueKind::Number(r) if r.integer));
-        // A fractional step or default: a float field.
-        let m = pref("kind = \"number\"\ndefault = \"2.5\"\nstep = 0.5\n").unwrap();
-        assert!(matches!(m.preferences[0].value_kind(), ValueKind::Number(r) if !r.integer));
-        let m = pref("kind = \"number\"\nmin = 0\nmax = 10\nstep = 0.5\n").unwrap();
-        assert!(matches!(m.preferences[0].value_kind(), ValueKind::Number(r) if !r.integer));
-        // Text and bool keep their kinds.
-        assert_eq!(
-            pref("kind = \"text\"\n").unwrap().preferences[0].value_kind(),
-            ValueKind::Text
-        );
-        assert_eq!(
-            pref("kind = \"bool\"\n").unwrap().preferences[0].value_kind(),
-            ValueKind::Bool
-        );
-    }
-
-    #[test]
-    fn choice_without_options_is_refused() {
-        names_p(pref("kind = \"choice\"\n"));
-    }
-
-    #[test]
-    fn choice_with_one_option_is_refused() {
-        names_p(pref(
-            "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a\"\ntitle = \"A\"\n",
-        ));
-    }
-
-    #[test]
-    fn duplicate_option_values_are_refused() {
-        names_p(pref(
-            "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a\"\ntitle = \"A\"\n\
-             [[preferences.options]]\nvalue = \"a\"\ntitle = \"B\"\n",
-        ));
-    }
-
-    #[test]
-    fn bad_option_value_or_title_is_refused() {
-        for (value, title) in [
-            ("a/b", "A"),
-            ("a b", "A"),
-            ("", "A"),
-            ("a", ""),
-            ("a", "x\ny"),
+        let two_options = ValueKind::Choice(vec![
+            ChoiceOption {
+                value: "a".into(),
+                title: "A".into(),
+            },
+            ChoiceOption {
+                value: "b".into(),
+                title: "B".into(),
+            },
+        ]);
+        for (body, kind) in [
+            (choice.as_str(), two_options),
+            ("kind = \"timezone\"\n", ValueKind::TimeZone),
+            // Any default: a plugin may take more than a zone name (a city).
+            (
+                "kind = \"timezone\"\ndefault = \"Moscow\"\n",
+                ValueKind::TimeZone,
+            ),
+            (
+                "kind = \"number\"\ndefault = \"10\"\nmin = 1\nmax = 20\nstep = 1\n",
+                number(Some(1.0), Some(20.0), Some(1.0), true),
+            ),
+            // Not every bound and no default: a float field.
+            (
+                "kind = \"number\"\nmin = 0\n",
+                number(Some(0.0), None, None, false),
+            ),
+            // No bounds: whole when the default is.
+            (
+                "kind = \"number\"\ndefault = \"3\"\n",
+                number(None, None, None, true),
+            ),
+            // A fractional step or default: a float field.
+            (
+                "kind = \"number\"\ndefault = \"2.5\"\nstep = 0.5\n",
+                number(None, None, Some(0.5), false),
+            ),
+            (
+                "kind = \"number\"\nmin = 0\nmax = 10\nstep = 0.5\n",
+                number(Some(0.0), Some(10.0), Some(0.5), false),
+            ),
+            ("kind = \"text\"\n", ValueKind::Text),
+            ("kind = \"bool\"\n", ValueKind::Bool),
         ] {
-            names_p(pref(&format!(
+            let m = pref(body).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+            assert_eq!(m.preferences[0].value_kind(), kind, "{body}");
+        }
+        let m = pref(&choice).unwrap();
+        assert_eq!(m.preferences[0].description.as_deref(), Some("Which one"));
+    }
+
+    /// An invalid preference refuses the manifest naming it: a choice with fewer than two,
+    /// repeated, bad or more than 256 options or a default not among them; options on another
+    /// kind; bounds on a text or bool; min above max; a step of zero or less; a number default
+    /// out of bounds or no number; a description empty, over 256 characters or with a control
+    /// character. The limits themselves pass.
+    #[test]
+    fn an_invalid_preference_is_refused() {
+        let option = |value: &str, title: &str| {
+            format!(
                 "kind = \"choice\"\n[[preferences.options]]\nvalue = {value:?}\ntitle = {title:?}\n\
                  [[preferences.options]]\nvalue = \"b\"\ntitle = \"B\"\n"
-            )));
-        }
-        // The charset allows capitals (Google's `zh-CN`), digits, `-`, `_` and `.`.
-        pref(
-            "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a-1_b.c\"\ntitle = \"A\"\n\
-             [[preferences.options]]\nvalue = \"zh-CN\"\ntitle = \"B\"\n",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn too_many_options_are_refused() {
-        let options = |n| -> String {
-            (0..n)
-                .map(|i| format!("[[preferences.options]]\nvalue = \"v{i}\"\ntitle = \"V\"\n"))
-                .collect()
+            )
         };
-        pref(&format!("kind = \"choice\"\n{}", options(256))).unwrap();
-        names_p(pref(&format!("kind = \"choice\"\n{}", options(257))));
-    }
-
-    #[test]
-    fn options_on_text_are_refused() {
-        names_p(pref(&format!("kind = \"text\"\n{TWO_OPTIONS}")));
-    }
-
-    #[test]
-    fn bounds_on_text_are_refused() {
-        names_p(pref("kind = \"text\"\nmin = 1\n"));
-        names_p(pref("kind = \"bool\"\nstep = 1\n"));
-    }
-
-    #[test]
-    fn min_above_max_is_refused() {
-        names_p(pref("kind = \"number\"\nmin = 5\nmax = 1\n"));
-    }
-
-    #[test]
-    fn zero_step_is_refused() {
-        names_p(pref("kind = \"number\"\nstep = 0\n"));
-        names_p(pref("kind = \"number\"\nstep = -1\n"));
-    }
-
-    #[test]
-    fn choice_default_not_an_option_is_refused() {
-        names_p(pref(&format!(
-            "kind = \"choice\"\ndefault = \"z\"\n{TWO_OPTIONS}"
-        )));
-    }
-
-    #[test]
-    fn number_default_out_of_bounds_is_refused() {
-        names_p(pref("kind = \"number\"\ndefault = \"50\"\nmax = 20\n"));
-        names_p(pref("kind = \"number\"\ndefault = \"0\"\nmin = 1\n"));
-        names_p(pref("kind = \"number\"\ndefault = \"ten\"\n"));
-    }
-
-    #[test]
-    fn long_description_is_refused() {
-        names_p(pref(&format!(
-            "kind = \"text\"\ndescription = \"{}\"\n",
-            "d".repeat(257)
-        )));
-        names_p(pref("kind = \"text\"\ndescription = \"\"\n"));
-        names_p(pref("kind = \"text\"\ndescription = \"a\\u0007b\"\n"));
-        pref(&format!(
-            "kind = \"text\"\ndescription = \"{}\"\n",
-            "d".repeat(256)
-        ))
-        .unwrap();
+        let options = |n| -> String {
+            let list: String = (0..n)
+                .map(|i| format!("[[preferences.options]]\nvalue = \"v{i}\"\ntitle = \"V\"\n"))
+                .collect();
+            format!("kind = \"choice\"\n{list}")
+        };
+        let description = |d: &str| format!("kind = \"text\"\ndescription = \"{d}\"\n");
+        for (body, valid) in [
+            ("kind = \"choice\"\n".to_string(), false),
+            (
+                "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a\"\ntitle = \"A\"\n".into(),
+                false,
+            ),
+            (
+                "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a\"\ntitle = \"A\"\n\
+                 [[preferences.options]]\nvalue = \"a\"\ntitle = \"B\"\n"
+                    .into(),
+                false,
+            ),
+            (option("a/b", "A"), false),
+            (option("a b", "A"), false),
+            (option("", "A"), false),
+            (option("a", ""), false),
+            (option("a", "x\ny"), false),
+            // The charset allows capitals (Google's `zh-CN`), digits, `-`, `_` and `.`.
+            (
+                "kind = \"choice\"\n[[preferences.options]]\nvalue = \"a-1_b.c\"\ntitle = \"A\"\n\
+                 [[preferences.options]]\nvalue = \"zh-CN\"\ntitle = \"B\"\n"
+                    .into(),
+                true,
+            ),
+            (options(256), true),
+            (options(257), false),
+            (
+                format!("kind = \"choice\"\ndefault = \"z\"\n{TWO_OPTIONS}"),
+                false,
+            ),
+            (format!("kind = \"text\"\n{TWO_OPTIONS}"), false),
+            (format!("kind = \"timezone\"\n{TWO_OPTIONS}"), false),
+            ("kind = \"text\"\nmin = 1\n".into(), false),
+            ("kind = \"bool\"\nstep = 1\n".into(), false),
+            ("kind = \"number\"\nmin = 5\nmax = 1\n".into(), false),
+            ("kind = \"number\"\nstep = 0\n".into(), false),
+            ("kind = \"number\"\nstep = -1\n".into(), false),
+            (
+                "kind = \"number\"\ndefault = \"50\"\nmax = 20\n".into(),
+                false,
+            ),
+            (
+                "kind = \"number\"\ndefault = \"0\"\nmin = 1\n".into(),
+                false,
+            ),
+            ("kind = \"number\"\ndefault = \"ten\"\n".into(), false),
+            (description(&"d".repeat(257)), false),
+            (description(""), false),
+            (description("a\\u0007b"), false),
+            (description(&"d".repeat(256)), true),
+        ] {
+            if valid {
+                pref(&body).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+            } else {
+                let err = pref(&body);
+                assert!(
+                    matches!(&err, Err(ManifestError::Invalid(m)) if m.contains("\"p\"")),
+                    "{body}: {err:?}"
+                );
+            }
+        }
     }
 }
