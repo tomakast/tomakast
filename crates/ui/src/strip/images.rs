@@ -849,6 +849,7 @@ mod tests {
     #[gpui_kit::test]
     fn svg_raster_is_keyed_by_device_size(cx: &mut TestAppContext) {
         let _pool = pool_lock();
+        long_stalls();
         let doc = image(ImageFormat::Svg, DOC.as_bytes());
         let raster = |cx: &mut TestAppContext, d| {
             cx.update(|cx| svg("keyed", &doc, 1, d, ImageFit::Fill, cx))
@@ -927,6 +928,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let _pool = pool_lock();
+        long_stalls();
         let doc = image(ImageFormat::Svg, DOC.as_bytes());
         let at = device(71, 24);
         let raster = |cx: &mut TestAppContext, v| {
@@ -976,6 +978,12 @@ mod tests {
 
     fn short_stalls() {
         CACHE.with(|cache| cache.borrow_mut().stall = Some(SHORT_STALL));
+    }
+
+    /// A stall limit only a hung job reaches, for tests of quick SVG jobs: a loaded machine
+    /// can hold one past [`stall_limit`], which is wall time.
+    fn long_stalls() {
+        CACHE.with(|cache| cache.borrow_mut().stall = Some(Duration::from_secs(10)));
     }
 
     fn pool_lock() -> std::sync::MutexGuard<'static, ()> {
