@@ -399,7 +399,7 @@ fn footer_shows_primary_action_and_shortcut(cx: &mut TestAppContext) {
 
     assert_eq!(label_of(cx, "footer-primary").as_deref(), Some("⏎ Open"));
     let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+K Actions"
+        "⌘+K Actions"
     } else {
         "Ctrl+K Actions"
     };

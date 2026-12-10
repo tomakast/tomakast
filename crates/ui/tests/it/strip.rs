@@ -3480,7 +3480,7 @@ fn a_search_tile_without_actions_has_add_to_home(cx: &mut TestAppContext) {
     assert!(ring(cx, "fake/a"));
     assert_eq!(footer_primary(cx), None, "no action for Enter");
     let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+K Actions"
+        "⌘+K Actions"
     } else {
         "Ctrl+K Actions"
     };

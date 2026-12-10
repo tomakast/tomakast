@@ -572,7 +572,7 @@ fn a_home_tile_without_actions_opens_a_panel_with_edit_home(cx: &mut TestAppCont
     setup_home(cx, &["plain"]);
     keys(cx, "tab");
     let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+K Actions"
+        "⌘+K Actions"
     } else {
         "Ctrl+K Actions"
     };
@@ -1046,7 +1046,7 @@ fn the_footer_reads_edit_home_and_done(cx: &mut TestAppContext) {
     assert_eq!(label(cx, "footer-context").as_deref(), Some("Edit Home"));
     assert_eq!(label(cx, "footer-primary").as_deref(), Some("⏎ Done"));
     let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+K Actions"
+        "⌘+K Actions"
     } else {
         "Ctrl+K Actions"
     };
