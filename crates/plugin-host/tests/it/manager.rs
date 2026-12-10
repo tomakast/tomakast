@@ -29,6 +29,13 @@ use tomakast_plugin_host::{
 const ID: &str = "kitchen-sink";
 /// How long the tests wait for something the manager does on its own thread.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a changed folder must be quiet before the tests' managers read it (500 ms in the
+/// launcher). A step a test takes while the manager watches is one write or one rename, so
+/// that no read can fall in the middle of it.
+const TEST_QUIET: Duration = Duration::from_millis(50);
+/// How long the tests watch for something that must not come: the manager acts within
+/// [`TEST_QUIET`] of a change, and at once on an event.
+const NOTHING_MORE: Duration = Duration::from_millis(200);
 
 fn now() -> LocalNow {
     LocalNow::from_unix_with_offset(1_800_000_000, 0)
@@ -95,6 +102,7 @@ impl Env {
             prefs,
         )
         .with_compile_exe(compile_exe())
+        .with_quiet(TEST_QUIET)
     }
 
     fn folder(&self) -> PathBuf {
@@ -106,6 +114,24 @@ impl Env {
         let dir = self.folder();
         copy_dir(&source().folder, &dir);
         dir
+    }
+
+    /// [`install`](Self::install) in one step, for a manager that watches: the copy is made
+    /// beside the plugins folder and renamed into it.
+    fn install_at_once(&self) -> PathBuf {
+        let staging = tempfile::tempdir_in(self.home.path()).unwrap();
+        copy_dir(&source().folder, staging.path());
+        let dir = self.folder();
+        std::fs::rename(staging.keep(), &dir).unwrap();
+        dir
+    }
+
+    /// Removes the plugin folder in one step, for a manager that watches: it is renamed out
+    /// of the plugins folder first.
+    fn remove_at_once(&self) {
+        let gone = self.home.path().join("removed");
+        std::fs::rename(self.folder(), &gone).unwrap();
+        std::fs::remove_dir_all(gone).unwrap();
     }
 
     /// Stores an `allow` grant for the folder's current content, as the review would.
@@ -718,13 +744,17 @@ fn allowing_in_the_review_view_loads_the_plugin() {
 // ---------------------------------------------------------------------------------------------
 // The watcher
 
-/// Review Focus: a folder still being copied is read only after 500 ms of quiet.
+/// Review Focus: a folder still being copied is read only once it has been quiet: each write
+/// starts the quiet time again. The quiet time here (1 s) is far longer than the pauses of
+/// the copy, so that no pause on a loaded machine reads the folder half-copied.
 #[test]
 fn half_copied_folder_waits_for_quiet() {
+    const QUIET: Duration = Duration::from_secs(1);
+    const PAUSE: Duration = Duration::from_millis(100);
     let env = env();
     let toml = std::fs::read(source().folder.join("plugin.toml")).unwrap();
     let wasm = std::fs::read(source().folder.join("plugin.wasm")).unwrap();
-    let spawned = spawn(env.manager());
+    let spawned = spawn(env.manager().with_quiet(QUIET));
     assert!(summary(&spawned.scanned()).is_empty());
     // Approved beforehand (after the startup scan, which forgets grants without a folder),
     // so that the one read loads the plugin.
@@ -741,10 +771,11 @@ fn half_copied_folder_waits_for_quiet() {
     let dir = env.folder();
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    let first = Instant::now();
+    std::thread::sleep(PAUSE);
     let half = wasm.len() / 2;
     std::fs::write(dir.join("plugin.wasm"), &wasm[..half]).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(PAUSE);
     {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -762,10 +793,12 @@ fn half_copied_folder_waits_for_quiet() {
 
     let (at, actions) = spawned.next();
     assert_eq!(summary(&actions), ["register:kitchen-sink"]);
+    // Quiet counted from the last write, not from the first.
     assert!(
-        at >= written + Duration::from_millis(500),
-        "loaded {:?} after the last write",
-        at - written
+        at >= written + QUIET,
+        "loaded {:?} after the last write ({:?} after the first)",
+        at - written,
+        at - first
     );
     assert_eq!(count(&spawned.stats.reads), 1);
     assert_eq!(count(&spawned.stats.compiles), 1);
@@ -785,8 +818,8 @@ fn broken_wasm_logged_once_and_retried_on_change() {
         (1, 1)
     );
 
-    // No retry loop.
-    spawned.assert_quiet(Duration::from_millis(1200));
+    // No retry loop: nothing in ten quiet times.
+    spawned.assert_quiet(TEST_QUIET * 10);
     assert_eq!(count(&stats.compiles), 1);
 
     // The same bytes written again: a file event, so the same content is tried again, but
@@ -803,7 +836,7 @@ fn broken_wasm_logged_once_and_retried_on_change() {
     // The other failure text is a change of the catalog, and only that.
     let batch = spawned.next_actions();
     assert!(summary(&batch).is_empty() && catalogs(&batch).len() == 1);
-    spawned.assert_quiet(Duration::from_millis(100));
+    spawned.assert_quiet(NOTHING_MORE);
     assert_eq!(count(&stats.failures_logged), 2);
 
     // A rescan is no change: the failed content is not tried again.
@@ -815,11 +848,14 @@ fn broken_wasm_logged_once_and_retried_on_change() {
             content_hash: Package::read(&dir).unwrap().content_hash,
         })
         .unwrap();
-    spawned.assert_quiet(Duration::from_millis(300));
+    spawned.assert_quiet(NOTHING_MORE);
     assert_eq!(count(&stats.compiles), compiles);
 
-    // A fixed wasm loads (an in-place update with the same permissions).
-    std::fs::copy(source().folder.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+    // A fixed wasm loads (an in-place update with the same permissions), renamed into place
+    // in one step.
+    let fixed = env.home.path().join("plugin.wasm");
+    std::fs::copy(source().folder.join("plugin.wasm"), &fixed).unwrap();
+    std::fs::rename(&fixed, dir.join("plugin.wasm")).unwrap();
     assert_eq!(summary(&spawned.next_actions()), ["register:kitchen-sink"]);
 }
 
@@ -972,7 +1008,7 @@ fn removed_folder_unregisters() {
     env.db.kv_set(ID, "k", b"v", 1).unwrap();
     env.db.kv_set("other", "k", b"v", 1).unwrap();
 
-    std::fs::remove_dir_all(env.folder()).unwrap();
+    env.remove_at_once();
     assert_eq!(
         summary(&spawned.next_actions()),
         ["unregister:kitchen-sink"]
@@ -986,7 +1022,7 @@ fn removed_folder_unregisters() {
         env.db.kv_get("other", "k").unwrap().is_some(),
         "another plugin's data"
     );
-    env.install();
+    env.install_at_once();
     assert_eq!(summary(&spawned.next_actions()), ["reviews:kitchen-sink"]);
 }
 
@@ -1061,7 +1097,7 @@ fn broken_plugin_is_unloaded_until_its_folder_changes() {
             content_hash: Package::read(&env.folder()).unwrap().content_hash,
         })
         .unwrap();
-    spawned.assert_quiet(Duration::from_millis(300));
+    spawned.assert_quiet(NOTHING_MORE);
 
     env.bump_version("0.1.2");
     assert_eq!(summary(&spawned.next_actions()), ["register:kitchen-sink"]);
@@ -1137,7 +1173,8 @@ fn a_config_change_sends_the_new_home_list() {
         HostEngine::new().unwrap(),
         PluginDb::open(&paths.db_file).unwrap(),
         BTreeMap::new(),
-    );
+    )
+    .with_quiet(TEST_QUIET);
     let spawned = spawn(manager);
     let stats = spawned.stats.clone();
     // The startup scan of an empty plugins folder; it sends no Home.
@@ -1176,7 +1213,7 @@ fn a_config_change_sends_the_new_home_list() {
 
     std::fs::write(&paths.config_file, "[[home.widgets]\n").unwrap();
     wait_until("the broken config read", || count(&stats.config_reads) == 2);
-    spawned.assert_quiet(Duration::from_millis(300));
+    spawned.assert_quiet(NOTHING_MORE);
 }
 
 /// Installs kitchen-sink as folder `name` (its id and name are `name`); `decision` stores a

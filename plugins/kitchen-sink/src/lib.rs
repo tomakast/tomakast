@@ -49,7 +49,8 @@
 //!
 //! Queries understood by `search`:
 //! - `spin`: never returns (an infinite loop), to test deadlines;
-//! - `slow:<text>`: busy-waits 90 ms, then answers one item titled `<text>`;
+//! - `zone:<text>`: calls `locale.local-time-zone` (a test's time zone source may hold the
+//!   search there), then answers one item titled `<text>`;
 //! - `echo:<text>`: one item `kitchen-sink/echo` titled `<text>`, with every field set (its
 //!   icon is the plugin file `icons/echo.png`);
 //! - `bad-shortcut`: one item whose action has a 100 KiB multi-line shortcut;
@@ -568,9 +569,9 @@ fn search_items(query: String) -> Result<Vec<Item>, String> {
         std::thread::sleep(Duration::from_secs(10));
         return Ok(Vec::new());
     }
-    if let Some(text) = query.strip_prefix("slow:") {
-        busy(Duration::from_millis(90));
-        return Ok(vec![item("slow", text)]);
+    if let Some(text) = query.strip_prefix("zone:") {
+        locale::local_time_zone();
+        return Ok(vec![item("zone", text)]);
     }
     if let Some(text) = query.strip_prefix("echo:") {
         return Ok(vec![Item {
