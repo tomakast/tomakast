@@ -1234,11 +1234,22 @@ mod tests {
     }
 
     /// The machine's git config left out, and a short debounce: the tests wait on each one.
+    /// The config file is not watched (one watch less for fseventsd) unless a test changes it
+    /// while the index runs.
     fn test_options() -> Options {
         Options {
             global_ignore: false,
             debounce: Duration::from_millis(20),
+            watch_config: false,
             ..Options::default()
+        }
+    }
+
+    /// `test_options` for a test that changes the config file while the index runs.
+    fn config_watched() -> Options {
+        Options {
+            watch_config: true,
+            ..test_options()
         }
     }
 
@@ -1381,7 +1392,7 @@ mod tests {
                 }
                 index
             }),
-            ..test_options()
+            ..config_watched()
         };
         let live = env.start(opts);
         wait_for("first walk", || has(&live, &env.path("a/old.txt")));
@@ -1514,7 +1525,7 @@ mod tests {
         touch(&env.path("a/one.txt"));
         touch(&env.path("b/two.txt"));
         env.write_config(&env.roots_config(&["a"]));
-        let live = env.start(test_options());
+        let live = env.start(config_watched());
         wait_for("first walk", || has(&live, &env.path("a/one.txt")));
         assert!(!has(&live, &env.path("b/two.txt")));
 
@@ -1540,7 +1551,7 @@ mod tests {
                     FileIndex::walk(rules)
                 }
             }),
-            ..test_options()
+            ..config_watched()
         };
         let live = Live::start_with(env.config.clone(), env.home.clone(), opts, {
             let seen = seen.clone();
@@ -1567,7 +1578,7 @@ mod tests {
         touch(&env.path("b/two.txt"));
         env.write_config(&env.roots_config(&["a"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let live = Live::start_with(env.config.clone(), env.home.clone(), test_options(), {
+        let live = Live::start_with(env.config.clone(), env.home.clone(), config_watched(), {
             let seen = seen.clone();
             move |files: &FilesSettings| seen.lock().unwrap().push(files.roots.clone())
         });
@@ -1750,7 +1761,7 @@ mod tests {
             // home and sub: the second watch fails as if the system's limit were reached.
             fake_watch_limit: Some(1),
             poll_every: Duration::from_millis(20),
-            ..test_options()
+            ..config_watched()
         };
         let live = env.start(opts);
         wait_for("first walk", || has(&live, &env.path("sub/x.txt")));
