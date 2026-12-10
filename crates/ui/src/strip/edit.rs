@@ -184,6 +184,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selection_after_removal_is_the_next_tile_else_the_last() {
+        assert_eq!(selected_position(1, &[0, 2]), Some(1));
+        assert_eq!(selected_position(3, &[0, 2]), Some(1));
+        assert_eq!(selected_position(0, &[]), None);
+        assert_eq!(selected_position(0, &[0, 2]), Some(0));
+    }
+
     /// Keys map with their modifiers; a key held since before the mode began repeats into
     /// it, so a held Backspace, Ctrl/Cmd+Z, Enter or Esc (held from the "Edit Home" that
     /// entered it) and Ctrl/Cmd+K do nothing, while a held arrow still moves.

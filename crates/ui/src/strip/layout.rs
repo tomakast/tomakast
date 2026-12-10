@@ -76,3 +76,17 @@ pub(crate) fn offset_for(slots: &[TileSlot], ix: usize, viewport: f32) -> f32 {
     let max = (content_width(slots) - viewport).max(0.);
     (slot.x - EDGE_PADDING).clamp(0., max)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use WidgetSize::Single;
+
+    #[test]
+    fn offset_for_clamps_to_the_scroll_range() {
+        let slots = slots(&[Single, Single, Single], 750.);
+        // Slot 2 at 742: 726 would scroll past 1113 - 750 = 363.
+        assert_eq!(content_width(&slots), 1113.);
+        assert_eq!(offset_for(&slots, 2, 750.), 363.);
+    }
+}

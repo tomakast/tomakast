@@ -210,6 +210,13 @@ mod tests {
     }
 
     #[test]
+    fn empty_places_nothing() {
+        assert!(justified(&[], 600., 120., 4.).is_empty());
+        assert!(masonry(&[], 3, 600., 4.).is_empty());
+        assert_eq!(height(&[]), 0.);
+    }
+
+    #[test]
     fn bad_aspects_place_as_squares() {
         for bad in [
             None,

@@ -1225,6 +1225,23 @@ mod tests {
     }
 
     #[test]
+    fn a_scaled_text_is_at_most_the_largest_text_size() {
+        let ops = plan(
+            &[
+                transform((0., 0.), (100., 100.), 0.),
+                text(0., 0., "huge", 200.),
+                Draw::PopTransform,
+            ],
+            canvas(100., 50.),
+            &theme(),
+        );
+        let [PaintOp::Text { size, .. }] = ops.as_slice() else {
+            panic!("{ops:?}");
+        };
+        assert_eq!(*size, px(MAX_TEXT_SIZE));
+    }
+
+    #[test]
     fn a_text_size_that_is_not_finite_is_not_drawn() {
         assert_eq!(text_size(10., (2., 2.)), Some(20.));
         assert_eq!(text_size(200., (100., 100.)), Some(MAX_TEXT_SIZE));
