@@ -271,6 +271,7 @@ impl PluginDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::DomainPattern;
     use tomakast_core::store::Store;
 
     /// A database file initialised by the core store (current schema), plus the plugin handle.
@@ -362,6 +363,47 @@ mod tests {
         let empty = dir.path().join("empty.db");
         drop(Connection::open(&empty).unwrap());
         assert!(PluginDb::open(&empty).is_err());
+    }
+
+    #[test]
+    fn grant_roundtrip_keeps_widgets() {
+        let (_d, db) = open();
+        assert_eq!(db.grant("p").unwrap(), None);
+        let mut g = Grant {
+            plugin_id: "p".into(),
+            content_hash: [7; 32],
+            permissions: Permissions {
+                storage: true,
+                http: vec![DomainPattern::parse("*.example.org").unwrap()],
+                ..Permissions::default()
+            },
+            name: "P".into(),
+            author: Some("Someone".into()),
+            widgets: vec![
+                WidgetGrant {
+                    id: "clock".into(),
+                    title: "Clock".into(),
+                },
+                WidgetGrant {
+                    id: "weather".into(),
+                    title: "Weather \"now\"".into(),
+                },
+            ],
+            decision: GrantDecision::Allow,
+            decided_at: 10,
+            updated_at: 10,
+        };
+        db.set_grant(&g).unwrap();
+        assert_eq!(db.grant("p").unwrap(), Some(g.clone()));
+        // Replacing keeps one row per plugin.
+        g.content_hash = [8; 32];
+        g.decision = GrantDecision::Deny;
+        g.updated_at = 20;
+        g.author = None;
+        g.widgets.clear();
+        db.set_grant(&g).unwrap();
+        assert_eq!(db.grant("p").unwrap(), Some(g));
+        assert_eq!(db.grant("other").unwrap(), None);
     }
 
     #[test]

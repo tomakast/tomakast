@@ -443,6 +443,20 @@ mod tests {
     const SEC: Duration = Duration::from_secs(1);
 
     #[test]
+    fn asks_at_the_same_time_share_one_search_and_its_answer_is_kept() {
+        let (source, calls) = counting(
+            "os",
+            SEC,
+            Duration::from_millis(50),
+            Ok(fix(52.52437, 13.41053, 3)),
+        );
+        let locator = Locator::with_sources(vec![source]);
+        assert_eq!(ask_n(&locator, 3), vec![Ok(fix(52.5, 13.4, 11)); 3]);
+        assert_eq!(ask_n(&locator, 2), vec![Ok(fix(52.5, 13.4, 11)); 2]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn sources_are_tried_in_turn_and_the_first_answer_wins() {
         let (os, _) = counting("os", SEC, Duration::ZERO, Err("off".into()));
         let (zone, zone_calls) = counting("zone", SEC, Duration::ZERO, Ok(fix(55.75, 37.62, 500)));

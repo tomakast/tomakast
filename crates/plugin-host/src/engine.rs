@@ -204,4 +204,20 @@ mod tests {
             }
         }
     }
+
+    /// A component runs when it records no API version, or one this host runs that its
+    /// plugin.toml states.
+    #[test]
+    fn check_needs_a_supported_version_that_the_manifest_states() {
+        assert_eq!(check_api_version(Some("0.1.0"), "0.1.0"), Ok(()));
+        assert_eq!(check_api_version(None, "0.1.0"), Ok(()), "no marker");
+        assert!(
+            check_api_version(Some("0.2.0"), "0.2.0").is_err(),
+            "unsupported"
+        );
+        assert!(
+            check_api_version(Some("0.1.0"), "0.2.0").is_err(),
+            "disagree"
+        );
+    }
 }

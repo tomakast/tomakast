@@ -850,6 +850,19 @@ http = ["example.com", "*.example.org"]
         }
     }
 
+    /// A command entry has no `mode` (Ruling AP) or other unknown key.
+    #[test]
+    fn manifest_command_has_no_mode_key() {
+        let mode = with(
+            "ok",
+            "[[commands]]\nid = \"a\"\ntitle = \"t\"\nmode = \"view\"\n",
+        );
+        assert!(matches!(
+            Manifest::parse(&mode, "ok"),
+            Err(ManifestError::Syntax(_))
+        ));
+    }
+
     #[test]
     fn manifest_command_icon_follows_the_id_rule() {
         let icon = |name: &str| {
@@ -1201,6 +1214,14 @@ http = ["example.com", "*.example.org"]
             ..Permissions::default()
         };
         assert!(!bare.is_subset_of(&base));
+    }
+
+    /// Every permission a manifest asks for is named in the approval prompt, one line each.
+    #[test]
+    fn every_permission_is_described() {
+        let m = Manifest::parse(FULL, "kitchen-sink").unwrap();
+        assert_eq!(m.permissions.describe().len(), 8);
+        assert!(Permissions::default().describe().is_empty());
     }
 
     /// A manifest with one preference of `body`, under the key `p`.
