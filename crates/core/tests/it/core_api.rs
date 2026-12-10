@@ -105,30 +105,41 @@ fn search_items_leaves_the_launcher_search_alone() {
     assert!(core.indexed_item(&ItemId::new("fake", "zz")).is_none());
 }
 
+/// A successful run counts for ranking, in the store and the engine, and its query is
+/// recorded as typed; a reply without `ReplaceItems` leaves the items as they are.
 #[test]
-fn successful_action_records_usage_in_store_and_engine() {
+fn successful_action_records_usage_and_the_query_as_typed() {
     let (mut core, store, _d) = core_with(two_items(), ok);
     drain(&mut core);
     assert_eq!(hits(&mut core, "")[0], "Alpha");
     let beta = ItemId::new("fake", "b");
-    match execute(&mut core, &beta, "be") {
-        CoreUpdate::ActionDone { effects, .. } => assert_eq!(effects, [Effect::CloseWindow]),
+    match execute(&mut core, &beta, "Be") {
+        CoreUpdate::ActionDone {
+            effects,
+            items_changed,
+            ..
+        } => {
+            assert_eq!(effects, [Effect::CloseWindow]);
+            assert!(!items_changed);
+        }
         other => panic!("expected ActionDone, got {other:?}"),
     }
     assert_eq!(store.load_usage(0).unwrap().len(), 1);
     assert_eq!(hits(&mut core, "")[0], "Beta");
+    assert_eq!(core.history().nth_query(0), Some("Be".into()));
 }
 
 #[test]
-fn failed_action_does_not_record_usage() {
+fn failed_action_records_no_usage_or_query() {
     let (mut core, store, _d) = core_with(two_items(), fail);
     drain(&mut core);
     let alpha = ItemId::new("fake", "a");
     assert!(matches!(
-        execute(&mut core, &alpha, ""),
+        execute(&mut core, &alpha, "al"),
         CoreUpdate::ActionFailed { .. }
     ));
     assert!(store.load_usage(0).unwrap().is_empty());
+    assert!(core.history().entries().is_empty());
 }
 
 fn preview() -> anyhow::Result<Vec<Effect>> {
@@ -356,33 +367,6 @@ fn replace_items_from_a_view_event_is_applied_by_the_core() {
 }
 
 #[test]
-fn replies_without_replace_items_do_not_change_items() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-
-    match execute(&mut core, &ItemId::new("fake", "a"), "") {
-        CoreUpdate::ActionDone { items_changed, .. } => assert!(!items_changed),
-        other => panic!("expected ActionDone, got {other:?}"),
-    }
-}
-
-#[test]
-fn successful_action_records_the_query_as_typed() {
-    let (mut core, _s, _d) = core_with(two_items(), ok);
-    drain(&mut core);
-    execute(&mut core, &ItemId::new("fake", "b"), "Be");
-    assert_eq!(core.history().nth_query(0), Some("Be".into()));
-}
-
-#[test]
-fn failed_action_does_not_record_the_query() {
-    let (mut core, _s, _d) = core_with(two_items(), fail);
-    drain(&mut core);
-    execute(&mut core, &ItemId::new("fake", "a"), "al");
-    assert!(core.history().entries().is_empty());
-}
-
-#[test]
 fn run_with_an_empty_query_records_nothing() {
     let (mut core, _s, _d) = core_with(two_items(), ok);
     drain(&mut core);
@@ -534,8 +518,17 @@ fn record_usage_from_a_view_event_ranks_the_item() {
     let (mut core, store, _d) = core_with_view_reply(records_own_item);
     assert_eq!(dynamic_ids(&mut core, "rep"), ["m/x", "m/y"]);
 
-    view_event(&mut core);
+    let update = view_event(&mut core);
 
+    match update {
+        CoreUpdate::ViewEffects { effects, .. } => {
+            assert!(
+                effects.is_empty(),
+                "the UI never sees RecordUsage: {effects:?}"
+            )
+        }
+        other => panic!("expected ViewEffects, got {other:?}"),
+    }
     assert_eq!(store.load_usage(0).unwrap().len(), 1);
     assert_eq!(dynamic_ids(&mut core, "rep"), ["m/y", "m/x"]);
 }
@@ -557,14 +550,4 @@ fn record_usage_for_another_provider_is_dropped() {
     view_event(&mut core);
 
     assert!(store.load_usage(0).unwrap().is_empty());
-}
-
-#[test]
-fn record_usage_never_reaches_the_ui() {
-    let (mut core, _s, _d) = core_with_view_reply(records_own_item);
-
-    match view_event(&mut core) {
-        CoreUpdate::ViewEffects { effects, .. } => assert!(effects.is_empty(), "{effects:?}"),
-        other => panic!("expected ViewEffects, got {other:?}"),
-    }
 }

@@ -822,23 +822,7 @@ fn action(name: &str) -> WidgetEvent {
 }
 
 #[test]
-fn set_widget_image_bumps_the_version() {
-    let mut core = core_with(module().with_widget_events(set_image));
-
-    core.send_widget_event(&key(), action("a")).unwrap();
-    apply_until(&mut core, event_finished);
-    assert_eq!(core.widget_image("fake", "i"), Some((1, image("i", &[1]))));
-    core.send_widget_event(&key(), action("b")).unwrap();
-    apply_until(&mut core, event_finished);
-
-    assert_eq!(
-        core.widget_image("fake", "i"),
-        Some((2, image("i", &[2, 2])))
-    );
-}
-
-#[test]
-fn storing_identical_image_bytes_keeps_the_version() {
+fn a_widget_images_version_changes_only_with_its_bytes() {
     let mut core = core_with(module().with_widget_events(set_image));
 
     core.send_widget_event(&key(), action("a")).unwrap();
@@ -2037,40 +2021,20 @@ fn an_answer_landing_after_the_hide_is_not_kept() {
     assert_eq!(condition_tiles(&core), ["calc/w"]);
 }
 
-/// Runs `copy` on `key`'s tile and applies its answer.
-fn copy_on(core: &mut Core, key: &TileKey) -> CoreUpdate {
-    core.send_widget_event(
-        key,
-        WidgetEvent::Action {
-            node: None,
-            action: "copy".into(),
-        },
-    )
-    .unwrap()
-    .expect("a request");
-    apply_until(core, event_finished)
-}
-
 /// A query is recorded when an action runs from it, and a tile's action is
 /// one: each tile records the query it was answered for.
 #[test]
 fn a_tile_action_records_its_query_in_the_history() {
     let mut core = core_of(vec![Tiles::new("calc", &["w"]).answering(calc)]);
     search_and_apply(&mut core, "2+2");
-    copy_on(&mut core, &calc_key("4"));
+    press_on(&mut core, &calc_key("4"), action("copy"));
     search_and_apply(&mut core, "2+23");
-    copy_on(&mut core, &calc_key("25"));
+    press_on(&mut core, &calc_key("25"), action("copy"));
 
     core.widgets_hidden();
     core.record_hidden_query("2+23", now());
 
-    let queries: Vec<String> = core
-        .history()
-        .entries()
-        .into_iter()
-        .map(|entry| entry.query)
-        .collect();
-    assert_eq!(queries, ["2+23", "2+2"]);
+    assert_eq!(history_queries(&core), ["2+23", "2+2"]);
 }
 
 fn pointer_on(node: &str, kind: PointerKind) -> WidgetEvent {
@@ -2141,7 +2105,7 @@ fn a_tile_action_of_an_exempt_provider_records_nothing() {
     let mut core = core_of(vec![Tiles::new("calc", &["w"]).answering(calc)]);
     core.exempt_from_history("calc");
     search_and_apply(&mut core, "2+2");
-    copy_on(&mut core, &calc_key("4"));
+    press_on(&mut core, &calc_key("4"), action("copy"));
     core.send_widget_event(&calc_key("4"), pointer(PointerKind::Move))
         .unwrap();
 
