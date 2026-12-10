@@ -906,6 +906,8 @@ fn tab_walks_the_bar_and_its_keys_open_the_menus(cx: &mut TestAppContext) {
         press(cx, "tab");
     }
     assert_eq!(ring(cx), Some(4));
+    press(cx, "right");
+    assert_eq!(ring(cx), Some(4));
     press_mod(cx, "3");
     press(cx, "escape");
     assert_eq!(ring(cx), Some(2));
