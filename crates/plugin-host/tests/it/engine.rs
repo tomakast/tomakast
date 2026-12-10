@@ -139,15 +139,17 @@ fn cache_hit_does_not_wait_for_another_compile() {
         path
     };
 
-    // Another plugin's compile child: it says it started, then waits for `release` (at most
-    // 10 s) and fails.
-    let (started, release) = (data.path().join("started"), data.path().join("release"));
+    // Another plugin's compile child: it says it started, waits for `release` (at most 10 s),
+    // says it ended and fails.
+    let marker = |name: &str| data.path().join(name);
+    let (started, release, ended) = (marker("started"), marker("release"), marker("ended"));
     let slow = script(
         "slow-child",
         format!(
-            "touch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\nexit 1\n",
+            "touch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\ntouch '{}'\nexit 1\n",
             started.display(),
-            release.display()
+            release.display(),
+            ended.display()
         ),
     );
     // The hit's compile child: counts its runs, then compiles.
@@ -171,7 +173,7 @@ fn cache_hit_does_not_wait_for_another_compile() {
         }
         engine.load(hash, &wasm, &cache, &counting).unwrap();
         assert!(
-            !compiling.is_finished(),
+            !ended.exists(),
             "the hit returned only after the other compile"
         );
         assert!(!runs.exists(), "the hit ran a compile child");

@@ -746,11 +746,13 @@ fn allowing_in_the_review_view_loads_the_plugin() {
 
 /// Review Focus: a folder still being copied is read only once it has been quiet: each write
 /// starts the quiet time again. The quiet time here (1 s) is far longer than the pauses of
-/// the copy, so that no pause on a loaded machine reads the folder half-copied.
+/// the copy, so that no pause on a loaded machine reads the folder half-copied; the pauses
+/// together (500 ms) are longer than the file events take to arrive (FSEvents batches them),
+/// so that a quiet time counted from the first write would end before the one asserted.
 #[test]
 fn half_copied_folder_waits_for_quiet() {
     const QUIET: Duration = Duration::from_secs(1);
-    const PAUSE: Duration = Duration::from_millis(100);
+    const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(300)];
     let env = env();
     let toml = std::fs::read(source().folder.join("plugin.toml")).unwrap();
     let wasm = std::fs::read(source().folder.join("plugin.wasm")).unwrap();
@@ -772,10 +774,10 @@ fn half_copied_folder_waits_for_quiet() {
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
     let first = Instant::now();
-    std::thread::sleep(PAUSE);
+    std::thread::sleep(PAUSES[0]);
     let half = wasm.len() / 2;
     std::fs::write(dir.join("plugin.wasm"), &wasm[..half]).unwrap();
-    std::thread::sleep(PAUSE);
+    std::thread::sleep(PAUSES[1]);
     {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
