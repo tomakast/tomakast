@@ -1603,23 +1603,19 @@ mod tests {
 
     #[test]
     fn prefilter_never_drops_a_match() {
-        let tmp = crate::tempdir();
         let names = generated_names(2000);
-        for (i, name) in names.iter().enumerate() {
-            touch(&tmp.path().join(format!("d{}", i % 10)).join(name));
-        }
-        let idx = index_of(tmp.path());
-        // A file system that ignores the form of a name (APFS) holds `Café` and `Cafe\u{301}`
-        // as one file.
-        let on_disk: usize = (0..10)
-            .map(|d| {
-                fs::read_dir(tmp.path().join(format!("d{d}")))
-                    .unwrap()
-                    .count()
-            })
-            .sum();
-        assert_eq!(idx.len(), on_disk + 10 + 1);
-        let sig = Sig::new(tmp.path());
+        let folders: Vec<String> = (0..10).map(|d| format!("/r/d{d}")).collect();
+        let files: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("{}/{name}", folders[i % 10]))
+            .collect();
+        let mut specs: Vec<Spec> = vec![("/r", true, NOW, 0, None)];
+        specs.extend(folders.iter().map(|f| (f.as_str(), true, NOW, 0, None)));
+        specs.extend(files.iter().map(|f| file(f, NOW)));
+        let idx = mem_index(&specs);
+        assert_eq!(idx.len(), names.len() + 10 + 1);
+        let sig = Sig::new(Path::new("/r"));
 
         // The oracle: every entry, scored with keys built from scratch, in the composed form
         // names are matched in.
