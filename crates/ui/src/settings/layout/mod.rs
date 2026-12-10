@@ -113,6 +113,8 @@ pub(crate) struct Group {
     /// time its page is shown, and opened again each time this turns true, unless the user
     /// closed it with a click.
     pub(crate) wants_open: bool,
+    /// The last row is drawn under the box, in none (a list's add and reset buttons).
+    pub(crate) footer: bool,
 }
 
 impl Group {
@@ -127,6 +129,13 @@ impl Group {
 
     pub(crate) fn description(mut self, description: impl Into<String>) -> Group {
         self.description = Some(description.into());
+        self
+    }
+
+    /// `row` last, under the box, in none.
+    pub(crate) fn footer(mut self, row: Row) -> Group {
+        self.rows.push(row);
+        self.footer = true;
         self
     }
 

@@ -4,8 +4,8 @@
 //! whose picker writes a folder under the home folder with `~`; and Excluded, the folders and
 //! name patterns left out, as written, with a picker and a field that takes a name pattern
 //! (one that does not parse is refused under the field). A list is a titled box of lines, as
-//! on the Widgets page: each entry with its icon and a remove icon button, then the list's
-//! add and reset buttons.
+//! on the Widgets page: each entry with its icon and a remove icon button; the list's add and
+//! reset buttons are under the box.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -69,7 +69,7 @@ pub(super) fn page(
     if roots.is_empty() {
         folders = folders.row(note("files-empty", "Nothing is indexed".into(), palette));
     }
-    let folders = folders.row(list_row(view, this, ROOTS));
+    let folders = folders.footer(list_row(view, this, ROOTS));
     let excluded = list_group(EXCLUDE)
         .rows(list(view, EXCLUDE).iter().enumerate().map(|(ix, entry)| {
             let icon = if FilesSettings::is_path_entry(entry) {
@@ -79,8 +79,8 @@ pub(super) fn page(
             };
             entry_row(view, this, EXCLUDE, ix, entry, entry.clone(), icon)
         }))
-        .row(list_row(view, this, EXCLUDE))
-        .row(pattern_row(view, this));
+        .row(pattern_row(view, this))
+        .footer(list_row(view, this, EXCLUDE));
     let page = Page::new(
         SettingsPage::Files,
         Section::Launcher,

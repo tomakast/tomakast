@@ -12,6 +12,7 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -166,6 +167,7 @@ pub(crate) fn page_body(
     div()
         .id("settings-page")
         .test_support()
+        .relative()
         .flex_1()
         .min_h_0()
         .flex()
@@ -188,6 +190,9 @@ pub(crate) fn page_body(
                         .pb(px(top + theme::SETTINGS_GROUP_GAP)),
                 ),
         )
+        // Over the page, outside the scrolled content: shown while it scrolls, as macOS
+        // shows one.
+        .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Scrolling))
         .into_any_element()
 }
 
@@ -252,11 +257,27 @@ fn render_group(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let rows: Vec<(usize, &Row)> = shown
+    let mut rows: Vec<(usize, &Row)> = shown
         .rows
         .iter()
         .filter_map(|&ix| Some((ix, group.rows.get(ix)?)))
         .collect();
+    let footer = rows
+        .pop_if(|(ix, _)| group.footer && *ix + 1 == group.rows.len())
+        .map(|(ix, row)| {
+            div()
+                .pt(px(theme::SETTINGS_HEADING_GAP))
+                .child(render_row(
+                    ("settings-row", ix).into(),
+                    row,
+                    true,
+                    0.,
+                    palette,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        });
     let header = (group.title.is_some() || group.description.is_some()).then(|| {
         div()
             .px(px(theme::SETTINGS_TEXT_INSET))
@@ -310,6 +331,7 @@ fn render_group(
         .flex_col()
         .children(header)
         .children(body)
+        .children(footer)
         .into_any_element()
 }
 

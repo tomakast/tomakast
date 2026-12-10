@@ -5818,7 +5818,8 @@ fn files_add_folder_writes_tilde_path_keeping_comments(cx: &mut TestAppContext) 
     );
     assert!(has_label(cx, "Remove ~/Projects from Folders"));
 
-    // The Excluded list's own picker; a cancelled one writes nothing.
+    // The Excluded list's own picker, under the box; a cancelled one writes nothing.
+    scroll_page(cx, -2000.);
     click(cx, "Add folder to Excluded");
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
