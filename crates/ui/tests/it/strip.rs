@@ -2604,6 +2604,13 @@ fn enter_on_a_stale_selected_tile_falls_back_to_the_first_row(cx: &mut TestAppCo
     let core = launch(cx, vec![Box::new(Calc(calc)), Box::new(echo)]);
     type_text(cx, "2+2");
     deliver_answers(cx, &core);
+    // Echo's row for `2+2` too: else, coming late, it would pass below for the row of `2+23`.
+    while root_selection(cx).as_deref() != Some("Echo") {
+        let ev = wait_event(&core.borrow().events());
+        let update = core.borrow_mut().apply(ev, LocalNow::now());
+        hand(cx, update);
+        cx.run_until_parked();
+    }
     assert!(ring(cx, CALC_TILE));
     delay.store(300, Ordering::SeqCst);
 
