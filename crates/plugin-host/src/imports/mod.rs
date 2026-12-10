@@ -487,34 +487,55 @@ mod tests {
 
     const MIB: usize = 1024 * 1024;
 
+    /// The 64 MiB memory and 10 000 table-element limits count every memory and table
+    /// together, a growth by its delta; the step that would pass a limit fails and marks it hit.
     #[test]
-    fn memory_limit_counts_every_memory() {
-        let mut limits = Limits::default();
-        // Two memories of 32 MiB reach the limit together; a third byte does not fit.
-        assert!(limits.memory_growing(0, 32 * MIB, None).unwrap());
-        assert!(limits.memory_growing(0, 32 * MIB, None).unwrap());
-        assert!(limits.memory_growing(0, 1, None).is_err());
-        assert!(limits.hit.is_some());
-    }
-
-    #[test]
-    fn memory_growth_counts_the_delta() {
-        let mut limits = Limits::default();
-        assert!(limits.memory_growing(0, MIB, None).unwrap());
-        assert!(limits.memory_growing(MIB, 64 * MIB, None).unwrap());
-        assert!(limits.hit.is_none());
-        assert!(
-            limits
-                .memory_growing(64 * MIB, 64 * MIB + 65536, None)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn table_limit_counts_every_table() {
-        let mut limits = Limits::default();
-        assert!(limits.table_growing(0, 6_000, None).unwrap());
-        assert!(limits.table_growing(0, 4_000, None).unwrap());
-        assert!(limits.table_growing(0, 1, None).is_err());
+    fn store_limits_count_every_memory_and_table() {
+        #[derive(Clone, Copy, Debug)]
+        enum Grow {
+            Memory,
+            Table,
+        }
+        use Grow::{Memory, Table};
+        /// What grows, from how much to how much, and whether it fits.
+        type Step = (Grow, usize, usize, bool);
+        let cases: [(&str, &[Step]); 3] = [
+            (
+                "two memories of 32 MiB reach the limit together",
+                &[
+                    (Memory, 0, 32 * MIB, true),
+                    (Memory, 0, 32 * MIB, true),
+                    (Memory, 0, 1, false),
+                ],
+            ),
+            (
+                "a memory's growth counts the delta",
+                &[
+                    (Memory, 0, MIB, true),
+                    (Memory, MIB, 64 * MIB, true),
+                    (Memory, 64 * MIB, 64 * MIB + 65536, false),
+                ],
+            ),
+            (
+                "tables count together",
+                &[
+                    (Table, 0, 6_000, true),
+                    (Table, 0, 4_000, true),
+                    (Table, 0, 1, false),
+                ],
+            ),
+        ];
+        for (case, steps) in cases {
+            let mut limits = Limits::default();
+            for &(grow, current, desired, fits) in steps {
+                let result = match grow {
+                    Memory => limits.memory_growing(current, desired, None),
+                    Table => limits.table_growing(current, desired, None),
+                };
+                let step = format!("{case}: {grow:?} {current} -> {desired}");
+                assert_eq!(result.is_ok(), fits, "{step}");
+                assert_eq!(limits.hit.is_some(), !fits, "{step}");
+            }
+        }
     }
 }

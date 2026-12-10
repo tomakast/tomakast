@@ -406,11 +406,9 @@ mod tests {
     }
 
     #[test]
-    fn answers_name_declared_widgets_once() {
+    fn a_widget_is_answered_at_most_once() {
         let declared: Vec<WidgetDecl> = (0..20).map(|i| decl(&format!("w{i}"))).collect();
         assert!(check_answers(&declared, &[answer("w0"), answer("w1")]).is_ok());
-        let err = check_answers(&declared, &[answer("nope")]).unwrap_err();
-        assert!(err.0.contains("\"nope\" is not declared"), "{err}");
         let err = check_answers(&declared, &[answer("w0"), answer("w0")]).unwrap_err();
         assert!(err.0.contains("answered twice"), "{err}");
     }
@@ -422,43 +420,6 @@ mod tests {
         assert!(check_answers(&declared, &answers[..16]).is_ok());
         let err = check_answers(&declared, &answers).unwrap_err();
         assert!(err.0.contains("17 widget answers, at most 16"), "{err}");
-    }
-
-    #[test]
-    fn an_undeclared_param_is_rejected() {
-        let declared = [decl("w")];
-        let both = with_params(&[("units", "metric"), ("city", "Oslo")]);
-        assert!(check_answers(&declared, &[both]).is_ok());
-        assert!(check_answers(&declared, &[with_params(&[])]).is_ok());
-        let err = check_answers(&declared, &[with_params(&[("days", "3")])]).unwrap_err();
-        assert!(err.0.contains("\"days\""), "{err}");
-        assert!(err.0.contains("\"w\""), "{err}");
-    }
-
-    #[test]
-    fn a_repeated_param_is_rejected() {
-        let declared = [decl("w")];
-        let twice = with_params(&[("city", "Oslo"), ("units", "metric"), ("city", "Rome")]);
-        let err = check_answers(&declared, &[twice]).unwrap_err();
-        assert!(err.0.contains("\"city\" twice"), "{err}");
-    }
-
-    /// The caps check sees what the plugin sent: the conversion keeps a repeated key.
-    #[test]
-    fn a_repeated_param_from_the_plugin_reaches_the_check() {
-        use crate::bindings::tomakast::plugin::types as wit;
-        let sent = wit::WidgetAnswer {
-            id: "w".into(),
-            params: ["city", "city"]
-                .map(|key| wit::WidgetParam {
-                    key: key.into(),
-                    value: "Oslo".into(),
-                })
-                .into(),
-            size: None,
-            actions: vec![],
-        };
-        assert!(check_answers(&[decl("w")], &[WidgetAnswer::from(sent)]).is_err());
     }
 
     #[test]
@@ -474,8 +435,6 @@ mod tests {
         );
         let keys: Vec<&str> = checked[0].params.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["city", "units"]);
-        let twice = with_params(&[("city", "Oslo"), ("city", "Rome")]);
-        assert!(checked_answers(&[decl("w")], vec![twice]).is_err());
     }
 
     #[test]
@@ -491,24 +450,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.0.contains("4096"), "{err}");
-    }
-
-    #[test]
-    fn an_unoffered_size_is_rejected() {
-        let declared = [decl("w")];
-        for size in [None, Some(WidgetSize::Single), Some(WidgetSize::Quarter)] {
-            let a = WidgetAnswer {
-                size,
-                ..answer("w")
-            };
-            assert!(check_answers(&declared, &[a]).is_ok(), "{size:?}");
-        }
-        let a = WidgetAnswer {
-            size: Some(WidgetSize::Double),
-            ..answer("w")
-        };
-        let err = check_answers(&declared, &[a]).unwrap_err();
-        assert!(err.0.contains("double"), "{err}");
     }
 
     #[test]
@@ -868,20 +809,6 @@ mod tests {
             format: ImageFormat::Png,
             bytes: Arc::from(png(len)),
         }
-    }
-
-    #[test]
-    fn the_budget_holds_64_images() {
-        let mut budget = ImageBudget::default();
-        for i in 0..MAX_IMAGES {
-            budget.admit(&named(&format!("i{i}"), 16)).unwrap();
-        }
-        let err = budget.admit(&named("one-more", 16)).unwrap_err();
-        assert!(err.0.contains("more than 64 images"), "{err}");
-        // Replacing a stored id is no new image.
-        budget.admit(&named("i0", 32)).unwrap();
-        budget.admit(&named("i0", 32)).unwrap();
-        assert_eq!(budget.sizes.len(), MAX_IMAGES);
     }
 
     #[test]

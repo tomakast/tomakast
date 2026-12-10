@@ -273,8 +273,12 @@ mod tests {
         }
     }
 
+    /// Locales give their language codes, without repeats, at most sixteen.
     #[test]
     fn language_codes_keep_the_language_only() {
+        let many: Vec<String> = (0..40u8)
+            .map(|i| format!("{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char))
+            .collect();
         let raw = [
             "en_US.UTF-8",
             "ru_RU",
@@ -286,18 +290,15 @@ mod tests {
             "x",
             "toolong",
         ];
-        assert_eq!(
-            language_codes(raw.map(String::from)),
-            ["en", "ru", "zh", "pt"].map(String::from)
-        );
-    }
-
-    #[test]
-    fn language_codes_are_at_most_sixteen() {
-        let many: Vec<String> = (0..40u8)
-            .map(|i| format!("{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char))
-            .collect();
-        assert_eq!(language_codes(many).len(), MAX_LANGUAGES);
+        for (raw, expected) in [
+            (
+                raw.map(String::from).to_vec(),
+                ["en", "ru", "zh", "pt"].map(String::from).to_vec(),
+            ),
+            (many.clone(), many[..MAX_LANGUAGES].to_vec()),
+        ] {
+            assert_eq!(language_codes(raw.clone()), expected, "{raw:?}");
+        }
     }
 
     #[test]

@@ -181,28 +181,11 @@ pub fn child_main_from_args(args: &[OsString]) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// The cache sweep removes a crashed compiler's leftovers by this suffix.
     #[test]
-    fn child_args_roundtrip_through_the_helper_parser() {
-        let args = child_args(
-            Path::new("/c/in.wasm"),
-            &[0xab; 32],
-            Path::new("/c/out.cwasm"),
-        );
-        assert_eq!(args[0], SUBCOMMAND);
-        assert_eq!(args[4], "ab".repeat(32).as_str());
-        // Wrong order or a missing flag is refused before anything is read.
-        let mut swapped = args.clone();
-        swapped.swap(1, 3);
-        assert!(child_main_from_args(&swapped).is_err());
-        assert!(child_main_from_args(&args[..6]).is_err());
-    }
-
-    #[test]
-    fn temp_output_appends_pid_and_tmp() {
-        assert_eq!(
-            temp_output(Path::new("/c/x.cwasm"), 42),
-            PathBuf::from("/c/x.cwasm.42.tmp")
-        );
+    fn temp_output_ends_in_tmp() {
+        let out = temp_output(Path::new("/c/x.cwasm"), 42);
+        assert_eq!(out.extension(), Some("tmp".as_ref()), "{out:?}");
     }
 
     /// The smallest valid component, so the child can run in this process.

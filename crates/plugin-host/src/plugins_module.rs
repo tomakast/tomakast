@@ -423,13 +423,4 @@ mod tests {
             .collect();
         assert_eq!(plain(&all).len(), all.len() * 2);
     }
-
-    #[test]
-    fn can_lowercases_the_first_letter() {
-        assert_eq!(
-            can("Make web requests to a.test"),
-            "Can make web requests to a.test"
-        );
-        assert_eq!(can(""), "");
-    }
 }

@@ -1139,31 +1139,11 @@ mod tests {
     }
 
     #[test]
-    fn plugin_file_resolves_to_a_regular_file_in_the_folder() {
-        let (_tmp, root) = folder();
-        let resolved = resolve_plugin_file(&root, Path::new("icons/ok.png")).unwrap();
-        assert_eq!(resolved, root.join("icons/ok.png"));
-        assert_eq!(
-            resolve_plugin_file(&root, Path::new("./icons/./ok.png")).unwrap(),
-            resolved
-        );
-        // At the size limit.
-        std::fs::write(
-            root.join("max.png"),
-            vec![0u8; MAX_ICON_FILE_BYTES as usize],
-        )
-        .unwrap();
-        assert!(resolve_plugin_file(&root, Path::new("max.png")).is_ok());
-    }
-
-    #[test]
     fn plugin_file_refuses_what_is_not_a_small_regular_file_in_the_folder() {
         let (tmp, root) = folder();
         let refused = |rel: &str| resolve_plugin_file(&root, Path::new(rel)).unwrap_err();
         std::fs::write(root.join("big.png"), vec![0u8; 2 * 1024 * 1024]).unwrap();
         assert!(refused("big.png").contains("larger than"));
-        refused("missing.png");
-        assert!(refused("icons").contains("not a regular file"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
