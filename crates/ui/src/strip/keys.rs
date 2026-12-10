@@ -421,6 +421,29 @@ mod tests {
                 Actions,
                 (TileSelected(1), Outcome::OpenActions(1)),
             ),
+            // On a focused tile Enter runs it, on its button the button; Actions opens its
+            // panel from either.
+            (
+                parts,
+                true,
+                strip(0, None),
+                Enter,
+                (strip(0, None), Outcome::RunPrimary(0)),
+            ),
+            (
+                parts,
+                true,
+                strip(2, Some(0)),
+                Enter,
+                (strip(2, Some(0)), Outcome::RunPart { tile: 2, part: 0 }),
+            ),
+            (
+                parts,
+                true,
+                strip(2, Some(0)),
+                Actions,
+                (strip(2, Some(0)), Outcome::OpenActions(2)),
+            ),
             // Up goes on up the screen, to the field.
             (two, true, TileSelected(1), Up, (Field, handled)),
             (two, true, TileSelected(1), Tab, (strip(1, None), handled)),
