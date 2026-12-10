@@ -2,6 +2,7 @@
 //! RSS is per process, and other tests would allocate concurrently. Linux only (`VmRSS`).
 #![cfg(target_os = "linux")]
 
+#[path = "it/support/mod.rs"]
 mod support;
 
 use support::{compile_exe, guest, sha256};

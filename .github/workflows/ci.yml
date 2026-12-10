@@ -15,13 +15,16 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Debug info for gpui and wasmtime fills the runner's disk during `cargo test`.
+  # Debug info for gpui and wasmtime is most of what a test build writes.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
 
+# Two jobs side by side: lint (fmt and clippy, which only type-check) and test (which builds and
+# runs). Each keeps its own cache, written by main only: a pull request reads main's and leaves
+# it in place, so caches of other branches never push it out of the repository's quota.
 jobs:
-  check:
-    name: check (${{ matrix.os }})
+  lint:
+    name: lint (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -33,11 +36,6 @@ jobs:
           || fromJSON(format('["{0}-latest"]', inputs.os)) }}
     steps:
       - uses: actions/checkout@v4
-      - name: Free disk space (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -49,12 +47,13 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-wasip2, aarch64-apple-darwin, x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # `--all-targets` turns on plugin-host's `testing` feature (its tests dev-depend on it);
       # this checks the production configuration, without the test-only recorder.
       - run: cargo clippy -p tomakast-plugin-host --lib -- -D warnings
-      - run: cargo test --workspace
       # The location backends of the other OSes, type-checked from Linux (they need no SDK).
       - name: Location backends (macOS and Windows targets)
         if: runner.os == 'Linux'
@@ -62,42 +61,57 @@ jobs:
           cargo clippy -p tomakast-location --all-targets --target aarch64-apple-darwin -- -D warnings
           cargo clippy -p tomakast-location --all-targets --target x86_64-pc-windows-gnu -- -D warnings
       # The guest crates are not workspace members (they target wasm32-wasip2), so the steps
-      # above do not check them. They share target/plugins with the host tests' guest builds.
-      # `shell: bash` so that the first failing command fails the step on Windows too.
-      - name: Guest SDK (crates/plugin-sdk)
+      # above do not check them. `shell: bash` so that the first failing command fails the step
+      # on Windows too.
+      - name: Guests (plugin-sdk, kitchen-sink, calc, weather)
         shell: bash
         env:
           CARGO_TARGET_DIR: target/plugins
         run: |
-          cargo fmt --check --manifest-path crates/plugin-sdk/Cargo.toml
-          cargo clippy --manifest-path crates/plugin-sdk/Cargo.toml --all-targets -- -D warnings
-          cargo clippy --manifest-path crates/plugin-sdk/Cargo.toml --all-targets --target wasm32-wasip2 -- -D warnings
+          for crate in crates/plugin-sdk plugins/kitchen-sink plugins/calc plugins/weather; do
+            cargo fmt --check --manifest-path $crate/Cargo.toml
+            cargo clippy --manifest-path $crate/Cargo.toml --all-targets --target wasm32-wasip2 -- -D warnings
+          done
+          # Their native tests are checked natively too (kitchen-sink has none).
+          for crate in crates/plugin-sdk plugins/calc plugins/weather; do
+            cargo clippy --manifest-path $crate/Cargo.toml --all-targets -- -D warnings
+          done
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ github.event_name != 'workflow_dispatch' && fromJSON('["ubuntu-latest"]')
+          || inputs.os == 'all' && fromJSON('["ubuntu-latest","macos-latest","windows-latest"]')
+          || fromJSON(format('["{0}-latest"]', inputs.os)) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace
+      # The host tests built the guests into target/plugins; the guests' own native tests.
+      # calc runs in release for its timing tests.
+      - name: Guests' tests (plugin-sdk, calc, weather)
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/plugins
+        run: |
           cargo test --manifest-path crates/plugin-sdk/Cargo.toml
-      - name: kitchen-sink plugin
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: target/plugins
-        run: |
-          cargo fmt --check --manifest-path plugins/kitchen-sink/Cargo.toml
-          cargo clippy --manifest-path plugins/kitchen-sink/Cargo.toml --all-targets --target wasm32-wasip2 -- -D warnings
-      # Its engine tests run natively, in release for the timing tests.
-      - name: calc plugin
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: target/plugins
-        run: |
-          cargo fmt --check --manifest-path plugins/calc/Cargo.toml
-          cargo clippy --manifest-path plugins/calc/Cargo.toml --all-targets -- -D warnings
-          cargo clippy --manifest-path plugins/calc/Cargo.toml --all-targets --target wasm32-wasip2 -- -D warnings
           cargo test --release --manifest-path plugins/calc/Cargo.toml
-      # Its state machine, parsers and tiles are tested natively against saved Open-Meteo
-      # answers; the host tests drive the wasm with the network faked.
-      - name: weather plugin
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: target/plugins
-        run: |
-          cargo fmt --check --manifest-path plugins/weather/Cargo.toml
-          cargo clippy --manifest-path plugins/weather/Cargo.toml --all-targets -- -D warnings
-          cargo clippy --manifest-path plugins/weather/Cargo.toml --all-targets --target wasm32-wasip2 -- -D warnings
           cargo test --manifest-path plugins/weather/Cargo.toml
+      - name: Disk left
+        if: always() && runner.os == 'Linux'
+        run: df -h / && du -sh target

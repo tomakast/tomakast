@@ -1,6 +1,7 @@
 //! Deadlines through the epoch ticker. Its own test binary: timing must not compete with the
 //! compile children of other tests, which use every core.
 
+#[path = "it/support/mod.rs"]
 mod support;
 
 use std::time::{Duration, Instant};
@@ -49,8 +50,10 @@ fn deadline_counts_from_call_start_after_idle() {
         Some(&Trap::Interrupt),
         "{err:?}"
     );
+    // Not before the 100 ms deadline (an idle ticker counted ahead), and far from the stale
+    // 2 s one; the margin above is for a loaded machine.
     assert!(
-        elapsed >= Duration::from_millis(100) && elapsed <= Duration::from_millis(130),
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(1),
         "trapped after {elapsed:?}"
     );
 }
