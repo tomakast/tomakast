@@ -256,10 +256,11 @@ fn accessible_name(button: &ToolbarButton) -> String {
 mod tests {
     use super::*;
 
-    /// A focus past a bar that shrank counts as none: Enter is not the bar's, Tab enters it
-    /// again at its first button.
+    /// Tab enters only a bar with buttons; a focus past a bar that shrank counts as none:
+    /// Enter is not the bar's, Tab enters it again at its first button.
     #[test]
-    fn a_focus_past_a_shrunk_bar_is_none() {
+    fn tab_enters_a_bar_with_buttons_and_a_focus_past_it_is_none() {
+        assert_eq!(step(None, BarKey::Tab, 0), (None, BarMove::Unhandled));
         assert_eq!(step(Some(7), BarKey::Enter, 5), (None, BarMove::Unhandled));
         assert_eq!(step(Some(7), BarKey::Tab, 5), (Some(0), BarMove::Moved));
     }
