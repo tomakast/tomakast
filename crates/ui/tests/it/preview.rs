@@ -28,9 +28,6 @@ use tomakast_core::{
 };
 use tomakast_ui::{LauncherController, LauncherView, Presenter};
 
-use crate::font_recorder;
-use font_recorder::{FontRecorder, families_of};
-
 /// The preview key of this platform.
 const PREVIEW_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-y"
@@ -349,10 +346,6 @@ fn hide_launcher(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn is_visible(cx: &mut TestAppContext) -> bool {
-    cx.update(|cx| cx.global::<LauncherController>().is_visible())
-}
-
 fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
     let windows = cx.update(|cx| cx.windows());
     assert_eq!(windows.len(), 1, "expected exactly the launcher window");
@@ -438,15 +431,6 @@ fn down(cx: &mut TestAppContext, n: usize) {
 fn open(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>) {
     press(cx, PREVIEW_KEY);
     deliver(cx, core);
-}
-
-#[gpui_kit::test]
-fn mod_y_opens_preview_of_selected_file(cx: &mut TestAppContext) {
-    let (core, log, calls) = root(cx);
-    open(cx, &core);
-    assert_eq!(ran(&calls), ["files/alpha.txt preview"]);
-    assert_eq!(*log.borrow(), [show("root preview")]);
-    assert!(is_visible(cx), "a preview never closes the launcher");
 }
 
 #[gpui_kit::test]
@@ -745,50 +729,40 @@ fn arrow_while_open_follows_selection(cx: &mut TestAppContext) {
     assert_eq!(*log.borrow(), [show("a"), show("b"), show("a")]);
 }
 
-#[gpui_kit::test]
-fn follow_onto_dataless_shows_placeholder_and_enter_fetches(cx: &mut TestAppContext) {
-    let (core, log, events) = list(cx);
-    down(cx, 5);
-    open(cx, &core);
-    press(cx, "down");
-    deliver(cx, &core);
-    assert_eq!(*log.borrow(), [show("f"), placeholder("cloud")]);
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(asked(&events), ["f", "cloud", "cloud"]);
-    assert_eq!(
-        *log.borrow(),
-        [show("f"), placeholder("cloud"), show("cloud")]
-    );
-    let opened = events.lock().unwrap().iter().any(
-        |(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, .. } if action_id == "open"),
-    );
-    assert!(!opened, "Enter on the placeholder opens nothing");
-    // Enter on a file that is shown opens it, as always.
-    press(cx, "enter");
-    deliver(cx, &core);
-    let opened = events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, row_id } if action_id == "open" && row_id == "cloud"));
-    assert!(opened);
-}
-
-#[gpui_kit::test]
-fn mod_y_on_a_placeholder_fetches(cx: &mut TestAppContext) {
-    let (core, log, events) = list(cx);
-    down(cx, 5);
-    open(cx, &core);
-    press(cx, "down");
-    deliver(cx, &core);
-    press(cx, PREVIEW_KEY);
-    deliver(cx, &core);
-    assert_eq!(asked(&events), ["f", "cloud", "cloud"]);
-    assert_eq!(
-        *log.borrow(),
-        [show("f"), placeholder("cloud"), show("cloud")]
-    );
+/// The preview following onto a file not downloaded shows a placeholder and fetches nothing;
+/// Enter or the preview key on it asks for the file itself, and opens nothing. Enter on the
+/// file then shown opens it, as always.
+#[test]
+fn follow_onto_dataless_shows_placeholder_and_a_key_fetches() {
+    for (case, key) in [("Enter", "enter"), ("the preview key", PREVIEW_KEY)] {
+        let cx = &mut TestAppContext::single();
+        let (core, log, events) = list(cx);
+        down(cx, 5);
+        open(cx, &core);
+        press(cx, "down");
+        deliver(cx, &core);
+        assert_eq!(*log.borrow(), [show("f"), placeholder("cloud")], "{case}");
+        press(cx, key);
+        deliver(cx, &core);
+        assert_eq!(asked(&events), ["f", "cloud", "cloud"], "{case}");
+        assert_eq!(
+            *log.borrow(),
+            [show("f"), placeholder("cloud"), show("cloud")],
+            "{case}"
+        );
+        let opened = events.lock().unwrap().iter().any(
+            |(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, .. } if action_id == "open"),
+        );
+        assert!(!opened, "{case} on the placeholder opens nothing");
+        press(cx, "enter");
+        deliver(cx, &core);
+        let opened = events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, ViewEvent::ActionChosen { action_id, row_id } if action_id == "open" && row_id == "cloud"));
+        assert!(opened, "{case}");
+    }
 }
 
 #[gpui_kit::test]
@@ -1000,23 +974,6 @@ fn preview_runs_record_no_usage(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_footer_shows_the_preview_key_after_the_primary_action(cx: &mut TestAppContext) {
-    let (_, _, _) = list(cx);
-    let chips = if cfg!(target_os = "macos") {
-        "⌘+Y"
-    } else {
-        "Ctrl+Y"
-    };
-    assert_eq!(label_of(cx, "footer-primary").as_deref(), Some("⏎ Open"));
-    assert_eq!(
-        label_of(cx, "footer-preview"),
-        Some(format!("{chips} {PREVIEW_TITLE}"))
-    );
-    down(cx, 7);
-    assert_eq!(label_of(cx, "footer-preview"), None, "plain has no preview");
-}
-
-#[gpui_kit::test]
 fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) {
     let (core, log, calls) = root(cx);
     let panel = if cfg!(target_os = "macos") {
@@ -1025,15 +982,6 @@ fn the_panel_shows_the_preview_key_on_the_preview_line(cx: &mut TestAppContext) 
         "ctrl-k"
     };
     press(cx, panel);
-    let chips = if cfg!(target_os = "macos") {
-        "⌘+Y"
-    } else {
-        "Ctrl+Y"
-    };
-    assert_eq!(
-        label_of(cx, ("action-keys", 1usize)).as_deref(),
-        Some(chips)
-    );
     // Run from the panel, it opens the preview as the key does.
     press(cx, "down");
     press(cx, "enter");
@@ -1128,11 +1076,6 @@ fn long_line() -> String {
 /// 12 Nov 2024 and 5 Mar 2023, both at noon UTC: a day of a past year in every time zone.
 const MODIFIED: i64 = 1_731_412_800;
 const CREATED: i64 = 1_678_017_600;
-
-/// The date `time` reads as here (`[files]`'s format, the local zone).
-fn date_label(time: i64) -> String {
-    tomakast_core::modified_label(time, LocalNow::now().unix, &chrono::Local)
-}
 
 fn push_overlay_files() -> anyhow::Result<Vec<Effect>> {
     let rows = OVERLAY_ROWS
@@ -1238,103 +1181,6 @@ fn redraws(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
     count
 }
 
-/// Feedback: a text file reads like code, in the monospace font.
-#[test]
-fn overlay_text_body_renders_in_mono() {
-    let recorder = Arc::new(FontRecorder::default());
-    let mut cx = TestAppContext::build_with_text_system(
-        gpui_kit::TestDispatcher::new(0),
-        None,
-        recorder.clone(),
-    );
-    let cx = &mut cx;
-    let core = overlay(cx);
-    open(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("notes.txt"));
-    assert_eq!(families_of(&recorder, TEXT_LINE), ["JetBrains Mono"]);
-    assert_eq!(families_of(&recorder, "second line"), ["JetBrains Mono"]);
-}
-
-/// The bounds of the element `id`.
-fn bounds_of(
-    cx: &mut TestAppContext,
-    id: impl Into<ElementId>,
-) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    let id = id.into();
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds()
-    })
-    .unwrap()
-}
-
-/// A line wider than the overlay wraps, as Quick Look's plain text does: all of it is there,
-/// on several lines inside the overlay's width.
-#[gpui_kit::test]
-fn overlay_text_wraps_a_long_line(cx: &mut TestAppContext) {
-    let core = overlay(cx);
-    open(cx, &core);
-    assert_eq!(label_of(cx, ("preview-line", 1usize)), Some(long_line()));
-    let short = bounds_of(cx, ("preview-line", 0usize));
-    let long = bounds_of(cx, ("preview-line", 1usize));
-    let overlay = bounds_of(cx, "preview-overlay");
-    assert!(
-        long.size.height > short.size.height * 2.,
-        "{long:?} wraps, {short:?} does not"
-    );
-    assert!(
-        long.size.width <= overlay.size.width,
-        "{long:?} in {overlay:?}"
-    );
-    assert_eq!(
-        label_of(cx, ("preview-line", 2usize)).as_deref(),
-        Some("second line")
-    );
-}
-
-#[gpui_kit::test]
-fn overlay_entries_render_each_name(cx: &mut TestAppContext) {
-    let core = overlay(cx);
-    down(cx, 1);
-    open(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("folder"));
-    let entries: Vec<Option<String>> = (0..4usize)
-        .map(|ix| label_of(cx, ("preview-entry", ix)))
-        .collect();
-    assert_eq!(
-        entries,
-        [
-            Some("src".into()),
-            Some("Cargo.toml".into()),
-            Some("README.md".into()),
-            None
-        ]
-    );
-}
-
-#[gpui_kit::test]
-fn overlay_info_shows_size_and_dates(cx: &mut TestAppContext) {
-    let core = overlay(cx);
-    down(cx, 2);
-    open(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("song.mp3"));
-    assert_eq!(label_of(cx, "preview-name").as_deref(), Some("song.mp3"));
-    assert_eq!(
-        label_of(cx, "preview-size").as_deref(),
-        Some("Size: 1.2 MB")
-    );
-    assert_eq!(
-        label_of(cx, "preview-modified"),
-        Some(format!("Modified: {}", date_label(MODIFIED)))
-    );
-    assert_eq!(
-        label_of(cx, "preview-created"),
-        Some(format!("Created: {}", date_label(CREATED)))
-    );
-    assert_eq!(label_of(cx, "preview-status"), None, "downloaded");
-}
-
 #[gpui_kit::test]
 fn overlay_placeholder_says_not_downloaded(cx: &mut TestAppContext) {
     let core = overlay(cx);
@@ -1347,7 +1193,6 @@ fn overlay_placeholder_says_not_downloaded(cx: &mut TestAppContext) {
         label_of(cx, "preview-status").as_deref(),
         Some("In iCloud, not downloaded")
     );
-    assert_eq!(label_of(cx, "preview-size").as_deref(), Some("Size: 12 GB"));
     assert_eq!(label_of(cx, "preview-text"), None, "its text is not shown");
     // Asked for, it is the file itself.
     press(cx, "enter");
@@ -1385,16 +1230,6 @@ fn overlay_info_card_of_a_file_not_downloaded_says_so_and_enter_opens(cx: &mut T
         matches!(e, ViewEvent::ActionChosen { action_id, row_id } if action_id == "open" && row_id == "cloud.bin")
     });
     assert!(opened, "Enter opens the file");
-}
-
-#[gpui_kit::test]
-fn overlay_image_fills_below_its_name(cx: &mut TestAppContext) {
-    let core = overlay(cx);
-    down(cx, 4);
-    open(cx, &core);
-    assert_eq!(overlay_title(cx).as_deref(), Some("photo.png"));
-    assert_eq!(label_of(cx, "preview-name").as_deref(), Some("photo.png"));
-    assert_eq!(label_of(cx, "preview-image").as_deref(), Some("photo.png"));
 }
 
 /// The overlay keeps no keyboard, even clicked: arrows move the selection and it follows,

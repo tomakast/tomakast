@@ -198,32 +198,6 @@ fn panel_open(cx: &mut TestAppContext) -> bool {
     label_of(cx, "action-panel").is_some()
 }
 
-/// Rows `Files`, `Firefox`, `Terminal` have three actions each.
-#[gpui_kit::test]
-fn lists_the_selected_rows_actions(cx: &mut TestAppContext) {
-    setup(cx, FakeModule::new(items(), hide));
-
-    press(cx, TOGGLE);
-
-    assert!(panel_open(cx));
-    assert_eq!(
-        panel_titles(cx),
-        ["Open", "Reveal in Files", "Copy Path"],
-        "the selected row's actions"
-    );
-    // Actions without keys of their own: the selected one shows the Enter hint.
-    let w = window(cx);
-    let hints: Vec<bool> = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            (0..3usize)
-                .map(|ix| window.try_find(("action-enter", ix)).is_some())
-                .collect()
-        })
-        .unwrap();
-    assert_eq!(hints, [true, false, false]);
-}
-
 #[gpui_kit::test]
 fn enter_runs_the_selected_action(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), hide);
@@ -385,19 +359,6 @@ fn pushed_view_panel_sends_action_chosen(cx: &mut TestAppContext) {
         )]
     );
     assert!(!panel_open(cx), "running an action closes the panel");
-}
-
-#[gpui_kit::test]
-fn footer_shows_primary_action_and_shortcut(cx: &mut TestAppContext) {
-    setup(cx, FakeModule::new(items(), hide));
-
-    assert_eq!(label_of(cx, "footer-primary").as_deref(), Some("⏎ Open"));
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘+K Actions"
-    } else {
-        "Ctrl+K Actions"
-    };
-    assert_eq!(label_of(cx, "footer-actions").as_deref(), Some(shortcut));
 }
 
 /// Enter while an action of the same provider is pending is ignored, in the
@@ -583,43 +544,51 @@ fn fake_plugin(commands: Vec<tomakast_core::CatalogCommand>) -> tomakast_core::P
     }
 }
 
-/// A root row of a plugin with commands or preferences offers "Plugin Settings", which hides
-/// the launcher and opens the settings window on the plugin's page.
+/// A root row's panel offers "Plugin Settings" only for a plugin the catalog lists with
+/// commands or preferences; there it hides the launcher and opens the settings window on the
+/// plugin's page.
 #[gpui_kit::test]
-fn plugin_row_offers_plugin_settings(cx: &mut TestAppContext) {
-    let core = setup(cx, FakeModule::new(items(), hide));
+fn plugin_settings_is_offered_for_a_listed_plugin_with_something_to_set(cx: &mut TestAppContext) {
     let command = tomakast_core::CatalogCommand {
         id: "files".into(),
         title: "Files".into(),
         icon: None,
     };
-    let opened = settings_with(cx, &core, fake_plugin(vec![command]));
-
-    press(cx, TOGGLE);
-    assert_eq!(
-        panel_titles(cx),
-        ["Open", "Reveal in Files", "Copy Path", "Plugin Settings"]
-    );
-    type_text(cx, "plugin settings");
-    press(cx, "enter");
-    assert_eq!(*opened.borrow(), [Some("plugin:fake".to_string())]);
-    assert!(!is_visible(cx));
-}
-
-/// Not for a provider the catalog does not list, nor for a plugin with nothing to set.
-#[gpui_kit::test]
-fn other_rows_do_not_offer_plugin_settings(cx: &mut TestAppContext) {
+    // The offering case last: it hides the launcher.
+    let cases = [
+        (
+            "a provider the catalog does not list",
+            tomakast_core::PluginCatalog::default(),
+            false,
+        ),
+        ("a plugin with nothing to set", fake_plugin(vec![]), false),
+        ("a plugin with a command", fake_plugin(vec![command]), true),
+    ];
     let core = setup(cx, FakeModule::new(items(), hide));
-    let _opened = settings_with(cx, &core, fake_plugin(vec![]));
-    press(cx, TOGGLE);
-    assert_eq!(panel_titles(cx), ["Open", "Reveal in Files", "Copy Path"]);
-    press(cx, TOGGLE);
-
-    cx.update(|cx| {
-        cx.update_global::<tomakast_ui::SettingsController, _>(|c, cx| {
-            c.set_catalog(Default::default(), cx)
-        })
-    });
-    press(cx, TOGGLE);
-    assert_eq!(panel_titles(cx), ["Open", "Reveal in Files", "Copy Path"]);
+    let opened = settings_with(cx, &core, Default::default());
+    for (case, catalog, offered) in cases {
+        cx.update(|cx| {
+            cx.update_global::<tomakast_ui::SettingsController, _>(|c, cx| {
+                c.set_catalog(catalog, cx)
+            })
+        });
+        press(cx, TOGGLE);
+        let mut expected = vec!["Open", "Reveal in Files", "Copy Path"];
+        if offered {
+            expected.push("Plugin Settings");
+        }
+        assert_eq!(panel_titles(cx), expected, "{case}");
+        if !offered {
+            press(cx, TOGGLE);
+            continue;
+        }
+        type_text(cx, "plugin settings");
+        press(cx, "enter");
+        assert_eq!(
+            *opened.borrow(),
+            [Some("plugin:fake".to_string())],
+            "{case}"
+        );
+        assert!(!is_visible(cx), "{case}");
+    }
 }

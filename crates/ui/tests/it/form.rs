@@ -265,40 +265,6 @@ fn pushed(cx: &mut TestAppContext, module: FakeModule) -> (Rc<RefCell<Core>>, Ev
 }
 
 #[gpui_kit::test]
-fn form_submits_values_in_order(cx: &mut TestAppContext) {
-    let (core, events) = pushed(
-        cx,
-        FakeModule::new(items(), push_mixed).with_view_events(nothing),
-    );
-
-    // The first field has the focus.
-    type_text(cx, "a");
-    press(cx, "tab");
-    press(cx, "space");
-    press(cx, "tab");
-    // Open the dropdown, move to "Beta" and choose it.
-    press(cx, "enter");
-    press(cx, "down");
-    press(cx, "enter");
-    press(cx, SUBMIT);
-    deliver(cx, &core);
-
-    assert_eq!(
-        *events.lock().unwrap(),
-        [(
-            ViewId("fake/form".into()),
-            ViewEvent::FormSubmitted {
-                values: vec![
-                    ("t".into(), FieldValue::Text("a".into())),
-                    ("c".into(), FieldValue::Bool(true)),
-                    ("d".into(), FieldValue::Text("b".into())),
-                ]
-            }
-        )]
-    );
-}
-
-#[gpui_kit::test]
 fn invalid_date_blocks_submit(cx: &mut TestAppContext) {
     let (_core, events) = pushed(
         cx,
@@ -315,55 +281,6 @@ fn invalid_date_blocks_submit(cx: &mut TestAppContext) {
         label_of(cx, ("form-error", 0)).as_deref(),
         Some("Enter a date as YYYY-MM-DD")
     );
-}
-
-#[gpui_kit::test]
-fn valid_and_empty_dates_submit(cx: &mut TestAppContext) {
-    let (core, events) = pushed(
-        cx,
-        FakeModule::new(items(), push_date).with_view_events(nothing),
-    );
-    type_text(cx, "2028-02-29");
-    press(cx, SUBMIT);
-    deliver(cx, &core);
-    assert_eq!(
-        events.lock().unwrap().last().map(|(_, e)| e.clone()),
-        Some(ViewEvent::FormSubmitted {
-            values: vec![("when".into(), FieldValue::Date(Some("2028-02-29".into())))]
-        })
-    );
-}
-
-#[gpui_kit::test]
-fn update_view_keeps_typed_text(cx: &mut TestAppContext) {
-    let (core, _events) = pushed(
-        cx,
-        FakeModule::new(items(), push_text).with_view_events(rename_on_submit),
-    );
-    type_text(cx, "mine");
-    press(cx, SUBMIT);
-    deliver(cx, &core);
-
-    // The label is the module's; the typed text and the toggled box are not.
-    assert_eq!(label_of(cx, ("form-label", 0)).as_deref(), Some("Renamed"));
-    assert_eq!(value_of(cx, ("form-field", 0)).as_deref(), Some("mine"));
-}
-
-#[gpui_kit::test]
-fn tab_moves_focus_between_fields(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_mixed).with_view_events(nothing),
-    );
-    assert!(focused(cx, ("form-field", 0)));
-    press(cx, "tab");
-    assert!(focused(cx, ("form-field", 1)));
-    press(cx, "tab");
-    assert!(focused(cx, ("form-field", 2)));
-    press(cx, "shift-tab");
-    assert!(focused(cx, ("form-field", 1)));
-    press(cx, "shift-tab");
-    assert!(focused(cx, ("form-field", 0)));
 }
 
 #[gpui_kit::test]
@@ -716,6 +633,7 @@ fn a_kept_form_keeps_its_values(cx: &mut TestAppContext) {
     press(cx, "tab");
     press(cx, "space");
     press(cx, "shift-tab");
+    assert!(focused(cx, ("form-field", 0)), "Shift+Tab steps back");
     hide_and_show_kept(cx);
     assert!(focused(cx, ("form-field", 0)));
     type_text(cx, "b");

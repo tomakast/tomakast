@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
-use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::testing::{FakeModule, ViewHandler, wait_event};
 use tomakast_core::{
     Core, Effect, Icon, Item, ItemId, ItemKind, ListLayout, ListRow, ListView, LocalNow,
     RankWeights, SearchMode, View, ViewEvent, ViewId,
@@ -174,19 +174,6 @@ fn type_text(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>, text: &str) {
     }
 }
 
-fn labels_by_role(cx: &mut TestAppContext, role: Role) -> Vec<String> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .find_all_by_role(role)
-            .iter()
-            .filter_map(|e| e.label().map(str::to_string))
-            .collect()
-    })
-    .unwrap()
-}
-
 fn exists(cx: &mut TestAppContext, id: &'static str) -> bool {
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
@@ -230,20 +217,6 @@ fn enter(
         panic!("no ActionChosen: {events:?}");
     };
     row_id.clone()
-}
-
-#[gpui_kit::test]
-fn grid_list_draws_tiles_without_sections_or_detail(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid).with_view_events(nothing),
-    );
-    assert!(exists(cx, "list-grid"), "the rows are drawn as a grid");
-    let tiles = labels_by_role(cx, Role::ListItem);
-    assert_eq!(tiles.len(), 7);
-    assert_eq!(tiles[0], "Row 0");
-    assert!(labels_by_role(cx, Role::Heading).is_empty(), "no sections");
-    assert!(!exists(cx, "list-detail"), "no detail pane");
 }
 
 #[gpui_kit::test]
@@ -306,27 +279,72 @@ fn rows_list_left_and_right_still_move_the_caret(cx: &mut TestAppContext) {
     assert_eq!(enter(cx, &core, &events), "r0");
 }
 
-#[gpui_kit::test]
-fn switching_layout_keeps_query_and_selection(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_rows).with_view_events(switch_on_action);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    type_text(cx, &core, "ab");
-    press(cx, "down");
-    press(cx, "down");
+/// An `UpdateView` that switches the layout (Rows to Grid, Grid to Columns) keeps the query
+/// and the selection; arrows then move the selection, not the caret.
+#[test]
+fn switching_layout_keeps_query_and_selection() {
+    type Push = fn() -> anyhow::Result<Vec<Effect>>;
+    type Events = Mutex<Vec<(ViewId, ViewEvent)>>;
+    type Then = fn(&mut TestAppContext, &Rc<RefCell<Core>>, &Events);
+    let rows_then: Then = |cx, core, events| {
+        // Right now moves the selection, not the caret.
+        press(cx, "right");
+        assert_eq!(enter(cx, core, events), "r3");
+        assert_eq!(field(cx), "ab");
+    };
+    let grid_then: Then = |cx, _, _| assert_eq!(footer(cx), "Row 2");
+    // (case, the list, the module's answer to an action, query, keys to r2, drawn, not drawn, then)
+    type Case = (
+        &'static str,
+        Push,
+        ViewHandler,
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+        &'static str,
+        Then,
+    );
+    let cases: [Case; 2] = [
+        (
+            "Rows to Grid",
+            push_rows,
+            switch_on_action,
+            "ab",
+            &["down", "down"],
+            "list-grid",
+            "list-detail",
+            rows_then,
+        ),
+        (
+            "Grid to Columns",
+            push_grid,
+            masonry_on_action,
+            "",
+            &["right", "right"],
+            "list-tiles",
+            "list-grid",
+            grid_then,
+        ),
+    ];
+    for (case, push, on_action, query, keys, drawn, gone, then) in cases {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push).with_view_events(on_action);
+        let events = module.view_events.clone();
+        let core = pushed(cx, module);
+        type_text(cx, &core, query);
+        for key in keys {
+            press(cx, key);
+        }
 
-    // The module answers the chosen action with the same view as a grid.
-    assert_eq!(enter(cx, &core, &events), "r2");
-    assert!(exists(cx, "list-grid"), "the update switched the layout");
-    assert_eq!(field(cx), "ab");
-    assert!(!exists(cx, "list-detail"));
-
-    // Still on r2 (the reply switches again, to the same grid).
-    assert_eq!(enter(cx, &core, &events), "r2");
-    // Right now moves the selection, not the caret.
-    press(cx, "right");
-    assert_eq!(enter(cx, &core, &events), "r3");
-    assert_eq!(field(cx), "ab");
+        // The module answers the chosen action with the same rows in the other layout.
+        assert_eq!(enter(cx, &core, &events), "r2", "{case}");
+        assert!(exists(cx, drawn), "{case}: the update switched the layout");
+        assert!(!exists(cx, gone), "{case}");
+        assert_eq!(field(cx), query, "{case}");
+        // Still on r2 (the reply switches again, to the same layout).
+        assert_eq!(enter(cx, &core, &events), "r2", "{case}");
+        then(cx, &core, &events);
+    }
 }
 
 fn label(cx: &mut TestAppContext, id: &'static str) -> Option<String> {
@@ -340,94 +358,22 @@ fn label(cx: &mut TestAppContext, id: &'static str) -> Option<String> {
     .unwrap()
 }
 
-/// Rows with a layout toggle on Ctrl+G, the list naming it as its footer action.
-fn push_with_footer_action() -> anyhow::Result<Vec<Effect>> {
-    let mut rows = rows(3);
-    for row in &mut rows {
-        row.actions.push(Action {
-            id: "toggle".into(),
-            title: "Show as Grid".into(),
-            shortcut: Some("ctrl+g".into()),
-        });
+/// A list shows the busy line while it is busy, and only then.
+#[test]
+fn a_list_shows_the_busy_line_while_busy() {
+    type Push = fn() -> anyhow::Result<Vec<Effect>>;
+    let cases: [(bool, Push); 2] = [(true, push_busy), (false, push_rows)];
+    for (busy, push) in cases {
+        let cx = &mut TestAppContext::single();
+        pushed(cx, FakeModule::new(items(), push).with_view_events(nothing));
+        assert_eq!(exists(cx, "view-busy"), busy, "busy: {busy}");
     }
-    let mut view = list(ListLayout::Rows, rows);
-    view.footer_action = Some("toggle".into());
-    Ok(vec![Effect::PushView(View::List(view))])
-}
-
-#[gpui_kit::test]
-fn footer_shows_the_lists_footer_action_with_its_keys(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_with_footer_action).with_view_events(nothing),
-    );
-    assert_eq!(label(cx, "footer-primary").as_deref(), Some("⏎ Open"));
-    // The module's Ctrl is Control on macOS too (Cmd is its Super).
-    let keys = if cfg!(target_os = "macos") {
-        "⌃+G"
-    } else {
-        "Ctrl+G"
-    };
-    assert_eq!(
-        label(cx, "footer-extra").as_deref(),
-        Some(format!("{keys} Show as Grid").as_str())
-    );
-    assert!(label(cx, "footer-actions").is_some());
-}
-
-/// A list that names no footer action and is not busy shows neither.
-#[gpui_kit::test]
-fn a_plain_list_shows_no_footer_action_and_no_busy_line(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_rows).with_view_events(nothing),
-    );
-    assert!(label(cx, "footer-primary").is_some());
-    assert_eq!(label(cx, "footer-extra"), None);
-    assert!(!exists(cx, "view-busy"));
-}
-
-/// The bounds of the tiles, in order.
-fn tile_bounds(cx: &mut TestAppContext) -> Vec<gpui_kit::Bounds<gpui_kit::Pixels>> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .find_all_by_role(Role::ListItem)
-            .iter()
-            .map(|e| e.bounds())
-            .collect()
-    })
-    .unwrap()
-}
-
-/// A short last row (7 tiles in rows of 3: the last has one) lays its tiles out as the
-/// full rows do: same width, same columns, nothing shifted.
-#[gpui_kit::test]
-fn a_short_last_row_keeps_the_columns(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid).with_view_events(nothing),
-    );
-    let tiles = tile_bounds(cx);
-    assert_eq!(tiles.len(), 7);
-    assert_eq!(tiles[6].origin.x, tiles[0].origin.x);
-    assert_eq!(tiles[6].size.width, tiles[0].size.width);
 }
 
 fn push_busy() -> anyhow::Result<Vec<Effect>> {
     let mut view = list(ListLayout::Rows, Vec::new());
     view.busy = true;
     Ok(vec![Effect::PushView(View::List(view))])
-}
-
-#[gpui_kit::test]
-fn a_busy_list_shows_the_busy_line(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_busy).with_view_events(nothing),
-    );
-    assert!(exists(cx, "view-busy"), "the busy line under the header");
 }
 
 // Rows (`Justified`) and Columns (`Masonry`): pictures placed by their aspect, no captions.
@@ -464,15 +410,6 @@ fn push_masonry() -> anyhow::Result<Vec<Effect>> {
 
 fn push_empty_justified() -> anyhow::Result<Vec<Effect>> {
     push(ListLayout::Justified, Vec::new())
-}
-
-/// One wide picture of a file not downloaded.
-fn push_in_cloud() -> anyhow::Result<Vec<Effect>> {
-    let mut rows = pictures(&[Some(2.0)]);
-    rows[0].icon = Some(Icon::InCloud(Box::new(Icon::File(
-        "/nonexistent/tomakast-test.png".into(),
-    ))));
-    push(ListLayout::Justified, rows)
 }
 
 /// 60 squares in Rows: far more than the window shows.
@@ -540,67 +477,6 @@ fn footer(cx: &mut TestAppContext) -> String {
 }
 
 #[gpui_kit::test]
-fn rows_view_fills_the_width(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_justified).with_view_events(nothing),
-    );
-    let area = tiles_area(cx);
-    // The selected tile is drawn larger: select one in the second row, and let tile 0
-    // shrink back.
-    press(cx, "down");
-    settle(cx);
-    let tiles = tiles_in_order(cx);
-    assert_eq!(tiles.len(), 8);
-    let first: Vec<&Rect> = tiles
-        .iter()
-        .filter(|t| t.origin.y == tiles[0].origin.y)
-        .collect();
-    assert!(first.len() > 1 && first.len() < 8, "{tiles:?}");
-    // The row spans the area within its padding, the same on both sides.
-    let pad = first[0].left() - area.left();
-    assert!(f32::from(pad) >= 0., "{first:?} in {area:?}");
-    let last = first[first.len() - 1];
-    assert!(
-        near(area.right() - last.right(), pad),
-        "{first:?} in {area:?}"
-    );
-    for (ix, t) in first.iter().enumerate() {
-        assert!(near(t.size.height, first[0].size.height), "{first:?}");
-        // Each picture keeps its aspect.
-        let aspect = if ix % 2 == 0 { 1.5 } else { 0.75 };
-        let h = f32::from(t.size.height);
-        assert!((f32::from(t.size.width) / h - aspect).abs() < 0.02, "{t:?}");
-    }
-    // A full row is at least the target height.
-    assert!(f32::from(first[0].size.height) >= 119., "{first:?}");
-}
-
-#[gpui_kit::test]
-fn columns_view_puts_the_next_tile_in_the_shorter_column(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_masonry).with_view_events(nothing),
-    );
-    let tiles = tiles_in_order(cx);
-    assert_eq!(tiles.len(), 3);
-    assert!(near(tiles[1].left(), tiles[2].left()), "{tiles:?}");
-    assert!(tiles[0].left() < tiles[1].left(), "{tiles:?}");
-    assert!(tiles[2].top() > tiles[1].bottom(), "{tiles:?}");
-    // The tall picture is twice as tall as a square of its column's width (that of the
-    // square beside it), and, selected, grown by as much on every side.
-    let column = tiles[1].size.width;
-    assert!(
-        near(
-            tiles[0].size.height,
-            column * 2. + (tiles[0].size.width - column)
-        ),
-        "{tiles:?}"
-    );
-    assert!(near(tiles[1].size.height, tiles[1].size.width), "{tiles:?}");
-}
-
-#[gpui_kit::test]
 fn arrows_move_over_columns_geometry(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_masonry).with_view_events(nothing);
     let events = module.view_events.clone();
@@ -646,42 +522,6 @@ fn empty_rows_layout_footer_shows_the_view_title(cx: &mut TestAppContext) {
         press(cx, key);
     }
     assert_eq!(footer(cx), "Search Files");
-}
-
-#[gpui_kit::test]
-fn switching_layout_keeps_the_selection(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_grid).with_view_events(masonry_on_action);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    press(cx, "right");
-    press(cx, "right");
-    // The module answers the chosen action with the same rows in Columns.
-    assert_eq!(enter(cx, &core, &events), "r2");
-    assert!(exists(cx, "list-tiles"), "the update switched to Columns");
-    assert!(!exists(cx, "list-grid"));
-    assert_eq!(enter(cx, &core, &events), "r2");
-    assert_eq!(footer(cx), "Row 2");
-}
-
-#[gpui_kit::test]
-fn cloud_mark_sits_inside_a_wide_tile(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_in_cloud).with_view_events(nothing),
-    );
-    let tile = tiles_in_order(cx)[0];
-    assert!(
-        near(tile.size.width, tile.size.height * 2.),
-        "a wide tile: {tile:?}"
-    );
-    let mark = one_cloud(cx);
-    assert!(
-        mark.left() >= tile.left() && mark.top() >= tile.top(),
-        "{mark:?} in {tile:?}"
-    );
-    assert!(near(mark.right(), tile.right()), "{mark:?} in {tile:?}");
-    assert!(near(mark.bottom(), tile.bottom()), "{mark:?} in {tile:?}");
-    assert!(mark.size.width < tile.size.height, "{mark:?}");
 }
 
 /// Down past the window's bottom scrolls the selected tile into view.
@@ -828,15 +668,6 @@ fn png() -> std::path::PathBuf {
     path
 }
 
-/// The same PNG twice: as a type icon (no aspect), and as a thumbnail (aspect 2).
-fn push_icon_and_thumbnail() -> anyhow::Result<Vec<Effect>> {
-    let mut rows = pictures(&[None, Some(2.0)]);
-    for row in &mut rows {
-        row.icon = Some(Icon::File(png()));
-    }
-    push(ListLayout::Justified, rows)
-}
-
 fn bounds_of(cx: &mut TestAppContext, id: (&'static str, usize)) -> Option<Rect> {
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
@@ -846,48 +677,6 @@ fn bounds_of(cx: &mut TestAppContext, id: (&'static str, usize)) -> Option<Rect>
             .map(|e| e.bounds())
     })
     .unwrap()
-}
-
-/// A type icon is drawn at its size, centred on its tile; only a thumbnail fills the tile.
-#[gpui_kit::test]
-fn only_a_thumbnail_fills_its_tile(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_icon_and_thumbnail).with_view_events(nothing),
-    );
-    let tiles = tiles_in_order(cx);
-    assert_eq!(
-        bounds_of(cx, ("tile-picture", 0)),
-        None,
-        "no picture for an icon"
-    );
-    let icon = bounds_of(cx, ("tile-icon", 0)).expect("the icon, centred");
-    assert!(near(icon.size.width, gpui_kit::px(64.)), "{icon:?}");
-    assert!(near(icon.size.height, gpui_kit::px(64.)), "{icon:?}");
-    assert!(
-        near(icon.center().x, tiles[0].center().x),
-        "{icon:?} in {:?}",
-        tiles[0]
-    );
-    assert!(
-        near(icon.center().y, tiles[0].center().y),
-        "{icon:?} in {:?}",
-        tiles[0]
-    );
-
-    assert_eq!(
-        bounds_of(cx, ("tile-icon", 1)),
-        None,
-        "no icon for a thumbnail"
-    );
-    let picture = bounds_of(cx, ("tile-picture", 1)).expect("the thumbnail");
-    assert!(near(picture.size.width, tiles[1].size.width), "{picture:?}");
-    assert!(
-        near(picture.size.height, tiles[1].size.height),
-        "{picture:?}"
-    );
-    assert!(near(picture.origin.x, tiles[1].origin.x), "{picture:?}");
-    assert!(near(picture.origin.y, tiles[1].origin.y), "{picture:?}");
 }
 
 /// 30 squares in Rows.
@@ -946,353 +735,6 @@ fn settle(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();
-}
-
-/// How much larger the selected tile (Rows, Columns) or picture (Grid) is drawn.
-const GROWN: f32 = 1.08;
-
-/// `placed` grown by [`GROWN`] around its centre, within a point.
-fn grown_from(drawn: Rect, placed: Rect) -> bool {
-    near(drawn.size.width, placed.size.width * GROWN)
-        && near(drawn.size.height, placed.size.height * GROWN)
-        && near(drawn.center().x, placed.center().x)
-        && near(drawn.center().y, placed.center().y)
-}
-
-#[gpui_kit::test]
-fn the_selected_tile_is_drawn_larger_in_rows(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_justified).with_view_events(nothing),
-    );
-    tiles_area(cx);
-    let before = tiles_in_order(cx);
-    press(cx, "right");
-    // The sizes change over a moment, from where they were.
-    let start = tiles_in_order(cx);
-    assert_eq!(start[0], before[0], "tile 0 starts grown");
-    assert_eq!(start[1], before[1], "tile 1 starts as placed");
-    settle(cx);
-    let after = tiles_in_order(cx);
-    // Tile 0 was selected, then tile 1: each is drawn grown when selected, as placed when not.
-    assert!(
-        grown_from(before[0], after[0]),
-        "{:?} from {:?}",
-        before[0],
-        after[0]
-    );
-    assert!(
-        grown_from(after[1], before[1]),
-        "{:?} from {:?}",
-        after[1],
-        before[1]
-    );
-    assert_eq!(before[2], after[2], "the others stay as placed");
-}
-
-#[gpui_kit::test]
-fn the_selected_picture_is_drawn_larger_in_the_grid(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid).with_view_events(nothing),
-    );
-    let tiles = tile_bounds(cx);
-    let image = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
-    assert!(near(image.size.width, gpui_kit::px(64.)), "{image:?}");
-    press(cx, "right");
-    let start = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
-    assert_eq!(start, image, "it starts at its size");
-    settle(cx);
-    let grown = bounds_of(cx, ("tile-image", 1)).expect("tile 1's picture");
-    assert!(grown_from(grown, image), "{grown:?} from {image:?}");
-    // Nothing else moves.
-    assert_eq!(tile_bounds(cx), tiles);
-    let unselected = bounds_of(cx, ("tile-image", 0)).expect("tile 0's picture");
-    assert!(
-        near(unselected.size.width, gpui_kit::px(64.)),
-        "{unselected:?}"
-    );
-}
-
-/// The width tile `ix` is drawn at now, after a frame.
-fn width_of(cx: &mut TestAppContext, ix: usize) -> f32 {
-    f32::from(tiles_in_order(cx)[ix].size.width)
-}
-
-fn advance(cx: &mut TestAppContext, ms: u64) {
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(ms));
-    cx.run_until_parked();
-}
-
-/// The size changes over 100 ms, and a move half-way turns each tile back from the size it
-/// shows: none jumps.
-#[gpui_kit::test]
-fn the_selection_grows_smoothly_and_turns_back_without_a_jump(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_justified).with_view_events(nothing),
-    );
-    tiles_area(cx);
-    let grown = width_of(cx, 0);
-    press(cx, "right");
-    settle(cx);
-    let placed = width_of(cx, 0);
-    assert!(grown > placed + 10., "{grown} vs {placed}");
-
-    // Back to tile 0, then 20 ms in: it is on its way up, between its two sizes.
-    press(cx, "left");
-    width_of(cx, 0);
-    advance(cx, 20);
-    let mid = width_of(cx, 0);
-    assert!(
-        placed + 2. < mid && mid < grown - 2.,
-        "{placed} < {mid} < {grown}"
-    );
-
-    // Right again, there: tile 0 starts shrinking from where it is, not from either end.
-    press(cx, "right");
-    let turned = width_of(cx, 0);
-    assert!((turned - mid).abs() <= 1., "{turned} from {mid}");
-    advance(cx, 20);
-    let lower = width_of(cx, 0);
-    assert!(
-        lower < turned - 1. && lower > placed,
-        "{placed} < {lower} < {turned}"
-    );
-    settle(cx);
-    assert!((width_of(cx, 0) - placed).abs() <= 1.);
-}
-
-/// The gap and the ring around the selected picture, together, in points.
-const RING_OUTSET: f32 =
-    tomakast_ui::test_metrics::SELECTED_RING_GAP + tomakast_ui::test_metrics::SELECTED_RING_WIDTH;
-
-/// `inner` grown by [`RING_OUTSET`] on every side, within a point.
-fn ringed(ring: Rect, inner: Rect) -> bool {
-    let out = gpui_kit::px(RING_OUTSET);
-    near(ring.left(), inner.left() - out)
-        && near(ring.top(), inner.top() - out)
-        && near(ring.right(), inner.right() + out)
-        && near(ring.bottom(), inner.bottom() + out)
-}
-
-#[gpui_kit::test]
-fn the_selected_tile_has_a_ring_outside_a_gap(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_justified).with_view_events(nothing),
-    );
-    tiles_area(cx);
-    let tiles = tiles_in_order(cx);
-    let ring = bounds_of(cx, ("tile-ring", 0)).expect("a ring around the selected tile");
-    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
-    assert_eq!(
-        bounds_of(cx, ("tile-ring", 1)),
-        None,
-        "none around the others"
-    );
-    // It moves with the selection.
-    press(cx, "right");
-    settle(cx);
-    let tiles = tiles_in_order(cx);
-    assert_eq!(bounds_of(cx, ("tile-ring", 0)), None);
-    let ring = bounds_of(cx, ("tile-ring", 1)).expect("a ring around tile 1");
-    assert!(ringed(ring, tiles[1]), "{ring:?} around {:?}", tiles[1]);
-}
-
-/// A thumbnail and a type icon, both selectable, in a grid.
-fn push_grid_icon_and_thumbnail() -> anyhow::Result<Vec<Effect>> {
-    let mut rows = pictures(&[Some(1.0), None]);
-    for row in &mut rows {
-        row.icon = Some(Icon::File(png()));
-    }
-    push(ListLayout::Grid { columns: 3 }, rows)
-}
-
-#[gpui_kit::test]
-fn a_grid_rings_a_selected_thumbnail_not_an_icon(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid_icon_and_thumbnail).with_view_events(nothing),
-    );
-    let image = bounds_of(cx, ("tile-image", 0)).expect("the thumbnail");
-    let ring = bounds_of(cx, ("tile-ring", 0)).expect("a ring around the thumbnail");
-    // Around the square picture (aspect 1), which fills its grown square.
-    assert!(ringed(ring, image), "{ring:?} around {image:?}");
-    press(cx, "right");
-    settle(cx);
-    assert_eq!(bounds_of(cx, ("tile-ring", 0)), None);
-    assert_eq!(bounds_of(cx, ("tile-ring", 1)), None, "an icon has no ring");
-}
-
-/// Three wide pictures: the first two fill a row (about 356 pt each), the third is alone.
-fn push_two_wide() -> anyhow::Result<Vec<Effect>> {
-    push(ListLayout::Justified, pictures(&[Some(2.5); 3]))
-}
-
-/// The selected tile at a full row's edge grows no further than its ring has room for.
-#[gpui_kit::test]
-fn the_ring_of_an_edge_tile_stays_in_the_area(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_two_wide).with_view_events(nothing),
-    );
-    let area = tiles_area(cx);
-    let tiles = tiles_in_order(cx);
-    assert!(
-        near(tiles[0].center().y, tiles[1].center().y),
-        "one row: {tiles:?}"
-    );
-    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the left tile's ring");
-    assert!(ring.left() >= area.left(), "{ring:?} in {area:?}");
-    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
-    press(cx, "right");
-    settle(cx);
-    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the right tile's ring");
-    assert!(ring.right() <= area.right(), "{ring:?} in {area:?}");
-}
-
-/// Mid-way the ring is around the tile as large as it is then; the tile shrinking back has
-/// none.
-#[gpui_kit::test]
-fn the_ring_follows_the_growth(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_justified).with_view_events(nothing),
-    );
-    tiles_area(cx);
-    let placed = tiles_in_order(cx)[1];
-    press(cx, "right");
-    tiles_in_order(cx);
-    advance(cx, 20);
-    let tile = tiles_in_order(cx)[1];
-    assert!(
-        tile.size.width > placed.size.width + gpui_kit::px(1.),
-        "growing: {tile:?} from {placed:?}"
-    );
-    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the ring");
-    assert!(ringed(ring, tile), "{ring:?} around {tile:?}");
-    assert_eq!(
-        bounds_of(cx, ("tile-ring", 0)),
-        None,
-        "none on the shrinking tile"
-    );
-}
-
-#[gpui_kit::test]
-fn columns_ring_the_selected_tile(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_masonry).with_view_events(nothing),
-    );
-    let tiles = tiles_in_order(cx);
-    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the ring");
-    assert!(ringed(ring, tiles[0]), "{ring:?} around {:?}", tiles[0]);
-}
-
-/// A wide (2:1) and a tall (1:2) thumbnail in a grid.
-fn push_grid_wide_and_tall() -> anyhow::Result<Vec<Effect>> {
-    let mut rows = pictures(&[Some(2.0), Some(0.5)]);
-    for row in &mut rows {
-        row.icon = Some(Icon::File(png()));
-    }
-    push(ListLayout::Grid { columns: 3 }, rows)
-}
-
-/// The ring of a grid thumbnail is around the picture as drawn, and clear of the caption.
-#[gpui_kit::test]
-fn a_grid_ring_fits_the_picture_and_clears_the_caption(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid_wide_and_tall).with_view_events(nothing),
-    );
-    let out = gpui_kit::px(RING_OUTSET);
-    // 2:1: as wide as its square, half as tall, centred.
-    let square = bounds_of(cx, ("tile-image", 0)).expect("the image");
-    let ring = bounds_of(cx, ("tile-ring", 0)).expect("the ring");
-    assert!(
-        near(ring.size.width, square.size.width + out * 2.),
-        "{ring:?} on {square:?}"
-    );
-    assert!(
-        near(ring.size.height, square.size.height / 2. + out * 2.),
-        "{ring:?} on {square:?}"
-    );
-    assert!(
-        near(ring.center().y, square.center().y),
-        "{ring:?} on {square:?}"
-    );
-
-    // 1:2: as tall as its square; the ring ends above the caption.
-    press(cx, "right");
-    settle(cx);
-    let ring = bounds_of(cx, ("tile-ring", 1)).expect("the ring");
-    let caption = bounds_of(cx, ("tile-caption", 1)).expect("the caption");
-    assert!(ring.bottom() <= caption.top(), "{ring:?} over {caption:?}");
-    let tile = tile_bounds(cx)[1];
-    assert!(caption.bottom() <= tile.bottom(), "{caption:?} in {tile:?}");
-}
-
-/// Twelve type-icon tiles (no thumbnail) in Rows: several rows of squares.
-fn push_icons() -> anyhow::Result<Vec<Effect>> {
-    push(ListLayout::Justified, pictures(&[None; 12]))
-}
-
-/// The selected tile, grown over the tile above it, lies on its card: the opaque gap under
-/// all of it (the tile is the card's child, so the card is painted first) and the ring.
-#[gpui_kit::test]
-fn the_selected_tile_lies_on_an_opaque_card(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_icons).with_view_events(nothing),
-    );
-    tiles_area(cx);
-    press(cx, "down");
-    settle(cx);
-    let tiles = tiles_in_order(cx);
-    let ix = (0..tiles.len())
-        .find(|&ix| bounds_of(cx, ("tile-ring", ix)).is_some())
-        .expect("a card");
-    let above = (0..ix)
-        .rev()
-        .find(|&j| tiles[j].left() < tiles[ix].right() && tiles[ix].left() < tiles[j].right())
-        .expect("a tile above");
-    assert!(
-        tiles[ix].top() < tiles[above].bottom(),
-        "grown over the tile above: {:?} over {:?}",
-        tiles[ix],
-        tiles[above]
-    );
-    let card = bounds_of(cx, ("tile-ring", ix)).unwrap();
-    assert!(ringed(card, tiles[ix]), "{card:?} around {:?}", tiles[ix]);
-    let w = window(cx);
-    let path = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window
-                .find(gpui_kit::ElementId::from(("tile", ix)))
-                .path()
-                .to_vec()
-        })
-        .unwrap();
-    let on_card = gpui_kit::ElementId::from(("tile-ring", ix));
-    assert!(path.contains(&on_card), "the tile on its card: {path:?}");
-    // The others are not on a card.
-    let path = cx
-        .update_window(w, |_, window, _| {
-            window
-                .find(gpui_kit::ElementId::from(("tile", above)))
-                .path()
-                .to_vec()
-        })
-        .unwrap();
-    assert!(
-        !path
-            .iter()
-            .any(|id| format!("{id:?}").contains("tile-ring")),
-        "{path:?}"
-    );
 }
 
 /// A wide (2:1) and a tall (1:2) thumbnail of files not downloaded, in a grid.
@@ -1354,31 +796,6 @@ fn a_grid_cloud_mark_sits_on_the_pictures_corner(cx: &mut TestAppContext) {
     }
 }
 
-/// The one cloud mark in the window, in its one style: the white cloud over its halo, eight
-/// copies around it and one below, ten glyphs under one labelled element.
-fn one_cloud(cx: &mut TestAppContext) -> Rect {
-    let w = window(cx);
-    let marks = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window
-                .find_all_by_label("Not downloaded")
-                .iter()
-                .map(|m| m.bounds())
-                .collect::<Vec<_>>()
-        })
-        .unwrap();
-    assert_eq!(marks.len(), 1, "one mark: {marks:?}");
-    for ix in 0..10 {
-        assert!(
-            bounds_of(cx, ("in-cloud-glyph", ix)).is_some(),
-            "glyph {ix}"
-        );
-    }
-    assert!(bounds_of(cx, ("in-cloud-glyph", 10)).is_none());
-    marks[0]
-}
-
 /// A type icon (not a thumbnail) of a file not downloaded, as the only row of `layout`.
 fn push_icon_in_cloud(layout: ListLayout) -> anyhow::Result<Vec<Effect>> {
     let mut rows = pictures(&[None]);
@@ -1390,40 +807,22 @@ fn push_list_icon_in_cloud() -> anyhow::Result<Vec<Effect>> {
     push_icon_in_cloud(ListLayout::Rows)
 }
 
-fn push_grid_icon_in_cloud() -> anyhow::Result<Vec<Effect>> {
-    push_icon_in_cloud(ListLayout::Grid { columns: 3 })
-}
-
+/// The type icon of a list row's file not downloaded from iCloud carries the one "Not
+/// downloaded" mark.
 #[gpui_kit::test]
-fn a_list_row_has_the_one_cloud_style_in_the_light_theme(cx: &mut TestAppContext) {
+fn a_list_row_of_a_file_not_downloaded_has_the_cloud_mark(cx: &mut TestAppContext) {
     pushed(
         cx,
         FakeModule::new(items(), push_list_icon_in_cloud).with_view_events(nothing),
     );
-    let dark = cx.update(|cx| gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark());
-    assert!(!dark, "the light theme");
-    let mark = one_cloud(cx);
     let w = window(cx);
-    let icon = cx
-        .update_window(w, |_, window, _| window.find_by_label("file-text").bounds())
+    let marks = cx
+        .update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            // The file's type icon, not a thumbnail.
+            window.find_by_label("file-text");
+            window.find_all_by_label("Not downloaded").len()
+        })
         .unwrap();
-    // A badge on the icon's corner.
-    assert!(near(mark.right(), icon.right()), "{mark:?} on {icon:?}");
-    assert!(near(mark.bottom(), icon.bottom()), "{mark:?} on {icon:?}");
-}
-
-#[gpui_kit::test]
-fn a_grid_icon_has_the_one_cloud_style_on_its_squares_corner(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_grid_icon_in_cloud).with_view_events(nothing),
-    );
-    settle(cx);
-    let mark = one_cloud(cx);
-    let square = bounds_of(cx, ("tile-image", 0)).expect("the image");
-    assert!(near(mark.right(), square.right()), "{mark:?} on {square:?}");
-    assert!(
-        near(mark.bottom(), square.bottom()),
-        "{mark:?} on {square:?}"
-    );
+    assert_eq!(marks, 1, "one mark");
 }

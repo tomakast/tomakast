@@ -16,15 +16,12 @@ type Face = (String, Vec<(String, u32)>);
 /// font id.
 #[derive(Default)]
 pub struct FontRecorder {
-    /// How many font blobs were added.
-    added: Mutex<usize>,
     faces: Mutex<Vec<Face>>,
     lines: Mutex<Vec<(String, Vec<Face>)>>,
 }
 
 impl gpui_kit::PlatformTextSystem for FontRecorder {
     fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
-        *self.added.lock().unwrap() += fonts.len();
         gpui_kit::NoopTextSystem.add_fonts(fonts)
     }
     fn all_font_names(&self) -> Vec<String> {
@@ -101,63 +98,7 @@ impl gpui_kit::PlatformTextSystem for FontRecorder {
     }
 }
 
-/// The fonts that laid out `text`, over every layout of it so far.
-fn faces_of(recorder: &FontRecorder, text: &str) -> Vec<Face> {
-    let mut faces: Vec<Face> = recorder
-        .lines
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(line, _)| line == text)
-        .flat_map(|(_, used)| used.clone())
-        .collect();
-    faces.sort();
-    faces.dedup();
-    faces
-}
-
-/// The families that laid out `text`, over every layout of it so far.
-pub fn families_of(recorder: &FontRecorder, text: &str) -> Vec<String> {
-    let mut families: Vec<String> = faces_of(recorder, text)
-        .into_iter()
-        .map(|(family, _)| family)
-        .collect();
-    families.dedup();
-    families
-}
-
-/// The OpenType features `text` was laid out with, over every layout of it
-/// so far: one list per font.
-#[allow(dead_code)]
-pub fn features_of(recorder: &FontRecorder, text: &str) -> Vec<Vec<(String, u32)>> {
-    faces_of(recorder, text)
-        .into_iter()
-        .map(|(_, features)| features)
-        .collect()
-}
-
-// Not every test file reads the lines themselves.
-#[allow(dead_code)]
 impl FontRecorder {
-    /// How many font blobs were added so far.
-    pub fn added(&self) -> usize {
-        *self.added.lock().unwrap()
-    }
-
-    /// Every family that laid out a line so far.
-    pub fn families(&self) -> Vec<String> {
-        let mut families: Vec<String> = self
-            .lines
-            .lock()
-            .unwrap()
-            .iter()
-            .flat_map(|(_, used)| used.iter().map(|(family, _)| family.clone()))
-            .collect();
-        families.sort();
-        families.dedup();
-        families
-    }
-
     /// Every line laid out so far.
     pub fn lines(&self) -> Vec<String> {
         self.lines

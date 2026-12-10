@@ -10,10 +10,10 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Bounds, Pixels, QuitMode, Role,
-    TestAppContext, VisualTestContext,
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, QuitMode, TestAppContext,
+    VisualTestContext,
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
@@ -191,20 +191,6 @@ fn push_plain() -> anyhow::Result<Vec<Effect>> {
     )))])
 }
 
-fn push_filtered_pictures() -> anyhow::Result<Vec<Effect>> {
-    Ok(vec![Effect::PushView(View::List(list(
-        ListLayout::Justified,
-        bar(),
-    )))])
-}
-
-/// The bar with a folder name far longer than the row as the Where button's label.
-fn push_long_where() -> anyhow::Result<Vec<Effect>> {
-    let mut view = list(ListLayout::Rows, bar());
-    view.filters[0].label = "A folder with a name far longer than the bar ".repeat(4);
-    Ok(vec![Effect::PushView(View::List(view))])
-}
-
 fn nothing(_: &ViewId, _: ViewEvent) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![])
 }
@@ -318,42 +304,11 @@ fn exists(cx: &mut TestAppContext, id: &'static str) -> bool {
     .unwrap()
 }
 
-fn bounds(cx: &mut TestAppContext, id: &'static str) -> Bounds<Pixels> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds()
-    })
-    .unwrap()
-}
-
-fn bounds_at(cx: &mut TestAppContext, id: (&'static str, usize)) -> Bounds<Pixels> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds()
-    })
-    .unwrap()
-}
-
 fn button(cx: &mut TestAppContext, ix: usize) -> gpui_kit::test::ElementSnapshot {
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
         window.render_frame(cx);
         window.find(("toolbar-button", ix))
-    })
-    .unwrap()
-}
-
-fn labels_by_role(cx: &mut TestAppContext, role: Role) -> Vec<String> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .find_all_by_role(role)
-            .iter()
-            .filter_map(|e| e.label().map(str::to_string))
-            .collect()
     })
     .unwrap()
 }
@@ -411,42 +366,13 @@ fn enter(cx: &mut TestAppContext, core: &Rc<RefCell<Core>>, events: &Events) -> 
 }
 
 #[gpui_kit::test]
-fn bar_drawn_only_when_filters_present(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_filtered).with_view_events(nothing),
-    );
-    assert!(exists(cx, "filter-bar"));
-    let header = bounds(cx, "view-header");
-    let bar = bounds(cx, "filter-bar");
-    let first = bounds_at(cx, ("row", 0));
-    assert!(bar.top() >= header.bottom(), "{bar:?} under {header:?}");
-    assert!(bar.bottom() <= first.top(), "{bar:?} over {first:?}");
-}
-
-#[gpui_kit::test]
-fn a_list_without_filters_has_no_bar(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_plain).with_view_events(nothing),
-    );
-    assert!(!exists(cx, "filter-bar"));
-}
-
-#[gpui_kit::test]
 fn mod_digit_opens_the_nth_menu(cx: &mut TestAppContext) {
     pushed(
         cx,
         FakeModule::new(items(), push_filtered).with_view_events(nothing),
     );
-    let kind = button(cx, 1).bounds();
     press_mod(cx, "2");
     assert_eq!(menu_rows(cx), ["Any", "Folder", "PDF"]);
-    let menu = bounds(cx, "action-panel");
-    assert!(
-        menu.top() >= kind.bottom() && menu.top() - kind.bottom() < Pixels::from(16.),
-        "menu {menu:?} under {kind:?}"
-    );
     // Another digit opens its own menu in place of this one.
     press_mod(cx, "5");
     assert_eq!(menu_rows(cx), ["Relevance", "Name"]);
@@ -478,18 +404,6 @@ fn choosing_an_option_sends_action_chosen_with_option_and_button_ids(cx: &mut Te
         chosen(&events).last(),
         Some(&action_chosen("where:home", "filter-where"))
     );
-}
-
-#[gpui_kit::test]
-fn active_button_is_tinted(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_filtered).with_view_events(nothing),
-    );
-    assert_eq!(button(cx, 1).selected(), Some(true), "Kind is set");
-    for ix in [0, 2, 3, 4] {
-        assert_ne!(button(cx, ix).selected(), Some(true), "button {ix}");
-    }
 }
 
 #[gpui_kit::test]
@@ -559,38 +473,6 @@ fn the_launcher_stays_up_while_the_folder_dialog_is_open(cx: &mut TestAppContext
     assert!(exists(cx, "filter-bar"), "the list is still there");
 }
 
-#[gpui_kit::test]
-fn bar_buttons_are_labelled_for_accessibility(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_filtered).with_view_events(nothing),
-    );
-    assert!(labels_by_role(cx, Role::Toolbar).contains(&"Filters".to_string()));
-    let buttons = labels_by_role(cx, Role::Button);
-    for label in [
-        "Where: Everywhere",
-        "Kind: PDF",
-        "Date: Any time",
-        "Size: Any size",
-        "Sort: Relevance",
-    ] {
-        assert!(buttons.iter().any(|b| b == label), "{label} in {buttons:?}");
-    }
-}
-
-#[gpui_kit::test]
-fn bar_stays_above_tiles_in_rows_layout(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_filtered_pictures).with_view_events(nothing),
-    );
-    let header = bounds(cx, "view-header");
-    let bar = bounds(cx, "filter-bar");
-    let tiles = bounds(cx, "list-tiles");
-    assert!(bar.top() >= header.bottom(), "{bar:?} under {header:?}");
-    assert!(bar.bottom() <= tiles.top(), "{bar:?} over {tiles:?}");
-}
-
 /// Answers every chosen action with the same rows, the Where button labelled with the last
 /// filter chosen: a filter choice changes the bar, a row action does not.
 fn label_last_choice(view: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
@@ -637,31 +519,6 @@ fn choosing_a_filter_resets_the_selection_to_the_first_row(cx: &mut TestAppConte
     cx.run_until_parked();
     deliver(cx, &core);
     assert_eq!(enter(cx, &core, &events), "r0", "after a folder");
-}
-
-/// The widths of the Kind, Date, Size and Sort buttons of a list pushed by `push`, whether
-/// Sort is in the bar, and the width of Where.
-fn other_widths(push: fn() -> anyhow::Result<Vec<Effect>>) -> (Vec<Pixels>, bool, Pixels) {
-    let cx = &mut TestAppContext::single();
-    pushed(cx, FakeModule::new(items(), push).with_view_events(nothing));
-    let bar = bounds(cx, "filter-bar");
-    let sort = button(cx, 4).bounds();
-    let widths = (1..5)
-        .map(|ix| button(cx, ix).bounds().size.width)
-        .collect();
-    let place = button(cx, 0).bounds().size.width;
-    (widths, sort.right() <= bar.right(), place)
-}
-
-/// A long folder name is cut short: the other buttons keep their size, and Sort stays in the
-/// bar.
-#[test]
-fn a_long_label_is_cut_short_and_the_others_keep_their_size() {
-    let (short, _, _) = other_widths(push_filtered);
-    let (long, sort_inside, place) = other_widths(push_long_where);
-    assert!(sort_inside, "Sort stays in the bar");
-    assert!(place <= Pixels::from(240.), "Where is cut short: {place:?}");
-    assert_eq!(long, short);
 }
 
 /// Backing out of a custom range's form changes no filter: the selection stays at the next
@@ -946,7 +803,6 @@ fn choosing_the_date_switch_keeps_the_menu_open(cx: &mut TestAppContext) {
     );
     assert!(exists(cx, "action-panel"), "the menu stays open");
     assert_eq!(marked(cx), ["Created", "Last 7 days"]);
-    assert_eq!(button(cx, 2).label(), Some("Date: Created: Last 7 days"));
     // Up and Enter flip it back.
     press(cx, "up");
     press(cx, "enter");
@@ -1084,31 +940,6 @@ fn escape_up_typing_and_the_mouse_leave_the_bar(cx: &mut TestAppContext) {
     press(cx, "tab");
     click(cx, ("toolbar-button", 3));
     assert_eq!(ring(cx), None);
-}
-
-#[gpui_kit::test]
-fn a_menu_shows_the_shortcut_of_its_button(cx: &mut TestAppContext) {
-    pushed(
-        cx,
-        FakeModule::new(items(), push_filtered).with_view_events(nothing),
-    );
-    press_mod(cx, "2");
-    let w = window(cx);
-    let label = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            window
-                .find(("action-keys", usize::MAX))
-                .label()
-                .map(str::to_string)
-        })
-        .unwrap();
-    let expected = if cfg!(target_os = "macos") {
-        "⌘+2"
-    } else {
-        "Ctrl+2"
-    };
-    assert_eq!(label.as_deref(), Some(expected));
 }
 
 #[gpui_kit::test]

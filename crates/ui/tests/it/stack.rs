@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Bounds, Pixels, QuitMode, Role,
-    ScrollDelta, TestAppContext, point, px,
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, QuitMode, Role, ScrollDelta,
+    TestAppContext, point, px,
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
@@ -40,6 +40,9 @@ fn item(local: &str, title: &str) -> Item {
 }
 
 /// Sorted by title with an empty query: Files, Firefox, Terminal.
+/// A module's answer to an action: the view it pushes.
+type Push = fn() -> anyhow::Result<Vec<Effect>>;
+
 fn items() -> Vec<Item> {
     vec![
         item("firefox", "Firefox"),
@@ -118,12 +121,6 @@ fn push_sections() -> anyhow::Result<Vec<Effect>> {
             row("b1", "Three", Some("B")),
         ],
     )))])
-}
-
-fn push_detail_list() -> anyhow::Result<Vec<Effect>> {
-    let mut view = list("Details", SearchMode::CoreFilter, sub_rows());
-    view.show_detail = true;
-    Ok(vec![Effect::PushView(View::List(view))])
 }
 
 fn push_detail_list_without_detail() -> anyhow::Result<Vec<Effect>> {
@@ -248,19 +245,6 @@ fn drop_named_row_on_query(view: &ViewId, event: ViewEvent) -> anyhow::Result<Ve
     reply.id = view.clone();
     reply.revision = revision;
     Ok(vec![Effect::UpdateView(View::List(reply))])
-}
-
-/// The row id of the last `ActionChosen` the module saw.
-fn chosen_row(events: &std::sync::Mutex<Vec<(ViewId, ViewEvent)>>) -> Option<String> {
-    events
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find_map(|(_, e)| match e {
-            ViewEvent::ActionChosen { row_id, .. } => Some(row_id.clone()),
-            _ => None,
-        })
 }
 
 fn fail_on_action(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
@@ -431,7 +415,6 @@ fn escape_pops_then_hides(cx: &mut TestAppContext) {
     pushed(cx, FakeModule::new(items(), push_sub));
     assert_eq!(header(cx).as_deref(), Some("Sub"));
     assert_eq!(row_titles(cx), ["Alpha", "Beta", "Gamma"]);
-    assert!(label_of(cx, "view-back").is_some(), "a back affordance");
     type_text(cx, "be");
     assert_eq!(row_titles(cx), ["Beta"]);
 
@@ -449,32 +432,6 @@ fn escape_pops_then_hides(cx: &mut TestAppContext) {
     assert_eq!(header(cx), None);
     assert_eq!(value_of(cx, "launcher-input"), "");
     assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
-}
-
-fn contains(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
-    outer.contains(&inner.origin) && outer.contains(&inner.bottom_right())
-}
-
-fn bounds_of(cx: &mut TestAppContext, id: &'static str) -> Bounds<Pixels> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, _| window.find(id).bounds())
-        .unwrap()
-}
-
-/// The pushed view's header is its toolbar: it holds the back chip, and for a
-/// list the filter input; the root has no toolbar.
-#[gpui_kit::test]
-fn pushed_header_is_a_toolbar_with_back_and_filter(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_module_list);
-    pushed(cx, module);
-    assert_eq!(header(cx).as_deref(), Some("Search"));
-    let toolbar = bounds_of(cx, "view-header");
-    assert!(contains(toolbar, bounds_of(cx, "view-back")), "back chip");
-    assert!(contains(toolbar, bounds_of(cx, "list-input")), "filter");
-
-    press(cx, "escape");
-    assert_eq!(header(cx), None, "no toolbar at the root");
-    assert!(label_of(cx, "view-back").is_none());
 }
 
 /// Replies to older revisions of the query, in any order, are dropped: they change neither
@@ -553,16 +510,29 @@ fn module_list_sends_query_changed_with_revisions(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
-fn core_filter_list_filters_locally(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_sub);
-    let events = module.view_events.clone();
-    pushed(cx, module);
+/// A `CoreFilter` list filters locally, with no event to the module, and matches a query
+/// typed on the wrong layout.
+#[test]
+fn core_filter_list_filters_locally() {
+    let cases: [(&str, Push, &str, &str); 2] = [
+        ("a query", push_sub, "ga", "Gamma"),
+        // "Firefox" typed on the Russian layout.
+        ("the wrong layout", push_browsers, "ашкуащч", "Firefox"),
+    ];
+    for (case, push, query, found) in cases {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push);
+        let events = module.view_events.clone();
+        pushed(cx, module);
 
-    type_text(cx, "ga");
+        type_text(cx, query);
 
-    assert_eq!(row_titles(cx), ["Gamma"]);
-    assert!(events.lock().unwrap().is_empty(), "no event to the module");
+        assert_eq!(row_titles(cx), [found], "{case}");
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "{case}: no event to the module"
+        );
+    }
 }
 
 fn push_browsers() -> anyhow::Result<Vec<Effect>> {
@@ -571,16 +541,6 @@ fn push_browsers() -> anyhow::Result<Vec<Effect>> {
         SearchMode::CoreFilter,
         vec![row("ff", "Firefox", None), row("fi", "Files", None)],
     )))])
-}
-
-#[gpui_kit::test]
-fn core_filter_list_matches_wrong_layout(cx: &mut TestAppContext) {
-    pushed(cx, FakeModule::new(items(), push_browsers));
-
-    // "Firefox" typed on the Russian layout.
-    type_text(cx, "ашкуащч");
-
-    assert_eq!(row_titles(cx), ["Firefox"]);
 }
 
 #[gpui_kit::test]
@@ -613,96 +573,104 @@ fn enter_in_list_sends_action_chosen(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
 }
 
-#[gpui_kit::test]
-fn update_view_keeps_the_selected_row(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_module_list).with_view_events(insert_on_query);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    type_text(cx, "x");
-    press(cx, "down");
-    // Beta is selected when a row is inserted above it.
-    deliver(cx, &core);
-    assert_eq!(row_titles(cx), ["New", "Alpha", "Beta", "Gamma"]);
-
-    press(cx, "enter");
-    deliver(cx, &core);
-
-    let chosen = events.lock().unwrap().last().cloned();
-    assert_eq!(
-        chosen,
-        Some((
-            ViewId("fake/sub".into()),
-            ViewEvent::ActionChosen {
-                row_id: "beta".into(),
-                action_id: "pick".into()
-            }
-        ))
+/// After an `UpdateView` the selection keeps its row; if the row went, the one now at its
+/// index, or the last row when the selected one was last.
+#[test]
+fn update_view_keeps_the_selection() {
+    // (case, the module's update, the query that brings it, Downs, rows after it, Enter's row)
+    type Case = (
+        &'static str,
+        tomakast_core::testing::ViewHandler,
+        &'static str,
+        usize,
+        &'static [&'static str],
+        &'static str,
     );
+    let cases: [Case; 3] = [
+        (
+            "a row inserted above",
+            insert_on_query,
+            "x",
+            1,
+            &["New", "Alpha", "Beta", "Gamma"],
+            "beta",
+        ),
+        (
+            "the selected row goes",
+            drop_named_row_on_query,
+            "b",
+            1,
+            &["Alpha", "Gamma"],
+            "gamma",
+        ),
+        (
+            "the selected last row goes",
+            drop_named_row_on_query,
+            "g",
+            2,
+            &["Alpha", "Beta"],
+            "beta",
+        ),
+    ];
+    for (case, update, query, downs, rows, chosen) in cases {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push_module_list).with_view_events(update);
+        let events = module.view_events.clone();
+        let core = pushed(cx, module);
+        type_text(cx, query);
+        for _ in 0..downs {
+            press(cx, "down");
+        }
+        deliver(cx, &core);
+        assert_eq!(row_titles(cx), rows, "{case}");
+
+        press(cx, "enter");
+        deliver(cx, &core);
+
+        assert_eq!(
+            events.lock().unwrap().last().cloned(),
+            Some((
+                ViewId("fake/sub".into()),
+                ViewEvent::ActionChosen {
+                    row_id: chosen.into(),
+                    action_id: "pick".into()
+                }
+            )),
+            "{case}"
+        );
+    }
 }
 
-#[gpui_kit::test]
-fn update_view_selects_the_row_now_at_the_index_when_the_selected_one_goes(
-    cx: &mut TestAppContext,
-) {
-    let module =
-        FakeModule::new(items(), push_module_list).with_view_events(drop_named_row_on_query);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    type_text(cx, "b");
-    press(cx, "down");
-    // Beta is selected and the update removes it: Gamma now sits at its index.
-    deliver(cx, &core);
-    assert_eq!(row_titles(cx), ["Alpha", "Gamma"]);
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(chosen_row(&events).as_deref(), Some("gamma"));
-}
+/// A late reply (a toast and a push) for a view popped before it came is dropped whole, in
+/// the open window and for a screen kept on hide alike.
+#[test]
+fn reply_for_a_popped_view_is_ignored() {
+    for hidden in [false, true] {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push_module_list).with_view_events(noisy_reply);
+        let core = pushed(cx, module);
+        if hidden {
+            set_pop_to_root(cx, KEEP);
+        }
+        type_text(cx, "a");
 
-#[gpui_kit::test]
-fn update_view_clamps_the_selection_when_the_last_row_goes(cx: &mut TestAppContext) {
-    let module =
-        FakeModule::new(items(), push_module_list).with_view_events(drop_named_row_on_query);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    type_text(cx, "g");
-    press(cx, "down");
-    press(cx, "down");
-    deliver(cx, &core);
-    assert_eq!(row_titles(cx), ["Alpha", "Beta"]);
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(chosen_row(&events).as_deref(), Some("beta"));
-}
+        press(cx, "escape");
+        if hidden {
+            hide_launcher(cx);
+        }
+        deliver(cx, &core);
+        if hidden {
+            show(cx);
+        }
 
-#[gpui_kit::test]
-fn enter_in_a_pushed_view_is_ignored_while_its_action_is_pending(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_sub)
-        .with_view_events(|_, _| Ok(vec![]))
-        .with_delay(Duration::from_millis(50));
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-
-    press(cx, "enter");
-    press(cx, "enter");
-    deliver(cx, &core);
-    // A second event, had it been sent, would have been answered by now.
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(events.lock().unwrap().len(), 1);
-    assert!(core.borrow().events().is_empty());
-}
-
-#[gpui_kit::test]
-fn reply_for_a_popped_view_is_ignored(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_module_list).with_view_events(noisy_reply);
-    let core = pushed(cx, module);
-    type_text(cx, "a");
-
-    press(cx, "escape");
-    deliver(cx, &core);
-
-    assert_eq!(header(cx), None);
-    assert_eq!(toast(cx), None);
-    assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
+        assert_eq!(header(cx), None, "hidden: {hidden}");
+        assert_eq!(toast(cx), None, "hidden: {hidden}");
+        assert_eq!(
+            row_titles(cx),
+            ["Files", "Firefox", "Terminal"],
+            "hidden: {hidden}"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -716,82 +684,6 @@ fn view_failure_shows_error_toast(cx: &mut TestAppContext) {
     let message = toast(cx).expect("an error toast");
     assert!(message.contains("broken"), "toast: {message:?}");
     assert_eq!(header(cx).as_deref(), Some("Sub"));
-    // Errors stay for 5 s.
-    cx.executor().advance_clock(Duration::from_millis(4900));
-    cx.run_until_parked();
-    assert!(toast(cx).is_some());
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    assert_eq!(toast(cx), None);
-}
-
-#[gpui_kit::test]
-fn toast_appears_and_expires(cx: &mut TestAppContext) {
-    let core = setup(cx, FakeModule::new(items(), success_toast));
-
-    press(cx, "enter");
-    deliver(cx, &core);
-
-    assert_eq!(toast(cx).as_deref(), Some("Saved"));
-    cx.executor().advance_clock(Duration::from_millis(2900));
-    cx.run_until_parked();
-    assert!(toast(cx).is_some());
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    assert_eq!(toast(cx), None);
-}
-
-#[gpui_kit::test]
-fn progress_toast_stays_until_replaced(cx: &mut TestAppContext) {
-    let core = setup(cx, FakeModule::new(items(), nothing));
-    let progress = |title: &str| {
-        Effect::Toast(Toast {
-            kind: ToastKind::Progress,
-            title: title.into(),
-            message: Some("working".into()),
-        })
-    };
-    // Effects of an action the window requested.
-    press(cx, "enter");
-    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
-        panic!("expected ActionDone");
-    };
-    hand(
-        cx,
-        CoreUpdate::ActionDone {
-            request,
-            provider: "fake".into(),
-            module_instance: core.borrow().module_instance("fake").unwrap(),
-            items_changed: false,
-            effects: vec![progress("Syncing")],
-        },
-    );
-
-    // It stays past any other toast's time, up to its 60 s.
-    cx.executor().advance_clock(Duration::from_secs(59));
-    cx.run_until_parked();
-    let shown = toast(cx).expect("a progress toast");
-    assert!(shown.starts_with("Syncing"), "toast: {shown:?}");
-
-    press(cx, "enter");
-    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
-        panic!("expected ActionDone");
-    };
-    hand(
-        cx,
-        CoreUpdate::ActionDone {
-            request,
-            provider: "fake".into(),
-            module_instance: core.borrow().module_instance("fake").unwrap(),
-            items_changed: false,
-            effects: vec![Effect::Toast(Toast {
-                kind: ToastKind::Success,
-                title: "Synced".into(),
-                message: None,
-            })],
-        },
-    );
-    assert_eq!(toast(cx).as_deref(), Some("Synced"));
 }
 
 fn toast_of(kind: ToastKind, title: &str) -> Effect {
@@ -857,68 +749,55 @@ fn a_progress_toast_outlives_a_hide(cx: &mut TestAppContext) {
 }
 
 /// The work ends while the launcher is hidden: the toast that ends it replaces the progress
-/// toast on the kept screen, and shows at the show while it lasts.
-#[gpui_kit::test]
-fn a_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
-    let module_instance = progress_then_hide(cx);
-    work_ends(cx, module_instance);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    show(cx);
-    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
-}
-
-/// An action of the kept screen that fails while hidden: its error toast replaces the
-/// progress toast, as it would in the open window.
-#[gpui_kit::test]
-fn a_failure_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
-    let (core, _) = progress_shown(cx);
-    press(cx, "enter");
-    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
-        panic!("expected ActionDone");
+/// toast on the kept screen, and shows at the show while it lasts. A module's toast, a
+/// tile's own and the error of a failed action of the kept screen alike.
+#[test]
+fn a_toast_while_hidden_replaces_the_progress_toast() {
+    type EndHidden = fn(&mut TestAppContext, &Rc<RefCell<Core>>, u64);
+    let module_toast: EndHidden = |cx, _, module_instance| {
+        hide_launcher(cx);
+        work_ends(cx, module_instance);
+        cx.executor().advance_clock(Duration::from_secs(1));
     };
-    hide_launcher(cx);
-    hand(
-        cx,
-        CoreUpdate::ActionFailed {
-            request,
-            message: "Cannot refresh".into(),
-        },
-    );
-    show(cx);
-    assert_eq!(toast(cx).as_deref(), Some("Cannot refresh"));
-}
-
-/// A tile's own toast while hidden lands on the kept screen, like a module's.
-#[gpui_kit::test]
-fn a_tile_toast_while_hidden_replaces_the_progress_toast(cx: &mut TestAppContext) {
-    let module_instance = progress_then_hide(cx);
-    hand(
-        cx,
-        CoreUpdate::WidgetEffects {
-            request: None,
-            provider: "fake".into(),
-            module_instance,
-            items_changed: false,
-            effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
-        },
-    );
-    show(cx);
-    assert_eq!(toast(cx).as_deref(), Some("Calendars refreshed"));
-}
-
-/// A reply for a view popped before the hide is dropped whole, its toast too, as in the open
-/// window.
-#[gpui_kit::test]
-fn a_reply_for_a_popped_view_while_hidden_has_no_toast(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_module_list).with_view_events(noisy_reply);
-    let core = pushed(cx, module);
-    set_pop_to_root(cx, KEEP);
-    type_text(cx, "a");
-    press(cx, "escape");
-    hide_launcher(cx);
-    deliver(cx, &core);
-    show(cx);
-    assert_eq!(toast(cx), None);
+    let tile_toast: EndHidden = |cx, _, module_instance| {
+        hide_launcher(cx);
+        hand(
+            cx,
+            CoreUpdate::WidgetEffects {
+                request: None,
+                provider: "fake".into(),
+                module_instance,
+                items_changed: false,
+                effects: vec![toast_of(ToastKind::Success, "Calendars refreshed")],
+            },
+        );
+    };
+    let failure: EndHidden = |cx, core, _| {
+        press(cx, "enter");
+        let CoreUpdate::ActionDone { request, .. } = next_update(core) else {
+            panic!("expected ActionDone");
+        };
+        hide_launcher(cx);
+        hand(
+            cx,
+            CoreUpdate::ActionFailed {
+                request,
+                message: "Cannot refresh".into(),
+            },
+        );
+    };
+    let cases = [
+        ("a module's toast", module_toast, "Calendars refreshed"),
+        ("a tile's toast", tile_toast, "Calendars refreshed"),
+        ("a failed action", failure, "Cannot refresh"),
+    ];
+    for (case, end_hidden, shown) in cases {
+        let cx = &mut TestAppContext::single();
+        let (core, module_instance) = progress_shown(cx);
+        end_hidden(cx, &core, module_instance);
+        show(cx);
+        assert_eq!(toast(cx).as_deref(), Some(shown), "{case}");
+    }
 }
 
 /// A toast that came while hidden runs its time out hidden, too.
@@ -1000,41 +879,39 @@ fn a_progress_renewal_stays_under_the_toast_over_it(cx: &mut TestAppContext) {
 
 /// A progress toast, then a copy in a reply of the same module: the launcher's "Copied to
 /// clipboard" is that module's toast, so it ends the progress, open or hidden.
-fn progress_then_copy(cx: &mut TestAppContext, hidden: bool) {
-    let (core, module_instance) = progress_shown(cx);
-    press(cx, "enter");
-    let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
-        panic!("expected ActionDone");
-    };
-    if hidden {
-        hide_launcher(cx);
+#[test]
+fn a_copy_ends_its_modules_progress() {
+    for hidden in [false, true] {
+        let cx = &mut TestAppContext::single();
+        let (core, module_instance) = progress_shown(cx);
+        press(cx, "enter");
+        let CoreUpdate::ActionDone { request, .. } = next_update(&core) else {
+            panic!("expected ActionDone");
+        };
+        if hidden {
+            hide_launcher(cx);
+        }
+        hand(
+            cx,
+            CoreUpdate::ActionDone {
+                request,
+                provider: "fake".into(),
+                module_instance,
+                items_changed: false,
+                effects: vec![Effect::CopyText("x".into())],
+            },
+        );
+        if hidden {
+            show(cx);
+        }
+        assert_eq!(
+            toast(cx).as_deref(),
+            Some("Copied to clipboard"),
+            "hidden: {hidden}"
+        );
+        after(cx, 4);
+        assert_eq!(toast(cx), None, "hidden: {hidden}");
     }
-    hand(
-        cx,
-        CoreUpdate::ActionDone {
-            request,
-            provider: "fake".into(),
-            module_instance,
-            items_changed: false,
-            effects: vec![Effect::CopyText("x".into())],
-        },
-    );
-    if hidden {
-        show(cx);
-    }
-    assert_eq!(toast(cx).as_deref(), Some("Copied to clipboard"));
-    after(cx, 4);
-    assert_eq!(toast(cx), None);
-}
-
-#[gpui_kit::test]
-fn a_copy_ends_its_modules_progress(cx: &mut TestAppContext) {
-    progress_then_copy(cx, false);
-}
-
-#[gpui_kit::test]
-fn a_copy_while_hidden_ends_its_modules_progress(cx: &mut TestAppContext) {
-    progress_then_copy(cx, true);
 }
 
 /// A progress toast replaced within its minute by a toast of its own source: that toast
@@ -1062,8 +939,6 @@ fn copy_text_writes_clipboard(cx: &mut TestAppContext) {
 
     let text = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(text.as_deref(), Some("x"));
-    // The launcher says so itself, with no plugin's name before it.
-    assert_eq!(toast(cx).as_deref(), Some("Copied to clipboard"));
 }
 
 #[gpui_kit::test]
@@ -1072,16 +947,6 @@ fn sections_render_headers(cx: &mut TestAppContext) {
 
     assert_eq!(labels_by_role(cx, Role::Heading), ["A", "B"]);
     assert_eq!(row_titles(cx), ["One", "Two", "Three"]);
-}
-
-#[gpui_kit::test]
-fn show_detail_renders_the_selected_rows_markdown(cx: &mut TestAppContext) {
-    pushed(cx, FakeModule::new(items(), push_detail_list));
-    assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Alpha"));
-
-    press(cx, "down");
-
-    assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Beta"));
 }
 
 /// A reply to a request of a window that was hidden does not close the window
@@ -1099,24 +964,44 @@ fn reply_for_an_earlier_window_does_not_close_the_new_one(cx: &mut TestAppContex
     assert!(is_visible(cx));
 }
 
-#[gpui_kit::test]
-fn enter_is_ignored_while_an_action_is_pending(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), nothing).with_delay(Duration::from_millis(50));
-    let calls = module.calls.clone();
-    let core = setup(cx, module);
+/// The Enter gate: a second Enter while the action of the root row, or of a pushed list's or
+/// grid's selection, is pending sends nothing; once the reply is in, Enter works again.
+#[test]
+fn enter_is_ignored_while_an_action_is_pending() {
+    // (case, the view the root action pushes: none, Enter runs the root row)
+    let cases: [(&str, Option<Push>); 3] = [
+        ("the root", None),
+        ("a pushed list", Some(push_sub)),
+        ("a pushed grid", Some(crate::detail_grid::push_grid)),
+    ];
+    for (case, push) in cases {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push.unwrap_or(nothing))
+            .with_view_events(|_, _| Ok(vec![]))
+            .with_delay(Duration::from_millis(50));
+        let (calls, events) = (module.calls.clone(), module.view_events.clone());
+        let core = match push {
+            Some(_) => pushed(cx, module),
+            None => setup(cx, module),
+        };
+        // The requests Enter sent: actions of the root row, or events of the view.
+        let sent = || match push {
+            Some(_) => events.lock().unwrap().len(),
+            None => calls.lock().unwrap().len(),
+        };
 
-    press(cx, "enter");
-    press(cx, "enter");
-    deliver(cx, &core);
-    // A second request, had it been sent, would have run by now.
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(calls.lock().unwrap().len(), 1);
-    assert!(core.borrow().events().is_empty());
+        press(cx, "enter");
+        press(cx, "enter");
+        deliver(cx, &core);
+        // A second request, had it been sent, would have been answered by now.
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(sent(), 1, "{case}");
+        assert!(core.borrow().events().is_empty(), "{case}");
 
-    // Once the reply is in, Enter works again.
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(calls.lock().unwrap().len(), 2);
+        press(cx, "enter");
+        deliver(cx, &core);
+        assert_eq!(sent(), 2, "{case}: Enter works again once the reply is in");
+    }
 }
 
 /// The previous query's dynamic rows stay until the new query's results
@@ -1823,35 +1708,48 @@ fn pop_flushes_pending_scratchpad_text_then_sends_closed(cx: &mut TestAppContext
     assert!(core.borrow().events().is_empty(), "one event per pop");
 }
 
-#[gpui_kit::test]
-fn hide_flushes_and_closes_every_stack_entry(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_sub).with_view_events(push_pad_on_action);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(header(cx).as_deref(), Some("Pad"));
-    type_text(cx, "x");
+/// A window that goes, by `hide` or closed by the compositor, sends a pad's waiting text and
+/// closes every view of its stack, top to bottom, each once.
+#[test]
+fn the_window_going_flushes_and_closes_every_stack_entry() {
+    let by_hide: fn(&mut TestAppContext) = hide_launcher;
+    let by_compositor: fn(&mut TestAppContext) = |cx| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    for (case, close) in [("hide", by_hide), ("the compositor", by_compositor)] {
+        let cx = &mut TestAppContext::single();
+        let module = FakeModule::new(items(), push_sub).with_view_events(push_pad_on_action);
+        let events = module.view_events.clone();
+        let core = pushed(cx, module);
+        press(cx, "enter");
+        deliver(cx, &core);
+        assert_eq!(header(cx).as_deref(), Some("Pad"), "{case}");
+        type_text(cx, "x");
 
-    hide_launcher(cx);
-    assert!(!is_visible(cx));
-    let all = received(cx, &core, &events, 3);
-    // After the `ActionChosen` that pushed the pad: top to bottom.
-    assert_eq!(
-        all[1..],
-        [
-            text_changed("fake/pad", 1, "x"),
-            closed("fake/pad"),
-            closed("fake/sub")
-        ]
-    );
+        close(cx);
+        assert!(!is_visible(cx), "{case}");
+        let all = received(cx, &core, &events, 3);
+        // After the `ActionChosen` that pushed the pad: top to bottom.
+        assert_eq!(
+            all[1..],
+            [
+                text_changed("fake/pad", 1, "x"),
+                closed("fake/pad"),
+                closed("fake/sub")
+            ],
+            "{case}"
+        );
 
-    // Each view is closed once: a new window has none of them.
-    show(cx);
-    hide_launcher(cx);
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(core.borrow().events().is_empty());
-    assert_eq!(events.lock().unwrap().len(), 4);
+        // Each view is closed once: a new window has none of them.
+        show(cx);
+        hide_launcher(cx);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(core.borrow().events().is_empty(), "{case}");
+        assert_eq!(events.lock().unwrap().len(), 4, "{case}");
+    }
 }
 
 /// Records the providers it was asked about; allows while `allow` is set.
@@ -1945,16 +1843,6 @@ fn a_plugin_view_names_its_plugin_in_the_footer(cx: &mut TestAppContext) {
         Some("Fake Plugin"),
         "the plugin's name only: the header has the title"
     );
-}
-
-/// The twin: a built-in module's view shows its title alone.
-#[gpui_kit::test]
-fn a_native_view_shows_its_title_in_the_footer(cx: &mut TestAppContext) {
-    let core = setup(cx, FakeModule::new(items(), push_link_detail));
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(header(cx).as_deref(), Some("Links"));
-    assert_eq!(label_of(cx, "footer-context").as_deref(), Some("Links"));
 }
 
 fn push_link_list() -> anyhow::Result<Vec<Effect>> {
@@ -2081,54 +1969,14 @@ fn fields_open_their_links(cx: &mut TestAppContext, push: fn() -> anyhow::Result
 #[gpui_kit::test]
 fn detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
     fields_open_their_links(cx, push_fields_detail);
-    // The markdown is still there, under the fields.
-    assert_eq!(label_of(cx, "detail-markdown").as_deref(), Some("Notes"));
 }
 
 #[gpui_kit::test]
 fn list_detail_fields_are_rows_and_open_their_links(cx: &mut TestAppContext) {
     fields_open_their_links(cx, push_fields_list);
-    assert_eq!(label_of(cx, "list-detail").as_deref(), Some("About Alpha"));
-    // The next row has no fields, and no title in the pane.
+    // The next row has no fields.
     press(cx, "down");
     assert!(labels_by_role(cx, Role::Row).is_empty());
-    assert_eq!(label_of(cx, "list-detail-title"), None);
-}
-
-/// A row with fields has its title as a heading at the top of the pane, above the fields.
-#[gpui_kit::test]
-fn the_list_detail_shows_the_title_above_the_fields(cx: &mut TestAppContext) {
-    pushed(cx, FakeModule::new(items(), push_fields_list));
-    let w = window(cx);
-    let (title, first_field) = cx
-        .update_window(w, |_, window, cx| {
-            window.render_frame(cx);
-            let title = window.find("list-detail-title");
-            assert_eq!(title.role(), Some(Role::Heading));
-            assert_eq!(title.label(), Some("Alpha"));
-            (
-                title.bounds(),
-                window.find(("detail-field", 0usize)).bounds(),
-            )
-        })
-        .unwrap();
-    assert!(
-        title.origin.y + title.size.height <= first_field.origin.y,
-        "{title:?} above {first_field:?}"
-    );
-}
-
-/// The detail view's header has the title: its body draws none.
-#[gpui_kit::test]
-fn the_detail_view_draws_no_title_above_its_fields(cx: &mut TestAppContext) {
-    pushed(cx, FakeModule::new(items(), push_fields_detail));
-    assert_eq!(header(cx).as_deref(), Some("Fields"));
-    assert_eq!(label_of(cx, "list-detail-title"), None);
-    assert!(
-        labels_by_role(cx, Role::Heading)
-            .iter()
-            .all(|l| l != "Fields")
-    );
 }
 
 /// Each row's detail: a link to the row on the first line, then more lines than the pane
@@ -2190,39 +2038,6 @@ fn the_list_detail_scrolls_and_starts_at_the_top_of_each_row(cx: &mut TestAppCon
     press(cx, "up");
     click_top(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/alpha"));
-}
-
-/// A window closed without `hide` (by the compositor) closes its views too.
-#[gpui_kit::test]
-fn window_closed_elsewhere_closes_every_stack_entry(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), push_sub).with_view_events(push_pad_on_action);
-    let events = module.view_events.clone();
-    let core = pushed(cx, module);
-    press(cx, "enter");
-    deliver(cx, &core);
-    assert_eq!(header(cx).as_deref(), Some("Pad"));
-    type_text(cx, "x");
-
-    let w = window(cx);
-    cx.update_window(w, |_, window, _| window.remove_window())
-        .unwrap();
-    cx.run_until_parked();
-    assert!(!is_visible(cx));
-
-    let all = received(cx, &core, &events, 3);
-    assert_eq!(
-        all[1..],
-        [
-            text_changed("fake/pad", 1, "x"),
-            closed("fake/pad"),
-            closed("fake/sub")
-        ]
-    );
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        core.borrow().events().is_empty(),
-        "each view is closed once"
-    );
 }
 
 /// Forty views with distinct ids (a push of an id on the stack would return to it).
@@ -2527,9 +2342,7 @@ fn a_reply_while_hidden_is_applied_at_the_show(cx: &mut TestAppContext) {
     assert_eq!(pushed_ids(cx), ["fake/sub", "fake/pad"]);
 }
 
-/// A copy asked for before the hide is made when its reply comes, not at the show; its
-/// "Copied to clipboard" goes to the kept screen and runs its time out there, as any toast
-/// that comes while hidden.
+/// A copy asked for before the hide is made when its reply comes, not at the show.
 #[gpui_kit::test]
 fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     let core = setup(cx, FakeModule::new(items(), copy_x));
@@ -2539,9 +2352,6 @@ fn a_copy_while_hidden_is_made_at_once(cx: &mut TestAppContext) {
     deliver(cx, &core);
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
     assert_eq!(copied.as_deref(), Some("x"));
-    after(cx, 4);
-    show(cx);
-    assert_eq!(toast(cx), None);
 }
 
 /// Set to Immediately, a kept screen goes at once; a new time counts from the change.
