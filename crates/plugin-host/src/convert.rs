@@ -1125,6 +1125,226 @@ mod tests {
         assert_eq!(format!("{:?}", changed.readings), format!("{converted:?}"));
     }
 
+    fn style(paint: cw::Paint) -> cw::ShapeStyle {
+        cw::ShapeStyle {
+            paint,
+            stroke: Some(1.5),
+            opacity: 0.5,
+        }
+    }
+
+    /// A frame with every node kind, draw command, path segment, paint and colour case.
+    fn every_kind_frame() -> cw::Frame {
+        let p = |x: f32, y: f32| cw::Point { x, y };
+        let layout = cw::Layout {
+            padding: cw::Edges {
+                top: 1.0,
+                right: 2.0,
+                bottom: 3.0,
+                left: 4.0,
+            },
+            gap: 5.0,
+            align: cw::Align::Stretch,
+            justify: cw::Justify::SpaceBetween,
+        };
+        let token = cw::Color::Token(cw::ColorToken::Selected);
+        let rgba = cw::Color::Rgba(0x1122_33ff);
+        let image = cw::ImageCmd {
+            image: "img".into(),
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+            opacity: 0.25,
+        };
+        let commands = vec![
+            cw::Draw::Rect(cw::RectCmd {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+                radius: 5.0,
+                style: style(cw::Paint::Solid(token)),
+            }),
+            cw::Draw::Ellipse(cw::EllipseCmd {
+                cx: 1.0,
+                cy: 2.0,
+                rx: 3.0,
+                ry: 4.0,
+                style: style(cw::Paint::Linear(cw::LinearGradient {
+                    angle: 90.0,
+                    start: cw::ColorStop {
+                        color: rgba,
+                        at: 0.0,
+                    },
+                    end: cw::ColorStop {
+                        color: token,
+                        at: 1.0,
+                    },
+                })),
+            }),
+            cw::Draw::Path(cw::PathCmd {
+                segments: vec![
+                    cw::PathSegment::MoveTo(p(0.0, 0.0)),
+                    cw::PathSegment::LineTo(p(1.0, 0.0)),
+                    cw::PathSegment::QuadTo {
+                        ctrl: p(2.0, 1.0),
+                        to: p(3.0, 0.0),
+                    },
+                    cw::PathSegment::CubicTo {
+                        ctrl_a: p(4.0, 1.0),
+                        ctrl_b: p(5.0, -1.0),
+                        to: p(6.0, 0.0),
+                    },
+                    cw::PathSegment::Close,
+                ],
+                style: style(cw::Paint::Solid(rgba)),
+            }),
+            cw::Draw::Text(cw::TextCmd {
+                x: 1.0,
+                y: 2.0,
+                text: "t".into(),
+                size: 12.0,
+                color: token,
+                font: Some("Inter".into()),
+                mono: true,
+                opacity: 1.0,
+            }),
+            cw::Draw::Image(image.clone()),
+            cw::Draw::Svg(cw::ImageCmd {
+                image: "svg".into(),
+                ..image
+            }),
+            cw::Draw::PushClip(cw::ClipRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            }),
+            cw::Draw::PopClip,
+            cw::Draw::PushTransform(cw::Transform {
+                translate: p(1.0, 2.0),
+                scale: p(2.0, 2.0),
+                rotate: 45.0,
+            }),
+            cw::Draw::PopTransform,
+        ];
+        let kinds = vec![
+            cw::NodeKind::Column(layout.clone()),
+            cw::NodeKind::Row(layout.clone()),
+            cw::NodeKind::Overlay(layout),
+            cw::NodeKind::Text(cw::TextNode {
+                text: "a\nb".into(),
+                style: cw::TextStyle::Value,
+                color: rgba,
+                align: cw::TextAlign::End,
+                max_lines: 2,
+                mono: true,
+            }),
+            cw::NodeKind::Icon(cw::IconNode {
+                icon: Icon::Emoji("x".into()),
+                size: 16.0,
+            }),
+            cw::NodeKind::Image(cw::ImageNode {
+                image: "img".into(),
+                fit: cw::ImageFit::Cover,
+                radius: 4.0,
+            }),
+            cw::NodeKind::Progress(0.5),
+            cw::NodeKind::Spacer,
+            cw::NodeKind::Button(cw::ButtonNode {
+                label: Some("Go".into()),
+                icon: Some(Icon::Named("go".into())),
+                action: "go".into(),
+            }),
+            cw::NodeKind::Canvas(cw::CanvasNode {
+                focusable: true,
+                commands,
+            }),
+        ];
+        cw::Frame {
+            nodes: kinds
+                .into_iter()
+                .enumerate()
+                .map(|(i, kind)| cw::Node {
+                    id: format!("n{i}"),
+                    parent: (i > 0).then_some(0),
+                    grow: 1.0,
+                    width: Some(10.0),
+                    height: None,
+                    kind,
+                })
+                .collect(),
+            animate: true,
+            actions: vec![Action {
+                id: "a".into(),
+                title: "A".into(),
+                shortcut: Some("ctrl+1".into()),
+            }],
+            images: vec![cw::WidgetImage {
+                id: "img".into(),
+                format: cw::ImageFormat::Svg,
+                bytes: b"<svg/>".to_vec().into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn widget_frame_roundtrips() {
+        let frame = every_kind_frame();
+        let back = cw::Frame::from(wit::WidgetFrame::from(frame.clone()));
+        assert_eq!(back, frame);
+    }
+
+    #[test]
+    fn widget_context_roundtrips_and_renames() {
+        let ctx = cw::WidgetContext {
+            width: 355.0,
+            height: 120.0,
+            scale: 2.0,
+            theme: cw::WidgetTheme {
+                dark: true,
+                colors: cw::ThemeColors {
+                    text: 1,
+                    muted: 2,
+                    panel: 3,
+                    border: 4,
+                    selected: 5,
+                    error: 6,
+                    success: 7,
+                },
+                ui_font: "Inter".into(),
+                mono_font: "Mono".into(),
+                sizes: cw::TextSizes {
+                    title: 1.0,
+                    value: 2.0,
+                    body: 3.0,
+                    caption: 4.0,
+                },
+            },
+            millis_shown: 99,
+            focused: Some("b".into()),
+            pointer: Some(cw::PointerAt {
+                node: Some("c".into()),
+                at: cw::Point { x: 1.0, y: 2.0 },
+            }),
+            query: Some("2+2".into()),
+            params: cw::params([
+                ("result".to_string(), "4".to_string()),
+                ("input".to_string(), "2+2".to_string()),
+            ]),
+        };
+        let wit_ctx = wit::WidgetContext::from(ctx.clone());
+        assert_eq!(
+            wit_ctx.pointer.as_ref().unwrap().node_id.as_deref(),
+            Some("c")
+        );
+        let keys: Vec<&str> = wit_ctx.params.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["input", "result"]);
+        assert_eq!(wit_ctx.params[1].value, "4");
+        assert_eq!(cw::WidgetContext::from(wit_ctx), ctx);
+    }
+
     /// Key modifiers of a widget event reach the plugin bit for bit: they decide what it does.
     #[test]
     fn key_modifiers_reach_the_plugin_as_sent() {

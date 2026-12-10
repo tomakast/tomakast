@@ -1806,6 +1806,50 @@ mod tests {
     }
 
     #[test]
+    fn set_widget_image_is_checked_and_budgeted_as_a_whole() {
+        assert!(check(png("a", 64)).is_ok());
+        let mut jpeg_as_png = png("a", 64);
+        if let Effect::SetWidgetImage(image) = &mut jpeg_as_png {
+            image.bytes = b"\xff\xd8\xff".to_vec().into();
+        }
+        assert!(check(jpeg_as_png).is_err());
+        let now = Instant::now();
+        let mut rates = Rates::default();
+        let flood = |name: &str, n: usize| {
+            (0..n)
+                .map(|i| png(&format!("{name}{i}"), 16))
+                .collect::<Vec<_>>()
+        };
+        let err = check_effects(
+            P,
+            &all(),
+            &decls(),
+            &mut rates,
+            Origin::Answer,
+            now,
+            flood("j", 65),
+        )
+        .unwrap_err();
+        assert!(err.0.contains("more than 64 images"), "{err}");
+        // A rejected list counts nothing: 64 other ids fit afterwards.
+        assert_eq!(
+            gate(&all(), &mut rates, Origin::Answer, now, flood("i", 64))
+                .effects
+                .len(),
+            64
+        );
+        // Replacing is no new image; a new id is one too many.
+        assert_eq!(
+            gate(&all(), &mut rates, Origin::Answer, now, vec![png("i0", 32)])
+                .effects
+                .len(),
+            1
+        );
+        let more = vec![png("more", 16)];
+        assert!(check_effects(P, &all(), &decls(), &mut rates, Origin::Answer, now, more).is_err());
+    }
+
+    #[test]
     fn unsolicited_widget_effects_30_per_s() {
         let now = Instant::now();
         let mut rates = Rates::default();
@@ -1912,6 +1956,28 @@ mod tests {
                 expected,
                 "{key} = {value:?}"
             );
+        }
+    }
+
+    /// A fitting preference-default passes the rest of the checks from any origin, denied
+    /// nothing.
+    #[test]
+    fn a_preference_default_passes_the_effect_gate_from_any_origin() {
+        let kept = vec![
+            default_of("greeting", "hi"),
+            toast(),
+            default_of("units", "imperial"),
+        ];
+        for origin in [Origin::Answer, Origin::Unsolicited, Origin::WidgetEvent] {
+            let checked = gate(
+                &all(),
+                &mut Rates::default(),
+                origin,
+                Instant::now(),
+                kept.clone(),
+            );
+            assert_eq!(checked.effects, kept, "{origin:?}");
+            assert!(checked.denied.is_empty(), "{origin:?}");
         }
     }
 

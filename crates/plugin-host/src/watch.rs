@@ -170,6 +170,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_is_due_after_quiet_time_since_its_last_change() {
+        let t0 = Instant::now();
+        let mut d = Debouncer::default();
+        assert_eq!(d.next_deadline(), None);
+        d.touch(Key::Folder("a".into()), t0);
+        d.touch(Key::Folder("a".into()), t0 + Duration::from_millis(300));
+        assert_eq!(d.next_deadline(), Some(t0 + Duration::from_millis(800)));
+        assert!(d.take_due(t0 + Duration::from_millis(799)).is_empty());
+        assert_eq!(
+            d.take_due(t0 + Duration::from_millis(800)),
+            [Key::Folder("a".into())]
+        );
+        assert_eq!(d.next_deadline(), None);
+    }
+
+    #[test]
     fn keys_wait_independently_and_all_comes_first() {
         let t0 = Instant::now();
         let mut d = Debouncer::default();
