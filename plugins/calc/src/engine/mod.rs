@@ -761,7 +761,7 @@ mod tests {
             ("exp 0", "1"),
             ("asin 1 in deg", "90 deg"),
             ("sinh 0", "0"),
-            // After `abs`, `floor` and `sqrt` the number before `in` is inches.
+            // After `abs` and `floor` the number before `in` is inches; `in hex` converts.
             ("abs 12 in cm", "30.48 cm"),
             ("floor 12.5 in cm", "30.48 cm"),
             ("sqrt 16 in hex", "0x4"),
