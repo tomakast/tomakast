@@ -386,7 +386,9 @@ impl Harness {
             .find(|item| item.title == title)
     }
 
-    /// Searches `query` and returns the plugin's answer, or `None` when none arrives in 1 s.
+    /// Searches `query` and returns the plugin's answer. `None` when the search failed or its
+    /// answer was rejected (the plugin's widget answers come without its items before them),
+    /// or when nothing arrives in 1 s (a plugin the query does not reach).
     pub fn search(&mut self, query: &str) -> Option<Vec<Arc<Item>>> {
         let generation = self.core.search(query, now()).generation;
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -395,11 +397,19 @@ impl Harness {
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
             };
+            let failed = matches!(
+                unwrapped(&ev),
+                CoreEvent::WidgetAnswers { provider, generation: g, .. }
+                    if provider == self.id && *g == generation
+            );
             if let CoreUpdate::Results(snapshot) = self.apply(ev)
                 && snapshot.generation == generation
             {
                 let hits = snapshot.hits.into_iter().filter(|h| h.dynamic);
                 return Some(hits.map(|h| h.item).collect());
+            }
+            if failed {
+                return None;
             }
         }
         None
