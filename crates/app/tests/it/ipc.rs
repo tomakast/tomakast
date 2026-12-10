@@ -95,8 +95,10 @@ fn ping_does_not_reach_handler() {
     let (tx, rx) = mpsc::channel();
     let tx = std::sync::Mutex::new(tx);
     let _server = serve_at(loc.clone(), move |r| tx.lock().unwrap().send(r).unwrap()).unwrap();
+    // The server calls the handler before it answers: once the ping is answered, a call
+    // would be in the channel already.
     send_at(&loc, &Request::Ping).unwrap();
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
