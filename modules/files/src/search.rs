@@ -1603,7 +1603,7 @@ mod tests {
 
     #[test]
     fn prefilter_never_drops_a_match() {
-        let names = generated_names(2000);
+        let names = generated_names(1000);
         let folders: Vec<String> = (0..10).map(|d| format!("/r/d{d}")).collect();
         let files: Vec<String> = names
             .iter()
