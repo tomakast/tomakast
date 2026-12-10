@@ -247,8 +247,7 @@ pub(crate) const SETTINGS_TITLE_HEIGHT: f32 = 48.;
 /// choice) and a hotkey field; also the right column of a settings table (the Hotkeys page's,
 /// a plugin's commands), so its title starts where the fields do. A value too long for it is
 /// cut: a dropdown's with an ellipsis, a hotkey's keys with a fade (and the whole combination in
-/// a tooltip). Every combination of up to two modifiers fits a hotkey field
-/// (`common_combinations_fit_the_field`).
+/// a tooltip). Every combination of up to two modifiers fits a hotkey field.
 pub(crate) const SETTINGS_CONTROL_WIDTH: f32 = 220.;
 /// Height of the line with the titles of a settings table's columns.
 pub(crate) const SETTINGS_COLUMNS_HEIGHT: f32 = 30.;
