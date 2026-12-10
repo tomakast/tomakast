@@ -1696,12 +1696,14 @@ mod tests {
         let (holding_tx, holding) = mpsc::channel();
         let (go, go_rx) = mpsc::channel::<()>();
         let (holding_tx, go_rx) = (Mutex::new(holding_tx), Mutex::new(go_rx));
+        let held = std::sync::atomic::AtomicBool::new(false);
         let live = env.start(Options {
             // Whatever the machine's load, a waiting read is let in before the next chunk.
             readers_turn: PATIENCE,
-            // The second chunk of the insert waits, under its write lock, for the test.
+            // The second chunk of the first large insert waits, under its write lock, for the
+            // test.
             in_chunk: Some(Box::new(move |n| {
-                if n == 1 {
+                if n == 1 && !held.swap(true, Ordering::SeqCst) {
                     let _ = holding_tx.lock().unwrap().send(());
                     let _ = go_rx.lock().unwrap().recv_timeout(PATIENCE);
                 }
