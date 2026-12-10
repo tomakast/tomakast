@@ -87,15 +87,17 @@ fn record_keeps_the_newest_1000() {
         assert_eq!(h.nth_query(999), Some("q1".into()));
     };
     check(&h);
-    check(&reload(&path));
+    // Read before a reload, which would prune the store itself.
     assert_eq!(
         Store::open(&path)
             .unwrap()
             .load_query_history(2000)
             .unwrap()
             .len(),
-        1000
+        1000,
+        "the dropped entry is deleted on disk"
     );
+    check(&reload(&path));
 }
 
 #[test]
