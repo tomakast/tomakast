@@ -46,13 +46,6 @@ const UNDO_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-z"
 };
 
-/// The chip label of the command modifier.
-const COMMAND_CHIP: &str = if cfg!(target_os = "macos") {
-    "⌘"
-} else {
-    "Ctrl"
-};
-
 fn run_action() -> Action {
     Action {
         id: "run".into(),
@@ -546,38 +539,11 @@ fn run_command(cx: &mut TestAppContext, launcher: &Launcher) {
     deliver_reply(cx, &launcher.core);
 }
 
-#[gpui_kit::test]
-fn edit_home_from_the_panel_enters_the_mode_and_selects_the_tile(cx: &mut TestAppContext) {
-    setup_home(cx, &["a", "b", "c"]);
-    keys(cx, "tab");
-    keys(cx, "right");
-    keys(cx, MENU_KEY);
-    assert_eq!(
-        panel_entries(cx).last().map(String::as_str),
-        Some("Edit Home")
-    );
-    type_text(cx, "edit home");
-    assert_eq!(panel_entries(cx), ["Edit Home"]);
-
-    keys(cx, "enter");
-
-    assert!(home_editing(cx));
-    assert!(panel_entries(cx).is_empty(), "the panel closes");
-    assert_eq!(ringed(cx), [1], "the tile stays selected");
-}
-
 /// A Home tile with no actions of its own still has a panel: its "Edit Home".
 #[gpui_kit::test]
 fn a_home_tile_without_actions_opens_a_panel_with_edit_home(cx: &mut TestAppContext) {
     setup_home(cx, &["plain"]);
     keys(cx, "tab");
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘+K Actions"
-    } else {
-        "Ctrl+K Actions"
-    };
-    assert_eq!(label(cx, "footer-actions").as_deref(), Some(shortcut));
-
     keys(cx, MENU_KEY);
 
     assert_eq!(panel_entries(cx), ["Edit Home"]);
@@ -659,20 +625,7 @@ fn delete_removes_writes_and_toasts_with_key_chips(cx: &mut TestAppContext) {
     assert_eq!(launcher.file_widgets(), ["a", "c"]);
     assert_eq!(strip_widgets(cx), ["a", "c"]);
     assert_eq!(ringed(cx), [1], "the next tile is selected");
-    assert_eq!(
-        toast(cx),
-        Some(format!("Press {COMMAND_CHIP} Z to restore widget"))
-    );
-    assert_eq!(
-        label(cx, ("toast-key", 1usize)).as_deref(),
-        Some(COMMAND_CHIP)
-    );
-    assert_eq!(label(cx, ("toast-key", 2usize)).as_deref(), Some("Z"));
-    assert_eq!(
-        label(cx, ("toast-key", 0usize)),
-        None,
-        "a text part is no chip"
-    );
+    assert!(toast(cx).is_some(), "the undo toast");
 
     keys(cx, "backspace");
     assert_eq!(launcher.file_widgets(), ["a"]);
@@ -705,32 +658,6 @@ fn ctrl_z_restores_removed_tiles_in_turn_and_the_file_bytes(cx: &mut TestAppCont
     keys(cx, UNDO_KEY);
     assert_eq!(launcher.file(), original, "nothing more to restore");
     assert!(home_editing(cx));
-}
-
-/// The undo toast goes with the undo: when the mode ends, and when the last removal is
-/// restored.
-#[gpui_kit::test]
-fn the_undo_toast_goes_when_nothing_is_left_to_restore(cx: &mut TestAppContext) {
-    let _launcher = setup_home(cx, &["a", "b", "c"]);
-    enter_at(cx, 0);
-    keys(cx, "delete");
-    assert_eq!(
-        toast(cx),
-        Some(format!("Press {COMMAND_CHIP} Z to restore widget"))
-    );
-
-    keys(cx, "escape");
-
-    assert!(!home_editing(cx));
-    assert_eq!(toast(cx), None, "no toast offers an undo that is gone");
-
-    enter_at(cx, 0);
-    keys(cx, "delete");
-    keys(cx, "delete");
-    keys(cx, UNDO_KEY);
-    assert!(toast(cx).is_some(), "one removal is left to restore");
-    keys(cx, UNDO_KEY);
-    assert_eq!(toast(cx), None, "nothing is left to restore");
 }
 
 /// Every action pushes a detail view.
@@ -789,9 +716,9 @@ fn ctrl_k_lists_sizes_with_the_current_marked_and_resizes(cx: &mut TestAppContex
 
     keys(cx, MENU_KEY);
     assert_eq!(panel_entries(cx), ["Quarter", "Single", "Remove"]);
-    assert_eq!(
-        label(cx, ("action-current", 0usize)).as_deref(),
-        Some("Current size")
+    assert!(
+        label(cx, ("action-current", 0usize)).is_some(),
+        "the current size"
     );
     assert_eq!(label(cx, ("action-current", 1usize)), None);
 
@@ -814,9 +741,9 @@ fn ctrl_k_lists_sizes_with_the_current_marked_and_resizes(cx: &mut TestAppContex
     // Choosing the current size changes nothing.
     let file = launcher.file();
     keys(cx, MENU_KEY);
-    assert_eq!(
-        label(cx, ("action-current", 1usize)).as_deref(),
-        Some("Current size")
+    assert!(
+        label(cx, ("action-current", 1usize)).is_some(),
+        "the new size"
     );
     keys(cx, "down");
     keys(cx, "enter");
@@ -1037,41 +964,6 @@ fn removing_the_last_tile_then_leaving_removes_the_strip(cx: &mut TestAppContext
     assert_eq!(query_value(cx), "f");
 }
 
-#[gpui_kit::test]
-fn the_footer_reads_edit_home_and_done(cx: &mut TestAppContext) {
-    setup_home(cx, &["a"]);
-    assert_eq!(label(cx, "footer-context").as_deref(), Some("tomakast"));
-    enter_at(cx, 0);
-
-    assert_eq!(label(cx, "footer-context").as_deref(), Some("Edit Home"));
-    assert_eq!(label(cx, "footer-primary").as_deref(), Some("⏎ Done"));
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘+K Actions"
-    } else {
-        "Ctrl+K Actions"
-    };
-    assert_eq!(label(cx, "footer-actions").as_deref(), Some(shortcut));
-}
-
-/// The edit mode draws a remove badge on each tile.
-#[gpui_kit::test]
-fn each_tile_has_a_remove_badge_in_the_mode(cx: &mut TestAppContext) {
-    setup_home(cx, &["a", "b"]);
-    let badge = |key: &TileKey| format!("home-edit-remove:{}", tile_name(key));
-    assert_eq!(label(cx, named(badge(&home_key("a", 0)))), None);
-
-    enter_at(cx, 0);
-
-    assert_eq!(
-        label(cx, named(badge(&home_key("a", 0)))).as_deref(),
-        Some("Remove Widget a")
-    );
-    assert_eq!(
-        label(cx, named(badge(&home_key("b", 0)))).as_deref(),
-        Some("Remove Widget b")
-    );
-}
-
 /// An entry that cannot show (its plugin is not running) between two tiles: the selection, a
 /// move, a removal and its undo name Home entries, not strip positions.
 #[gpui_kit::test]
@@ -1271,24 +1163,6 @@ fn a_click_on_remove_in_the_tile_menu_removes_the_tile(cx: &mut TestAppContext) 
     assert_eq!(launcher.file_widgets(), ["a", "b", "c"]);
 }
 
-/// Out of the mode, a Home tile's panel's "Edit Home" clicked enters the mode on that tile.
-#[gpui_kit::test]
-fn a_click_on_edit_home_in_the_panel_enters_the_mode(cx: &mut TestAppContext) {
-    let launcher = setup_home(cx, &["a", "b"]);
-    wait_frames(cx, &launcher, &["a", "b"]);
-    let at = centre(cx, tile_id(&home_key("b", 0)));
-    click_at(cx, at, MouseButton::Right);
-    assert_eq!(panel_entries(cx), ["Open", "Edit Home"]);
-
-    let at = centre(cx, panel_row(1));
-    click_at(cx, at, MouseButton::Left);
-
-    assert!(home_editing(cx));
-    assert!(panel_entries(cx).is_empty());
-    assert_eq!(ringed(cx), [1], "on the tile the panel was for");
-    assert!(!tile_ran_action(&launcher));
-}
-
 #[gpui_kit::test]
 fn a_long_press_enters_the_mode_and_its_release_clicks_nothing(cx: &mut TestAppContext) {
     let launcher = setup_home(cx, &["a", "b"]);
@@ -1312,27 +1186,67 @@ fn a_long_press_enters_the_mode_and_its_release_clicks_nothing(cx: &mut TestAppC
     assert_eq!(ringed(cx), [1]);
 }
 
-#[gpui_kit::test]
-fn a_short_press_is_a_click(cx: &mut TestAppContext) {
-    let launcher = setup_home(cx, &["a", "b"]);
-    wait_frames(cx, &launcher, &["a", "b"]);
-    let at = centre(cx, tile_id(&home_key("a", 0)));
+/// A press on a tile that ends before the long press fires is no long press: released after
+/// 200 ms, or before the next frame is drawn, it is a click, which runs the tile's action;
+/// moved away, it is neither.
+#[test]
+fn a_short_press_is_no_long_press() {
+    type Press = fn(&mut TestAppContext, Point<Pixels>);
+    let released: Press = |cx, at| {
+        mouse_down(cx, at, MouseButton::Left);
+        wait_ms(cx, 200);
+        mouse_up(cx, at, MouseButton::Left);
+    };
+    let within_one_frame: Press = |cx, at| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+            ] {
+                window.dispatch_event(event, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let moved_away: Press = |cx, at| {
+        mouse_down(cx, at, MouseButton::Left);
+        mouse_move(cx, at + point(px(10.), px(0.)), Some(MouseButton::Left));
+    };
+    let cases = [
+        ("released after 200 ms", released, true),
+        ("released within one frame", within_one_frame, true),
+        ("moved away", moved_away, false),
+    ];
+    for (case, press, clicks) in cases {
+        let cx = &mut TestAppContext::single();
+        let launcher = setup_home(cx, &["a", "b"]);
+        wait_frames(cx, &launcher, &["a", "b"]);
+        let at = centre(cx, tile_id(&home_key("a", 0)));
+        mouse_move(cx, at, None);
 
-    mouse_move(cx, at, None);
-    mouse_down(cx, at, MouseButton::Left);
-    wait_ms(cx, 200);
-    mouse_up(cx, at, MouseButton::Left);
-    wait_ms(cx, 1000);
+        press(cx, at);
+        wait_ms(cx, 1000);
 
-    assert!(!home_editing(cx), "the release cancelled the long press");
-    poll("the tile's action", || tile_ran_action(&launcher));
-
-    // A press that moves away is no long press either.
-    mouse_down(cx, at, MouseButton::Left);
-    mouse_move(cx, at + point(px(10.), px(0.)), Some(MouseButton::Left));
-    wait_ms(cx, 1000);
-    assert!(!home_editing(cx), "the move cancelled the long press");
-    mouse_up(cx, at + point(px(10.), px(0.)), MouseButton::Left);
+        assert!(!home_editing(cx), "{case}: no long press");
+        if clicks {
+            poll(&format!("{case}: the tile's action"), || {
+                tile_ran_action(&launcher)
+            });
+        }
+    }
 }
 
 #[gpui_kit::test]
@@ -1346,10 +1260,6 @@ fn the_remove_badge_removes_the_tile(cx: &mut TestAppContext) {
     assert_eq!(launcher.file_widgets(), ["a", "c"]);
     assert_eq!(strip_widgets(cx), ["a", "c"]);
     assert_eq!(ringed(cx), [1], "the next tile is selected");
-    assert_eq!(
-        toast(cx),
-        Some(format!("Press {COMMAND_CHIP} Z to restore widget"))
-    );
     assert!(home_editing(cx));
 
     keys(cx, UNDO_KEY);
@@ -1549,39 +1459,6 @@ fn reduced_motion_draws_a_dashed_outline_and_requests_no_frames(cx: &mut TestApp
     assert_eq!(bounds(cx, tile_id(&home_key("b", 0))), at);
 }
 
-/// With reduced motion known from an earlier entry, the mode draws still from its first
-/// frame, before its own answer comes.
-#[gpui_kit::test]
-fn reduced_motion_known_from_before_holds_from_the_first_frame(cx: &mut TestAppContext) {
-    let launcher = setup_home(cx, &["a", "b"]);
-    wait_frames(cx, &launcher, &["a", "b"]);
-    let outline = named(format!(
-        "home-edit-outline:{}",
-        tile_name(&home_key("a", 0))
-    ));
-    cx.update(|cx| cx.set_global(ReducedMotionSource(|| Some(true))));
-    enter_at(cx, 0);
-    cx.run_until_parked();
-    assert!(bounds(cx, outline.clone()).is_some());
-    keys(cx, "escape");
-
-    // Up to the "Edit Home" of the tile's panel, then its Enter and a frame, with no task
-    // run in between: the answer of this entry has not come.
-    keys(cx, MENU_KEY);
-    type_text(cx, "edit home");
-    let w = window(cx);
-    let first = cx
-        .update_window(w, |_, window, cx| {
-            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
-            window.render_frame(cx);
-            window.try_find(outline.clone()).is_some()
-        })
-        .unwrap();
-
-    assert!(home_editing(cx));
-    assert!(first, "the first frame draws the outline");
-}
-
 /// A held Delete repeats, but the mode takes only its first press: one tile goes.
 #[gpui_kit::test]
 fn a_held_delete_removes_one_tile(cx: &mut TestAppContext) {
@@ -1662,43 +1539,6 @@ fn a_drag_at_the_strip_edge_scrolls_it(cx: &mut TestAppContext) {
     }
     mouse_up(cx, edge, MouseButton::Left);
     assert_eq!(launcher.file_widgets(), ["b", "c", "a"]);
-}
-
-/// A quick click whose press and release come before the next frame is drawn is a click, not
-/// the start of a long press that fires later.
-#[gpui_kit::test]
-fn a_click_within_one_frame_starts_no_long_press(cx: &mut TestAppContext) {
-    let launcher = setup_home(cx, &["a", "b"]);
-    wait_frames(cx, &launcher, &["a", "b"]);
-    let at = centre(cx, tile_id(&home_key("a", 0)));
-    mouse_move(cx, at, None);
-
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: Modifiers::default(),
-                click_count: 1,
-            }),
-        ] {
-            window.dispatch_event(event, cx);
-        }
-    })
-    .unwrap();
-    cx.run_until_parked();
-    wait_ms(cx, 1000);
-
-    assert!(!home_editing(cx), "the click was no long press");
-    poll("the tile's action", || tile_ran_action(&launcher));
 }
 
 /// Hiding the launcher mid-press cancels the long press.

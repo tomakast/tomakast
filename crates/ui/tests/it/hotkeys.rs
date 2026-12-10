@@ -213,41 +213,59 @@ fn closes() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::CloseWindow])
 }
 
-#[gpui_kit::test]
-fn no_entry_without_hotkey_support(cx: &mut TestAppContext) {
-    setup(cx, FakeModule::new(items(), closes), None);
-    press(cx, TOGGLE);
-    assert_eq!(panel_titles(cx), ["Open", "Reveal in Files"]);
-}
-
 /// The panel of an indexed root item ends with its hotkey entry: "Assign Hotkey…", or
-/// "Change Hotkey…" once the item has one.
-#[gpui_kit::test]
-fn entry_is_last_for_an_indexed_root_item(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    press(cx, TOGGLE);
-    assert_eq!(
-        panel_titles(cx),
-        ["Open", "Reveal in Files", "Assign Hotkey…"]
-    );
-    press(cx, TOGGLE);
-    // Files is the first row of the empty query.
-    set_table(
-        cx,
-        table_with("files", "ctrl+alt+f", HotkeyState::Active { trigger: None }),
-    );
-    press(cx, TOGGLE);
-    assert_eq!(
-        panel_titles(cx),
-        ["Open", "Reveal in Files", "Change Hotkey…"]
-    );
+/// "Change Hotkey…" once the item has one. No entry without hotkey support, nor for the rows
+/// of a pushed view.
+#[test]
+fn hotkey_entry_is_last_for_an_indexed_root_item_only() {
+    // (case, hotkey support, a pushed view's rows, the panel, the panel once Files has a hotkey)
+    type Panel = &'static [&'static str];
+    let cases: [(&str, bool, bool, Panel, Option<Panel>); 3] = [
+        (
+            "an indexed root item",
+            true,
+            false,
+            &["Open", "Reveal in Files", "Assign Hotkey…"],
+            Some(&["Open", "Reveal in Files", "Change Hotkey…"]),
+        ),
+        (
+            "no hotkey support",
+            false,
+            false,
+            &["Open", "Reveal in Files"],
+            None,
+        ),
+        ("a row of a pushed view", true, true, &["Pick"], None),
+    ];
+    for (case, support, pushed, panel, with_hotkey) in cases {
+        let cx = &mut TestAppContext::single();
+        let module = match pushed {
+            true => FakeModule::new(items(), push_sub).with_view_events(nothing),
+            false => FakeModule::new(items(), closes),
+        };
+        let core = setup(cx, module, support.then(Requests::default));
+        if pushed {
+            press(cx, "enter");
+            deliver(cx, &core);
+        }
+        press(cx, TOGGLE);
+        assert_eq!(panel_titles(cx), panel, "{case}");
+        let Some(with_hotkey) = with_hotkey else {
+            continue;
+        };
+        press(cx, TOGGLE);
+        // Files is the first row of the empty query.
+        set_table(
+            cx,
+            table_with("files", "ctrl+alt+f", HotkeyState::Active { trigger: None }),
+        );
+        press(cx, TOGGLE);
+        assert_eq!(panel_titles(cx), with_hotkey, "{case}");
+    }
 }
 
-/// A row shows its hotkey, and how it stands when it is not active.
+/// A row shows its hotkey, and how it stands when it is not active; a leader hotkey shows
+/// as `Leader+…`, off while no leader key is set.
 #[gpui_kit::test]
 fn row_shows_its_hotkey_and_its_state(cx: &mut TestAppContext) {
     setup(
@@ -255,37 +273,35 @@ fn row_shows_its_hotkey_and_its_state(cx: &mut TestAppContext) {
         FakeModule::new(items(), closes),
         Some(Requests::default()),
     );
+    let mut with_leader = table_with("files", "leader+f", HotkeyState::Active { trigger: None });
+    with_leader.leader = Some(hk("f12"));
+    let state = |state| table_with("files", "ctrl+alt+f", state);
     let cases = [
-        (HotkeyState::Active { trigger: None }, "Hotkey Ctrl+Alt+F"),
         (
-            HotkeyState::AfterRestart,
+            state(HotkeyState::Active { trigger: None }),
+            "Hotkey Ctrl+Alt+F",
+        ),
+        (
+            state(HotkeyState::AfterRestart),
             "Hotkey Ctrl+Alt+F (after restart)",
         ),
-        (HotkeyState::Off, "Hotkey Ctrl+Alt+F (off)"),
+        (state(HotkeyState::Off), "Hotkey Ctrl+Alt+F (off)"),
         (
-            HotkeyState::Refused {
+            state(HotkeyState::Refused {
                 reason: "used by kitty: Launch".into(),
-            },
+            }),
             "Hotkey Ctrl+Alt+F (not set: used by kitty: Launch)",
         ),
+        (with_leader, "Hotkey Leader+F"),
+        (
+            table_with("files", "leader+f", HotkeyState::NoLeader),
+            "Hotkey Leader+F (off: no leader key set)",
+        ),
     ];
-    for (state, label) in cases {
-        set_table(cx, table_with("files", "ctrl+alt+f", state));
+    for (table, label) in cases {
+        set_table(cx, table);
         assert!(has_label(cx, label), "{label}");
     }
-}
-
-#[gpui_kit::test]
-fn no_entry_for_rows_of_a_pushed_view(cx: &mut TestAppContext) {
-    let core = setup(
-        cx,
-        FakeModule::new(items(), push_sub).with_view_events(nothing),
-        Some(Requests::default()),
-    );
-    press(cx, "enter");
-    deliver(cx, &core);
-    press(cx, TOGGLE);
-    assert_eq!(panel_titles(cx), ["Pick"]);
 }
 
 #[gpui_kit::test]
@@ -532,21 +548,6 @@ fn a_ctrl_leader_records_ctrl_f_as_leader_f(cx: &mut TestAppContext) {
         *requests.borrow(),
         [(ItemId::new("fake", "files"), Some(hk("leader+f")))]
     );
-}
-
-#[gpui_kit::test]
-fn leader_rows_show_the_leader_chip(cx: &mut TestAppContext) {
-    setup(
-        cx,
-        FakeModule::new(items(), closes),
-        Some(Requests::default()),
-    );
-    let mut table = table_with("files", "leader+f", HotkeyState::Active { trigger: None });
-    table.leader = Some(hk("f12"));
-    set_table(cx, table);
-    assert!(has_label(cx, "Hotkey Leader+F"));
-    set_table(cx, table_with("files", "leader+f", HotkeyState::NoLeader));
-    assert!(has_label(cx, "Hotkey Leader+F (off: no leader key set)"));
 }
 
 #[gpui_kit::test]

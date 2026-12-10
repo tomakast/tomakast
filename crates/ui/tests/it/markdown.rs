@@ -45,46 +45,6 @@ fn image_is_not_fetched() {
     assert_eq!(spans[0].link, None);
 }
 
-#[gpui_kit::test]
-fn unsafe_link_scheme_ignored(cx: &mut TestAppContext) {
-    let opener = Rc::new(Recorder::default());
-    cx.update(|cx| {
-        for url in [
-            "file:///etc/passwd",
-            "FILE:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,x",
-            "ssh://host",
-            "//example.com",
-            "relative/path",
-            " https://example.com",
-            "https://exa\nmple.com",
-        ] {
-            markdown::open_link(url, opener.as_ref(), cx);
-        }
-    });
-    assert!(
-        opener.0.borrow().is_empty(),
-        "opened {:?}",
-        opener.0.borrow()
-    );
-}
-
-#[gpui_kit::test]
-fn safe_link_schemes_open(cx: &mut TestAppContext) {
-    let opener = Rc::new(Recorder::default());
-    cx.update(|cx| {
-        for url in ["http://a.test", "HTTPS://a.test/x", "mailto:me@a.test"] {
-            markdown::open_link(url, opener.as_ref(), cx);
-        }
-    });
-    // The opener gets the parsed form, not the text as written.
-    assert_eq!(
-        *opener.0.borrow(),
-        ["http://a.test/", "https://a.test/x", "mailto:me@a.test"]
-    );
-}
-
 /// I-8 of the final review: a clicked link follows the same rules as the plugin `open`
 /// import (one check in the core): no user name or password, no spaces, and a `mailto` keeps
 /// only `to`, `cc`, `bcc`, `subject` and `body`. The opener gets the parsed, filtered URL.

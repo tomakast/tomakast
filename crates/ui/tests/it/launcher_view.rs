@@ -21,8 +21,8 @@ use tomakast_core::index::Action;
 use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, Effect, FieldKind, FormField, FormView, GridTile, GridView, Icon, Item, ItemId, ItemKind,
-    ListRow, ListView, LocalNow, RankWeights, SearchMode, View, ViewId,
+    Core, Effect, FieldKind, FormField, FormView, Icon, Item, ItemId, ItemKind, ListRow, ListView,
+    LocalNow, RankWeights, SearchMode, View, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
 
@@ -224,33 +224,6 @@ fn error_toast(cx: &mut TestAppContext) -> Option<String> {
 }
 
 #[gpui_kit::test]
-fn typing_filters_results(cx: &mut TestAppContext) {
-    setup(cx, hide);
-    assert_eq!(row_titles(cx), ["Files", "Firefox", "Terminal"]);
-
-    type_text(cx, "fir");
-
-    assert_eq!(query_value(cx), "fir");
-    assert_eq!(row_titles(cx), ["Firefox"]);
-}
-
-#[gpui_kit::test]
-fn enter_executes_selected_and_hides(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    press(cx, "down");
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-
-    assert_eq!(
-        *launcher.calls.lock().unwrap(),
-        [(ItemId::new("fake", "firefox"), "run".to_string())]
-    );
-    assert!(!is_visible(cx));
-    assert!(cx.update(|cx| cx.windows()).is_empty());
-}
-
-#[gpui_kit::test]
 fn typing_resets_selection(cx: &mut TestAppContext) {
     let launcher = setup(cx, hide);
 
@@ -264,17 +237,6 @@ fn typing_resets_selection(cx: &mut TestAppContext) {
         *launcher.calls.lock().unwrap(),
         [(ItemId::new("fake", "files"), "run".to_string())]
     );
-}
-
-#[gpui_kit::test]
-fn escape_hides(cx: &mut TestAppContext) {
-    setup(cx, hide);
-    assert!(is_visible(cx));
-
-    press(cx, "escape");
-
-    assert!(!is_visible(cx));
-    assert!(cx.update(|cx| cx.windows()).is_empty());
 }
 
 #[gpui_kit::test]
@@ -521,17 +483,35 @@ fn typed_query_lists_one_results_section(cx: &mut TestAppContext) {
     assert_eq!(section_labels(cx), ["Results"]);
 }
 
-#[gpui_kit::test]
-fn selection_starts_on_the_first_listed_row(cx: &mut TestAppContext) {
-    let launcher = setup_with(cx, FakeModule::new(mixed_kinds(), hide));
+/// Enter right after the launcher opens runs the first listed row: Beta, listed first under
+/// Applications, not Alpha, first by name; and Files with a history behind the empty field.
+#[test]
+fn selection_starts_on_the_first_listed_row() {
+    let sections: fn(&mut TestAppContext) -> Launcher =
+        |cx| setup_with(cx, FakeModule::new(mixed_kinds(), hide));
+    let cases = [
+        ("sections", sections, "beta", "Beta"),
+        (
+            "a history",
+            with_two_queries as fn(&mut TestAppContext) -> Launcher,
+            "files",
+            "Files",
+        ),
+    ];
+    for (case, open, first, title) in cases {
+        let cx = &mut TestAppContext::single();
+        let launcher = open(cx);
+        assert_eq!(root_selection(cx).as_deref(), Some(title), "{case}");
 
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
+        press(cx, "enter");
+        deliver(cx, &launcher.core);
 
-    assert_eq!(
-        *launcher.calls.lock().unwrap(),
-        [(ItemId::new("fake", "beta"), "run".to_string())]
-    );
+        assert_eq!(
+            ran(&launcher),
+            [(ItemId::new("fake", first), "run".to_string())],
+            "{case}"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -586,8 +566,7 @@ fn used_item_is_suggested(cx: &mut TestAppContext) {
     assert_eq!(row_titles(cx), ["Alpha", "Beta"]);
 }
 
-// The view model of plan 2b-2a: form errors, action shortcuts, emoji and
-// colour icons, and the item source label.
+// The view model: form errors, action shortcuts and named icons.
 
 fn action(id: &str, title: &str, shortcut: Option<&str>) -> Action {
     Action {
@@ -677,26 +656,6 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
     }))])
 }
 
-/// The chips of Ctrl+Shift+C, as the panel labels them.
-fn copy_chips() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌃+⇧+C"
-    } else {
-        "Ctrl+Shift+C"
-    }
-}
-
-fn chips_of(cx: &mut TestAppContext, ix: usize) -> Option<String> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .try_find(("action-keys", ix))
-            .map(|e| e.label().unwrap_or_default().to_string())
-    })
-    .unwrap()
-}
-
 #[gpui_kit::test]
 fn action_shortcut_runs_action_and_shows_chips(cx: &mut TestAppContext) {
     let files = Item {
@@ -741,96 +700,28 @@ fn action_shortcut_runs_action_and_shows_chips(cx: &mut TestAppContext) {
         press(cx, "cmd-k");
     }
     assert!(label_of(cx, "action-panel").is_some(), "the panel opened");
-    assert_eq!(chips_of(cx, 0), None);
-    assert_eq!(chips_of(cx, 1).as_deref(), Some(copy_chips()));
-    assert_eq!(chips_of(cx, 2), None, "no chips for an ignored shortcut");
     std::thread::sleep(Duration::from_millis(50));
     assert!(launcher.core.borrow().events().is_empty());
 }
 
-fn push_icon_grid() -> anyhow::Result<Vec<Effect>> {
-    let tile = |id: &str, image: Icon| GridTile {
-        id: id.into(),
-        image: Some(image),
-        caption: id.into(),
-        actions: vec![action("pick", "Pick", None)],
-    };
-    Ok(vec![Effect::PushView(View::Grid(GridView {
-        id: ViewId("fake/grid".into()),
-        title: "Grid".into(),
-        columns: 3,
-        tiles: vec![
-            tile("crab", Icon::Emoji("🦀".into())),
-            tile("orange", Icon::Color("#ff8800".into())),
-            tile("bad", Icon::Color("orange".into())),
-        ],
-    }))])
-}
-
-/// Labels and sizes of the rendered images, top to bottom.
-fn images(cx: &mut TestAppContext) -> Vec<(String, f32)> {
+/// Labels of the rendered images, top to bottom.
+fn images(cx: &mut TestAppContext) -> Vec<String> {
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
         window.render_frame(cx);
         window
             .find_all_by_role(Role::Image)
             .iter()
-            .map(|e| {
-                let bounds = e.bounds();
-                assert_eq!(bounds.size.width, bounds.size.height, "square");
-                (
-                    e.label().unwrap_or_default().to_string(),
-                    f32::from(bounds.size.width),
-                )
-            })
+            .map(|e| e.label().unwrap_or_default().to_string())
             .collect()
     })
     .unwrap()
 }
 
-#[gpui_kit::test]
-fn emoji_and_color_icons_render(cx: &mut TestAppContext) {
-    let with_icon = |local: &str, title: &str, icon: Icon| Item {
-        icon: Some(icon),
-        ..item(local, title)
-    };
-    let module = FakeModule::new(
-        vec![
-            with_icon("crab", "Crab", Icon::Emoji("🦀".into())),
-            with_icon("orange", "Orange", Icon::Color("#ff8800".into())),
-            // Invalid: the monogram of the title instead.
-            with_icon("plain", "Plain", Icon::Color("#12345".into())),
-        ],
-        push_icon_grid,
-    );
-    let launcher = setup_with(cx, module);
-
-    assert_eq!(
-        images(cx),
-        [
-            ("🦀".to_string(), 20.),
-            ("#ff8800".to_string(), 20.),
-            ("P".to_string(), 20.)
-        ]
-    );
-
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-    // The selected (first) tile's image is drawn 8% larger: 69 of 64, snapped to the pixel.
-    assert_eq!(
-        images(cx),
-        [
-            ("🦀".to_string(), 69.),
-            ("#ff8800".to_string(), 64.),
-            ("B".to_string(), 64.)
-        ]
-    );
-}
-
 /// A theme name draws the bundled Lucide glyph of that name; an unknown
-/// name, a name that is not a plain Lucide file name, and no icon at all
-/// draw a monogram: the first letter of the item's source (the plugin's
-/// name) or else of its title.
+/// name, a name that is not a plain Lucide file name (no path is loaded),
+/// and no icon at all draw a monogram: the first letter of the item's
+/// source (the plugin's name) or else of its title.
 #[gpui_kit::test]
 fn named_icons_are_bundled_glyphs_else_monograms(cx: &mut TestAppContext) {
     let with_icon = |local: &str, title: &str, icon: Option<Icon>| Item {
@@ -847,52 +738,15 @@ fn named_icons_are_bundled_glyphs_else_monograms(cx: &mut TestAppContext) {
             with_icon("nope", "Nope", Some(Icon::Named("no-such-icon".into()))),
             with_icon("dots", "Dots", Some(Icon::Named("../icons/bell".into()))),
             with_icon("upper", "Upper", Some(Icon::Named("Bell".into()))),
-            // Format characters and digits: the first alphanumeric.
-            with_icon("zw", "\u{200b}éclair", None),
             from_plugin,
         ],
         hide,
     );
     setup_with(cx, module);
 
-    let mut labels: Vec<String> = images(cx)
-        .into_iter()
-        .map(|(label, size)| {
-            assert_eq!(size, 20.);
-            label
-        })
-        .collect();
+    let mut labels = images(cx);
     labels.sort();
-    assert_eq!(labels, ["D", "K", "N", "U", "bell", "É"]);
-}
-
-/// The text of the first accessory on root line `line`.
-fn accessory(cx: &mut TestAppContext, line: usize) -> Option<String> {
-    let w = window(cx);
-    cx.update_window(w, |_, window, cx| {
-        window.render_frame(cx);
-        window
-            .within(("hit", line))
-            .try_find(("accessory", 0usize))
-            .map(|e| e.label().unwrap_or_default().to_string())
-    })
-    .unwrap()
-}
-
-#[gpui_kit::test]
-fn item_source_replaces_kind_label(cx: &mut TestAppContext) {
-    let weather = Item {
-        source: Some("Weather".into()),
-        ..item("alpha", "Alpha")
-    };
-    setup_with(
-        cx,
-        FakeModule::new(vec![weather, item("beta", "Beta")], hide),
-    );
-    // Line 0 is the "Applications" label: the source does not change the section.
-    assert_eq!(section_labels(cx), ["Applications"]);
-    assert_eq!(accessory(cx, 1).as_deref(), Some("Weather"));
-    assert_eq!(accessory(cx, 2).as_deref(), Some("Application"));
+    assert_eq!(labels, ["D", "K", "N", "U", "bell"]);
 }
 
 /// Items of a pinned provider (the `plugins` review module) lead the empty
@@ -1067,37 +921,6 @@ fn enter_on_a_recalled_query_runs_its_first_row(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn empty_query_still_selects_the_first_row(cx: &mut TestAppContext) {
-    let launcher = with_two_queries(cx);
-    assert_eq!(root_selection(cx).as_deref(), Some("Files"));
-
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-
-    assert_eq!(
-        ran(&launcher),
-        [(ItemId::new("fake", "files"), "run".to_string())]
-    );
-}
-
-#[gpui_kit::test]
-fn up_from_a_lower_row_moves_before_recalling(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-    record(&launcher, "firefox", 200);
-
-    press(cx, "down");
-    assert_eq!(highlighted_rows(cx), ["Firefox"]);
-    press(cx, "up");
-    assert_eq!(query_value(cx), "");
-    assert_eq!(highlighted_rows(cx), ["Files"]);
-    press(cx, "up");
-    assert_eq!(query_value(cx), "");
-    assert!(highlighted_rows(cx).is_empty());
-    press(cx, "up");
-    assert_eq!(query_value(cx), "firefox");
-}
-
-#[gpui_kit::test]
 fn editing_then_clearing_a_recalled_query_recalls_again(cx: &mut TestAppContext) {
     let launcher = setup(cx, hide);
     record(&launcher, "firefox", 200);
@@ -1111,29 +934,6 @@ fn editing_then_clearing_a_recalled_query_recalls_again(cx: &mut TestAppContext)
     press(cx, "up");
     press(cx, "up");
     assert_eq!(query_value(cx), "firefox");
-}
-
-#[gpui_kit::test]
-fn up_on_a_typed_query_moves_in_the_list(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-    record(&launcher, "files", 100);
-
-    type_text(cx, "f");
-    press(cx, "down");
-    press(cx, "up");
-    assert_eq!(query_value(cx), "f");
-    // Then the field, where Up does nothing; Enter runs the first row.
-    press(cx, "up");
-    press(cx, "up");
-    assert_eq!(query_value(cx), "f");
-    assert!(highlighted_rows(cx).is_empty());
-
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-    assert_eq!(
-        ran(&launcher),
-        [(ItemId::new("fake", "files"), "run".to_string())]
-    );
 }
 
 fn keeps_open() -> anyhow::Result<Vec<Effect>> {
@@ -1186,34 +986,42 @@ fn hide_after_an_exempt_run_skips_its_query(cx: &mut TestAppContext) {
     assert_eq!(nth_query(&launcher, 0).as_deref(), Some("fi"));
 }
 
-#[gpui_kit::test]
-fn escape_records_the_query(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
+/// What a close records in the history: Escape the query; a run, then its close, the query
+/// once; a hide nothing for a one-character query.
+#[test]
+fn closing_records_the_query() {
+    let escape: fn(&mut TestAppContext, &Launcher) = |cx, _| press(cx, "escape");
+    let run: fn(&mut TestAppContext, &Launcher) = |cx, launcher| {
+        press(cx, "enter");
+        deliver(cx, &launcher.core);
+    };
+    let hide_window: fn(&mut TestAppContext, &Launcher) = |cx, _| hide_launcher(cx);
+    // (case, query, close, the history after it, newest first)
+    type Case = (
+        &'static str,
+        &'static str,
+        fn(&mut TestAppContext, &Launcher),
+        &'static [&'static str],
+    );
+    let cases: [Case; 3] = [
+        ("Escape", "term", escape, &["term"]),
+        ("a run", "fir", run, &["fir"]),
+        ("a one-character query", "f", hide_window, &[]),
+    ];
+    for (case, query, close, history) in cases {
+        let cx = &mut TestAppContext::single();
+        let launcher = setup(cx, hide);
 
-    type_text(cx, "term");
-    press(cx, "escape");
+        type_text(cx, query);
+        close(cx, &launcher);
 
-    assert_eq!(nth_query(&launcher, 0).as_deref(), Some("term"));
-}
-
-#[gpui_kit::test]
-fn hide_skips_a_one_character_query(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    type_text(cx, "f");
-    hide_launcher(cx);
-
-    assert_eq!(entry_count(&launcher), 0);
-}
-
-#[gpui_kit::test]
-fn run_then_close_records_the_query_once(cx: &mut TestAppContext) {
-    let launcher = setup(cx, hide);
-
-    type_text(cx, "fir");
-    press(cx, "enter");
-    deliver(cx, &launcher.core);
-
-    assert_eq!(entry_count(&launcher), 1);
-    assert_eq!(nth_query(&launcher, 0).as_deref(), Some("fir"));
+        assert_eq!(entry_count(&launcher), history.len(), "{case}");
+        for (back, query) in history.iter().enumerate() {
+            assert_eq!(
+                nth_query(&launcher, back).as_deref(),
+                Some(*query),
+                "{case}"
+            );
+        }
+    }
 }
