@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use crate::protocol::{self, Reply, VERSION};
 use crate::{Job, Pixels};
 
-/// The helper's address space, set before it starts (unix).
+/// The helper's address space, set before it starts (unix but macOS). macOS refuses an
+/// address-space limit under the size of the map a process already has, which is far over
+/// this (`EINVAL`): there the helper's own allocator holds its heap to it.
 pub const MEMORY_LIMIT: u64 = 512 << 20;
 /// The helper's CPU time in all, set before it starts (unix): a backstop, since the client
 /// starts a new helper once one has used [`RESTART_AFTER_CPU`].
@@ -429,13 +431,15 @@ fn write(
     }
 }
 
-/// Limits the helper's address space and CPU time before it runs; on Linux, it is also
-/// killed when the thread that started it ends (the client's threads live as long as the
-/// launcher), so that a helper never outlives a launcher killed outright.
+/// Limits the helper's address space (not on macOS: see [`MEMORY_LIMIT`]) and CPU time before
+/// it runs; on Linux, it is also killed when the thread that started it ends (the client's
+/// threads live as long as the launcher), so that a helper never outlives a launcher killed
+/// outright.
 #[cfg(unix)]
 fn limit(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     let cpu = CPU_LIMIT.as_secs() as libc::rlim_t;
+    #[cfg(not(target_os = "macos"))]
     let memory = MEMORY_LIMIT as libc::rlim_t;
     #[cfg(target_os = "linux")]
     // SAFETY: `getpid` has no preconditions.
@@ -454,6 +458,7 @@ fn limit(command: &mut Command) {
                 }
                 Ok(())
             };
+            #[cfg(not(target_os = "macos"))]
             set(libc::RLIMIT_AS, memory)?;
             set(libc::RLIMIT_CPU, cpu)?;
             #[cfg(target_os = "linux")]

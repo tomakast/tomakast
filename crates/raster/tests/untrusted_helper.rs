@@ -422,10 +422,18 @@ fn the_helper_gets_no_environment_and_the_root_directory() {
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
     ];
+    // macOS: CoreFoundation, loaded into the helper, sets this one itself when it is missing
+    // (a program run with no environment at all has it); the launcher passed nothing.
+    let set_by_the_helper: &[&str] = if cfg!(target_os = "macos") {
+        &["__CF_USER_TEXT_ENCODING"]
+    } else {
+        &[]
+    };
     for key in &env {
         assert!(
             allowed
                 .iter()
+                .chain(set_by_the_helper)
                 .any(|allowed| key.eq_ignore_ascii_case(allowed)),
             "{key} passed to the helper"
         );
