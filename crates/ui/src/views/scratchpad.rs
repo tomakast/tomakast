@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 use tomakast_core::{LineAnnotation, ScratchpadView};
 
+use super::filter_bar::{self, ButtonBounds};
 use crate::launcher_view::LauncherView;
 use crate::markdown::{self, LinkOpener};
 use crate::theme;
@@ -50,7 +51,7 @@ pub(crate) struct ScratchpadState {
     pending: bool,
     /// Where a compose pad's toolbar buttons were painted last, for their menus to hang
     /// under them.
-    toolbar_bounds: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
+    toolbar_bounds: ButtonBounds,
     /// A compose pad's two columns as last painted (the editor, the divider, the pane), for
     /// fitting its text size.
     columns: Rc<RefCell<Vec<Bounds<Pixels>>>>,
@@ -615,63 +616,14 @@ pub(crate) fn header_toolbar(
     state.toolbar_bounds.borrow_mut().resize(n, None);
     let mut button = |ix: usize| {
         let button = &view.toolbar[ix];
-        let icon = button.icon.as_ref().map(|icon| {
-            crate::views::icon_element(
-                crate::icons::IconSpec {
-                    icon: Some(icon),
-                    monogram: &button.label,
-                },
-                TOOLBAR_ICON_SIZE,
-                &palette,
-            )
-        });
-        let chevron = (!button.options.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .text_color(palette.muted)
-                .child("\u{25be}")
-        });
-        div()
-            .id(("toolbar-button", ix))
-            .role(Role::Button)
-            .aria_label(button.label.clone())
-            .test_support()
-            .flex_none()
-            .h(px(TOOLBAR_BUTTON_HEIGHT))
-            .px(px(TOOLBAR_BUTTON_PADDING))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(theme::ACTION_RADIUS))
-            .text_size(theme::text(theme::BODY_TEXT_SIZE))
-            .cursor_pointer()
-            .hover(|el| el.bg(palette.selected))
-            .on_click(cx.listener(move |host, _, window, cx| {
-                host.toolbar_clicked(instance, ix, window, cx);
-            }))
-            .children(icon)
-            .child(div().min_w_0().truncate().child(button.label.clone()))
-            .children(chevron)
-            .into_any_element()
+        let name = button.label.clone().into();
+        filter_bar::button(instance, ix, button, name, false, false, &palette, cx)
     };
     // A group of buttons `range`, its painted bounds kept by button.
     let mut group = |range: std::ops::Range<usize>| {
-        let bounds = state.toolbar_bounds.clone();
         let first = range.start;
         let buttons: Vec<AnyElement> = range.map(&mut button).collect();
-        div()
-            .on_children_prepainted(move |children, _, _| {
-                let mut kept = bounds.borrow_mut();
-                for (i, b) in children.into_iter().enumerate() {
-                    if let Some(slot) = kept.get_mut(first + i) {
-                        *slot = Some(b);
-                    }
-                }
-            })
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .children(buttons)
+        filter_bar::group(&state.toolbar_bounds, first, buttons)
     };
     let half = n / 2;
     // Over the columns, as painted last: the middle button centred on the line between
@@ -725,12 +677,8 @@ pub(crate) fn header_toolbar(
 
 /// The room between the middle button and the second half.
 const TOOLBAR_GAP: f32 = 12.;
-/// A toolbar button's own horizontal padding: its icon starts this far in.
-const TOOLBAR_BUTTON_PADDING: f32 = 8.;
-
-/// The height of a toolbar button, and of its icon.
-const TOOLBAR_BUTTON_HEIGHT: f32 = 30.;
-const TOOLBAR_ICON_SIZE: f32 = 18.;
+const TOOLBAR_BUTTON_PADDING: f32 = filter_bar::BUTTON_PADDING;
+const TOOLBAR_BUTTON_HEIGHT: f32 = filter_bar::BUTTON_HEIGHT;
 
 /// Tells the launcher view of each edit of scratchpad `instance`.
 fn watch_text(

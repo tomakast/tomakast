@@ -581,6 +581,7 @@ fn icon_name(icon: &Icon) -> String {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        Icon::InCloud(inner) => icon_name(inner),
     }
 }
 

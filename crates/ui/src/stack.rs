@@ -356,7 +356,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
             let origin = origin(launcher, request);
             refresh_root(launcher, items_changed, cx);
             let owner = (provider.as_str(), module_instance);
-            apply_effects(launcher, origin, owner, None, effects, cx);
+            apply_effects(launcher, origin, owner, None, request, effects, cx);
         }
         CoreUpdate::ViewEffects {
             request,
@@ -369,7 +369,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
             let origin = origin(launcher, request);
             refresh_root(launcher, items_changed, cx);
             let owner = (provider.as_str(), module_instance);
-            apply_effects(launcher, origin, owner, Some(&view), effects, cx);
+            apply_effects(launcher, origin, owner, Some(&view), request, effects, cx);
         }
         CoreUpdate::ActionFailed { request, message } => {
             let provider = launcher.ledger().borrow().provider_of(request);
@@ -378,6 +378,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
                     tracing::warn!(error = %message, "action failed");
                     if let Some(window) = current(launcher, number) {
                         update_window(window, cx, |host, _, cx| {
+                            host.preview_answered(request, None, cx);
                             host.show_toast_from(provider.as_deref(), error_toast(message), cx)
                         });
                     }
@@ -409,6 +410,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
                 && let Some(window) = current(launcher, number)
             {
                 update_window(window, cx, |host, _, cx| {
+                    host.preview_answered(request, None, cx);
                     if host.has_view(instance) {
                         host.show_toast_from(Some(&provider), error_toast(message), cx);
                     }
@@ -437,7 +439,7 @@ pub(crate) fn apply_update(launcher: &mut impl Launcher, update: CoreUpdate, cx:
                 // A user action on a tile: its effects act as an action's on the root list.
                 Some(request) => {
                     let origin = origin(launcher, request);
-                    apply_effects(launcher, origin, owner, None, effects, cx);
+                    apply_effects(launcher, origin, owner, None, request, effects, cx);
                 }
                 None => apply_unsolicited(launcher, owner, effects, cx),
             }
@@ -484,15 +486,18 @@ fn refresh_root(launcher: &dyn Launcher, items_changed: bool, cx: &mut App) {
     }
 }
 
-/// Applies the effects of a reply of `owner` (provider, module instance), in
+/// Applies the effects of a reply of `owner` (provider, module instance) to `request`, in
 /// order. `view` is the pushed view the reply is for (`None`: an action of the
 /// root list or of the daemon); `origin` `None` is a reply to a window closed
-/// since. A view reply acts on the view instance that sent the event.
+/// since. A view reply acts on the view instance that sent the event. The requesting
+/// window then hears that `request` is answered, with its preview if it holds one: the
+/// window's preview waits for it.
 fn apply_effects(
     launcher: &mut impl Launcher,
     origin: Option<Origin>,
     owner: (&str, u64),
     view: Option<&ViewId>,
+    request: RequestId,
     effects: Vec<Effect>,
     cx: &mut App,
 ) {
@@ -504,6 +509,10 @@ fn apply_effects(
             .and_then(|(i, w)| update_window(w, cx, |host, _, _| host.has_view(i)));
         if on_stack != Some(true) {
             tracing::debug!("reply for a popped view ignored");
+            // Its request is answered all the same: a preview may wait for it.
+            on(current(launcher, number), cx, |host, _, cx| {
+                host.preview_answered(request, None, cx)
+            });
             return;
         }
     }
@@ -514,6 +523,7 @@ fn apply_effects(
         Some(Origin::Window { instance, .. }) => instance,
         Some(Origin::Daemon) | None => None,
     };
+    let mut preview = None;
     for effect in effects {
         // The requesting window, if it is still open.
         let window = match origin {
@@ -548,7 +558,7 @@ fn apply_effects(
             }
             Effect::UpdateView(new) if window.is_some() => {
                 on(window, cx, |host, window, cx| {
-                    host.update_view(owner, instance, new, window, cx)
+                    host.update_view(owner, instance, Some(request), new, window, cx)
                 });
             }
             Effect::PopView if window.is_some() => {
@@ -571,6 +581,8 @@ fn apply_effects(
                 crate::open_settings(page, cx);
                 launcher.hide_window(cx);
             }
+            // Shown by the window's preview, if it asked for it.
+            Effect::Preview(answer) if window.is_some() => preview = Some(answer),
             Effect::Toast(toast) => {
                 let target = if daemon { launcher.window() } else { window };
                 match target {
@@ -599,6 +611,11 @@ fn apply_effects(
             other => tracing::debug!(effect = name(&other), "effect without a window ignored"),
         }
     }
+    if let Some(Origin::Window { number, .. }) = origin {
+        on(current(launcher, number), cx, |host, _, cx| {
+            host.preview_answered(request, preview, cx)
+        });
+    }
 }
 
 /// Applies effects `owner` (provider, module instance) sent with no view
@@ -606,7 +623,8 @@ fn apply_effects(
 /// open, hide or pop: `UpdateView` updates the topmost view with that id that
 /// this instance pushed; `PushView` needs the window open with one of this
 /// instance's views on top; `Toast` needs the window open; `CopyText` always
-/// applies; `PopView`, `CloseWindow`, `SetRootQuery`, `EditHome` and `OpenSettings` are ignored.
+/// applies; `PopView`, `CloseWindow`, `SetRootQuery`, `EditHome`, `OpenSettings` and `Preview`
+/// are ignored.
 fn apply_unsolicited(
     launcher: &mut impl Launcher,
     owner: (&str, u64),
@@ -620,7 +638,7 @@ fn apply_unsolicited(
             Effect::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Effect::UpdateView(new) if window.is_some() => {
                 on(window, cx, |host, window, cx| {
-                    host.update_view(owner, None, new, window, cx)
+                    host.update_view(owner, None, None, new, window, cx)
                 });
             }
             Effect::PushView(new) if window.is_some() => {
@@ -645,7 +663,8 @@ fn apply_unsolicited(
             | Effect::CloseWindow
             | Effect::SetRootQuery(_)
             | Effect::EditHome
-            | Effect::OpenSettings(_) => {
+            | Effect::OpenSettings(_)
+            | Effect::Preview(_) => {
                 tracing::debug!(effect = name(&effect), "unsolicited effect ignored");
             }
             Effect::ReplaceItems(_) => {
@@ -705,5 +724,6 @@ fn name(effect: &Effect) -> &'static str {
         Effect::RedrawWidget(_) => "RedrawWidget",
         Effect::SetWidgetImage(_) => "SetWidgetImage",
         Effect::PreferenceDefault { .. } => "PreferenceDefault",
+        Effect::Preview(_) => "Preview",
     }
 }

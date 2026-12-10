@@ -47,6 +47,8 @@ pub enum SettingsPage {
     Hotkeys,
     About,
     Home,
+    /// The `[files]` keys: what the file search looks through.
+    Files,
     /// Every installed plugin with its switch: the head of the plugin pages.
     Plugins,
     /// A plugin's page, by plugin id.
@@ -55,7 +57,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// The page `id` names: `general`, `launcher`, `appearance`, `location`, `calendar`,
-    /// `hotkeys`, `about`, `home`, `plugins` or `plugin:<id>`.
+    /// `hotkeys`, `about`, `home`, `files`, `plugins` or `plugin:<id>`.
     pub fn parse(id: &str) -> Option<SettingsPage> {
         match id {
             "general" => Some(SettingsPage::General),
@@ -66,6 +68,7 @@ impl SettingsPage {
             "hotkeys" => Some(SettingsPage::Hotkeys),
             "about" => Some(SettingsPage::About),
             "home" => Some(SettingsPage::Home),
+            "files" => Some(SettingsPage::Files),
             "plugins" => Some(SettingsPage::Plugins),
             _ => id
                 .strip_prefix("plugin:")
@@ -435,6 +438,7 @@ mod tests {
         );
         assert_eq!(SettingsPage::parse("hotkeys"), Some(SettingsPage::Hotkeys));
         assert_eq!(SettingsPage::parse("home"), Some(SettingsPage::Home));
+        assert_eq!(SettingsPage::parse("files"), Some(SettingsPage::Files));
         assert_eq!(
             SettingsPage::parse("appearance"),
             Some(SettingsPage::Appearance)

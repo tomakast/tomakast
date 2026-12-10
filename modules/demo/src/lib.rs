@@ -107,6 +107,7 @@ fn list_view(id: ViewId) -> View {
                 ],
                 detail_markdown: Some(format!("# {name}\n\nRow {n} of the **{section}** section.")),
                 detail_fields: Vec::new(),
+                aspect: None,
                 actions: vec![
                     action("pick", "Pick"),
                     action("again", "Pick again"),
@@ -119,6 +120,7 @@ fn list_view(id: ViewId) -> View {
         })
         .collect();
     View::List(ListView {
+        filters: Vec::new(),
         id,
         title: "Demo: List".to_string(),
         placeholder: "Filter the demo rows".to_string(),

@@ -21,15 +21,17 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tomakast_core::settings::{FilesSettings, Settings};
+use tomakast_core::settings::{FilesSettings, ICLOUD_DRIVE_ROOT, Settings};
 
-use crate::index::{FileIndex, Upsert};
-use crate::rules::{Coverage, Rules};
+use crate::cloud::forbid_downloads_on_this_thread;
+use crate::icloud::{CloudRoot, cloud_roots_on_this_mac};
+use crate::index::{FileIndex, Meta, Upsert};
+use crate::rules::{Coverage, Rules, expand, resolve};
 
 /// A batch is applied at the latest this long after its first event, even while events keep
 /// coming (a file being written all the time must not hold the others back).
@@ -126,6 +128,8 @@ pub struct Live {
     ready: Arc<AtomicBool>,
     /// Calls of `read` waiting for the lock.
     waiting: Arc<AtomicUsize>,
+    /// The rules the thread walks with now.
+    rules: Arc<Mutex<Rules>>,
     shared: Arc<Shared>,
     #[cfg(test)]
     seen: Arc<std::sync::Mutex<Seen>>,
@@ -189,6 +193,11 @@ impl Live {
         let stop = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
+        let first_rules = Rules::new(
+            &coverage(&FilesSettings::default(), opts.global_ignore, Vec::new()),
+            &home,
+        );
+        let rules = Arc::new(Mutex::new(first_rules.clone()));
         let worker = Worker {
             index: index.clone(),
             ready: ready.clone(),
@@ -197,10 +206,9 @@ impl Live {
             rx,
             tx: tx.clone(),
             config_file,
-            rules: Rules::new(
-                &coverage(&FilesSettings::default(), opts.global_ignore),
-                &home,
-            ),
+            rules: first_rules,
+            shown_rules: rules.clone(),
+            cloud: Vec::new(),
             home,
             opts,
             on_settings: Box::new(on_settings),
@@ -223,6 +231,7 @@ impl Live {
             index,
             ready,
             waiting,
+            rules,
             shared: Arc::new(Shared {
                 tx,
                 stop,
@@ -242,6 +251,20 @@ impl Live {
         let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
         self.waiting.fetch_sub(1, Ordering::SeqCst);
         f(&index)
+    }
+
+    /// Runs `f` on the index under the write lock, as the thread's changes do.
+    #[cfg(test)]
+    pub(crate) fn write_index(&self, f: impl FnOnce(&mut FileIndex)) {
+        f(&mut self.index.write().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The rules the index is walked with now (the `[files]` coverage as last read).
+    pub(crate) fn rules(&self) -> Rules {
+        self.rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether an index is in place yet: until then a search finds nothing because nothing
@@ -266,14 +289,36 @@ impl Live {
     }
 }
 
-/// The `[files]` table as the rules take it.
-fn coverage(files: &FilesSettings, global_ignore: bool) -> Coverage {
+/// The `[files]` table and the iCloud roots as the rules take them.
+fn coverage(files: &FilesSettings, global_ignore: bool, cloud: Vec<CloudRoot>) -> Coverage {
     Coverage {
         roots: files.roots.clone(),
         exclude: files.exclude.clone(),
         hidden: files.hidden,
         gitignore: files.gitignore,
         global_ignore,
+        cloud,
+    }
+}
+
+/// The iCloud roots to walk: iCloud Drive and the apps' folders in it while `[files] roots`
+/// holds iCloud Drive ([`ICLOUD_DRIVE_ROOT`], or its path written out in any case or through
+/// a link: paths are compared resolved, as the rules hold them); none otherwise (`find` is
+/// not even called).
+fn wanted_cloud_roots(
+    files: &FilesSettings,
+    home: &Path,
+    find: impl FnOnce() -> Vec<CloudRoot>,
+) -> Vec<CloudRoot> {
+    let drive = resolve(expand(ICLOUD_DRIVE_ROOT, home));
+    if files
+        .roots
+        .iter()
+        .any(|root| resolve(expand(root, home)) == drive)
+    {
+        find()
+    } else {
+        Vec::new()
     }
 }
 
@@ -320,7 +365,11 @@ struct Worker {
     on_settings: Box<dyn Fn(&FilesSettings) + Send>,
     /// The `[files]` table the rules were built from.
     files: FilesSettings,
+    /// The iCloud roots the rules were built with, looked for again before every full walk.
+    cloud: Vec<CloudRoot>,
     rules: Rules,
+    /// See `Live::rules`.
+    shown_rules: Arc<Mutex<Rules>>,
     /// `None` while not watching (too many folders, or no watcher could be made).
     watcher: Option<RecommendedWatcher>,
     /// The folders watched, one non-recursive watch each.
@@ -336,6 +385,9 @@ struct Worker {
 
 impl Worker {
     fn run(mut self) {
+        // Every walk, ignore file and watcher batch is read on this thread: none of it may
+        // download an iCloud file.
+        forbid_downloads_on_this_thread();
         // Watched before it is read, so no change in between is missed.
         let _config_watch = watch_config(&self.config_file, self.tx.clone());
         let (settings, err) = Settings::load_or_default(&self.config_file);
@@ -343,9 +395,11 @@ impl Worker {
             tracing::warn!("files: using the default coverage, the config is unreadable: {err:#}");
         }
         self.set_files(settings.files);
+        // Before the snapshot: its coverage includes them.
+        self.find_cloud_roots();
         self.watcher = self.folder_watcher();
         self.read_snapshot();
-        self.rewalk();
+        self.walk();
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return;
@@ -433,17 +487,46 @@ impl Worker {
             || files.exclude != self.files.exclude
             || files.hidden != self.files.hidden
             || files.gitignore != self.files.gitignore;
-        if changed {
-            self.rules = Rules::new(&coverage(&files, self.opts.global_ignore), &self.home);
-            self.watch_blocked = false;
-        }
         self.files = files;
+        if changed {
+            self.rebuild_rules();
+        }
         changed
+    }
+
+    /// Looks for the iCloud roots again (an app installed since the last walk adds its
+    /// folder), and rebuilds the rules when they changed.
+    fn find_cloud_roots(&mut self) {
+        let cloud = wanted_cloud_roots(&self.files, &self.home, || {
+            cloud_roots_on_this_mac(&self.home)
+        });
+        if cloud != self.cloud {
+            self.cloud = cloud;
+            self.rebuild_rules();
+        }
+    }
+
+    fn rebuild_rules(&mut self) {
+        let coverage = coverage(&self.files, self.opts.global_ignore, self.cloud.clone());
+        self.rules = Rules::new(&coverage, &self.home);
+        self.rules.clone_into(
+            &mut self
+                .shown_rules
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.watch_blocked = false;
+    }
+
+    /// A full walk with the iCloud roots looked for again.
+    fn rewalk(&mut self) {
+        self.find_cloud_roots();
+        self.walk();
     }
 
     /// Walks the coverage into a new index, watches its folders, and swaps it in. Events
     /// that arrive meanwhile wait in the channel and are applied to the new index.
-    fn rewalk(&mut self) {
+    fn walk(&mut self) {
         let started = Instant::now();
         let since = SystemTime::now() - CLOCK_SLACK;
         let mut fresh = (self.opts.walk)(&self.rules);
@@ -591,13 +674,23 @@ impl Worker {
             let plan = {
                 let index = self.read();
                 // A folder written to: its contents have watches of their own, and upsert
-                // would walk all of it.
-                if !structural && index.is_folder(path) {
-                    continue;
-                }
-                match index.plan(path, &self.rules) {
-                    Upsert::Remove if index.id_of(path).is_none() => continue,
-                    plan => plan,
+                // would walk all of it. Only its own modification time and cloud flag are
+                // looked at again (a package iCloud evicts or downloads is written to).
+                if !structural
+                    && index.is_folder(path)
+                    && let Some(id) = index.id_of(path)
+                    && let Some(kind) = folder_kind(path)
+                {
+                    let e = index.entry(id);
+                    if (e.mtime, e.cloud) == (kind.mtime, kind.cloud) {
+                        continue;
+                    }
+                    Upsert::Insert(vec![(path.clone(), kind)])
+                } else {
+                    match index.plan(path, &self.rules) {
+                        Upsert::Remove if index.id_of(path).is_none() => continue,
+                        plan => plan,
+                    }
                 }
             };
             match plan {
@@ -767,6 +860,10 @@ impl Worker {
         self.files.hidden.hash(&mut h);
         self.files.gitignore.hash(&mut h);
         self.opts.global_ignore.hash(&mut h);
+        for root in &self.cloud {
+            root.path.hash(&mut h);
+            root.shown.hash(&mut h);
+        }
         h.finish()
     }
 
@@ -784,7 +881,7 @@ impl Worker {
                 return;
             }
         };
-        let Some(index) = FileIndex::from_snapshot(&bytes, self.fingerprint()) else {
+        let Some(index) = FileIndex::from_snapshot(&bytes, self.fingerprint(), &self.rules) else {
             tracing::info!("files: the saved index is of another coverage or version; walking");
             return;
         };
@@ -869,6 +966,8 @@ fn modified_since(folder: &Path, since: SystemTime) -> bool {
 /// the thread's own walks included, so they never wake it.
 fn folder_watcher(tx: Sender<Msg>) -> Option<RecommendedWatcher> {
     let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+        // The watcher's own thread reads no file today; if it ever does, it downloads none.
+        forbid_downloads_on_this_thread();
         let event = match res {
             Ok(event) => event,
             Err(err) => {
@@ -899,6 +998,15 @@ fn folder_watcher(tx: Sender<Msg>) -> Option<RecommendedWatcher> {
             None
         }
     }
+}
+
+/// The kind of the folder at `path` from its own metadata; `None` when it is gone or no longer
+/// a folder.
+fn folder_kind(path: &Path) -> Option<Meta> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .map(|meta| Meta::of(&meta))
 }
 
 /// Watches the config file's folder (editors replace the file by a rename) for changes of the
@@ -937,6 +1045,14 @@ fn watch_config(file: &Path, tx: Sender<Msg>) -> Option<RecommendedWatcher> {
 
 #[cfg(test)]
 impl Live {
+    /// Has the thread take `path` as the watcher reports a file written to: not structural.
+    fn report_written(&self, path: &Path) {
+        let _ = self.shared.tx.send(Msg::Fs {
+            paths: vec![path.to_path_buf()],
+            structural: false,
+        });
+    }
+
     /// The folders being watched now.
     fn watched(&self) -> BTreeSet<PathBuf> {
         self.seen().watched
@@ -1006,7 +1122,7 @@ mod tests {
 
     impl Env {
         fn new() -> Env {
-            let tmp = TempDir::new().unwrap();
+            let tmp = crate::tempdir();
             let home = tmp.path().join("home");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(tmp.path().join("cfg")).unwrap();
@@ -1055,13 +1171,17 @@ mod tests {
 
     fn found(live: &Live, query: &str, home: &Path) -> Vec<PathBuf> {
         let (opened, recent) = (HashMap::new(), HashSet::new());
-        let signals = Signals {
-            opened: &opened,
-            recent: &recent,
-            home,
-            now: 0,
-        };
         live.read(|i| {
+            let places = crate::names::Places {
+                home: home.to_path_buf(),
+                cloud: i.cloud().to_vec(),
+            };
+            let signals = Signals {
+                opened: &opened,
+                recent: &recent,
+                places: &places,
+                now: 0,
+            };
             search(i, query, 10, &signals)
                 .iter()
                 .map(|f| i.path(f.id))
@@ -1410,6 +1530,39 @@ mod tests {
         assert!(live.watched().is_empty());
     }
 
+    /// A folder written to (not structural) gets its own modification time and cloud flag
+    /// looked at again, and its contents are not walked: they have watches of their own.
+    #[test]
+    fn written_folder_refreshes_its_own_kind_only() {
+        let env = Env::new();
+        let folder = env.path("docs");
+        touch(&folder.join("a.txt"));
+        let opts = Options {
+            // Only the events sent below reach the thread.
+            watch_cap: 0,
+            ..test_options()
+        };
+        let live = env.start(opts);
+        wait_for("first walk", || has(&live, &folder.join("a.txt")));
+        live.write_index(|i| i.set_cloud(&folder));
+        let unseen = folder.join("b.txt");
+        touch(&unseen);
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::File::open(&folder).unwrap().set_modified(then).unwrap();
+
+        live.report_written(&folder);
+        let kind = || {
+            live.read(|i| {
+                let e = i.entry(i.id_of(&folder).unwrap());
+                (e.cloud, e.mtime)
+            })
+        };
+        wait_for("the folder's kind refreshed", || {
+            kind() == (false, 1_000_000)
+        });
+        assert!(!has(&live, &unseen), "the folder was walked");
+    }
+
     #[test]
     fn stop_ends_the_thread() {
         let env = Env::new();
@@ -1533,6 +1686,59 @@ mod tests {
         assert_eq!(live.seen().watchers, 2);
     }
 
+    /// Written in another case (APFS ignores it) or through a link, it is still iCloud Drive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_icloud_drive_entry_is_matched_resolved() {
+        let tmp = crate::tempdir();
+        let home = tmp.path();
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        fs::create_dir_all(&drive).unwrap();
+        std::os::unix::fs::symlink(&drive, home.join("iCloud")).unwrap();
+        for entry in ["~/library/mobile documents/com~apple~clouddocs", "~/iCloud"] {
+            let files = FilesSettings {
+                roots: vec![entry.to_string()],
+                ..FilesSettings::default()
+            };
+            let mut asked = false;
+            wanted_cloud_roots(&files, home, || {
+                asked = true;
+                Vec::new()
+            });
+            assert!(asked, "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_icloud_drive_entry_brings_the_cloud_roots() {
+        let home = Path::new("/h");
+        let root = || {
+            vec![CloudRoot {
+                path: PathBuf::from("/h/Library/Mobile Documents/com~apple~CloudDocs"),
+                shown: "iCloud Drive".into(),
+            }]
+        };
+        let with = |roots: &[&str]| FilesSettings {
+            roots: roots.iter().map(|r| r.to_string()).collect(),
+            ..FilesSettings::default()
+        };
+        let found = |roots: &[&str]| wanted_cloud_roots(&with(roots), home, root).len();
+        assert_eq!(found(&["~", ICLOUD_DRIVE_ROOT]), 1);
+        // Written out, or with a trailing slash, it is the same folder.
+        assert_eq!(
+            found(&["/h/Library/Mobile Documents/com~apple~CloudDocs/"]),
+            1
+        );
+        // Without it, or with only a folder inside it, none, and none looked for.
+        for roots in [
+            &["~"][..],
+            &["~/Library/Mobile Documents/com~apple~CloudDocs/Work"][..],
+        ] {
+            let none = wanted_cloud_roots(&with(roots), home, || panic!("looked for roots"));
+            assert!(none.is_empty(), "{roots:?}");
+        }
+    }
+
     #[test]
     fn hidden_and_excluded_names_are_skipped_before_the_index() {
         let home = Path::new("/h");
@@ -1542,6 +1748,7 @@ mod tests {
             hidden: false,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         let rules = Rules::new(&c, home);
         assert!(skipped(&rules, Path::new("/h/.cache/x")));
@@ -1555,36 +1762,30 @@ mod tests {
         assert!(!skipped(&rules, Path::new("/h/p/target")));
         assert!(!skipped(&rules, Path::new("/h")));
 
+        // With a cloud root, the rest of `~/Library` is still left out.
+        let cloud = Coverage {
+            cloud: vec![CloudRoot {
+                path: home.join("Library/Mobile Documents/com~apple~CloudDocs"),
+                shown: "iCloud Drive".into(),
+            }],
+            ..c.clone()
+        };
+        let with_cloud = Rules::new(&cloud, home);
+        // `~/Library` is a system folder on macOS only.
+        assert_eq!(
+            skipped(&with_cloud, &home.join("Library/Caches/c")),
+            cfg!(target_os = "macos")
+        );
+        assert!(!skipped(
+            &with_cloud,
+            &home.join("Library/Mobile Documents/com~apple~CloudDocs/a.txt")
+        ));
+
         let hidden = Rules::new(&Coverage { hidden: true, ..c }, home);
         assert!(!skipped(&hidden, Path::new("/h/.cache/x")));
     }
 
-    /// Root reads any folder; the tests of unreadable folders mean nothing then.
-    fn running_as_root() -> bool {
-        let probe = TempDir::new().unwrap();
-        let dir = probe.path().join("locked");
-        let _locked = Locked::new(&dir);
-        fs::read_dir(&dir).is_ok()
-    }
-
-    /// A folder made with mode 000; readable again when dropped, so its temp dir can go.
-    struct Locked(PathBuf);
-
-    impl Locked {
-        fn new(dir: &Path) -> Locked {
-            use std::os::unix::fs::PermissionsExt;
-            fs::create_dir_all(dir).unwrap();
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
-            Locked(dir.to_path_buf())
-        }
-    }
-
-    impl Drop for Locked {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
+    use crate::{Locked, running_as_root};
 
     #[test]
     fn unreadable_folder_does_not_spin() {

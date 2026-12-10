@@ -74,6 +74,9 @@ pub struct ListView {
     /// launcher shows the busy line under the header, as for a busy pad. Internal, like
     /// `layout`: a plugin's list is never busy.
     pub busy: bool,
+    /// Menus drawn between the search field and the rows; internal, like `layout`: a
+    /// plugin's list has none.
+    pub filters: Vec<ToolbarButton>,
 }
 
 /// How a list view draws its rows. Internal, for built-in modules: there is no
@@ -85,6 +88,12 @@ pub enum ListLayout {
     /// Tiles of `columns` per row (0 means 1); each tile shows the row's icon large
     /// and the row's title as its caption.
     Grid { columns: u8 },
+    /// Rows of pictures, each row filled to the width (the UI calls it Rows); a row's
+    /// `aspect` sets its tile's share of the width. No captions.
+    Justified,
+    /// `columns` columns of pictures, each tile into the shortest column (the UI calls it
+    /// Columns); a row's `aspect` sets its tile's height. No captions.
+    Masonry { columns: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +109,9 @@ pub struct ListRow {
     /// as a heading (the pane shows the title only for a row with fields). Internal, like
     /// `ListView::layout`: there is no WIT field, so a plugin's rows have none.
     pub detail_fields: Vec<DetailField>,
+    /// Width / height of the row's picture, when known; only the Justified and Masonry
+    /// layouts read it.
+    pub aspect: Option<f32>,
     pub actions: Vec<Action>,
 }
 
@@ -224,6 +236,10 @@ pub struct ToolbarButton {
     pub options: Vec<MenuOption>,
     /// The option shown as current.
     pub selected: Option<String>,
+    /// Drawn as set: the button's choice is not its default (a list's filter is on).
+    /// Internal, like `ListView::filters`: there is no WIT field, so a plugin's buttons are
+    /// never active.
+    pub active: bool,
 }
 
 /// One choice in a toolbar button's menu.
@@ -235,6 +251,15 @@ pub struct MenuOption {
     pub icon: Option<Icon>,
     /// Matched by the filter as the title and the subtitle are.
     pub keywords: Vec<String>,
+    /// Choosing it opens the system folder dialog; the chosen folder's path is sent as the
+    /// row id instead of the option's id. Cancel sends nothing.
+    pub picks_folder: bool,
+    /// Choosing it leaves the menu open, showing the button's options as the reply sets
+    /// them: a switch the user may flip and then choose on. Internal, like `picks_folder`.
+    pub keeps_open: bool,
+    /// Drawn with the mark of the button's `selected` option, apart from it: the current
+    /// side of a switch in a menu whose `selected` is another option. Internal.
+    pub checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

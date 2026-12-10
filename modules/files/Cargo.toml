@@ -15,6 +15,7 @@ md-5.workspace = true
 notify.workspace = true
 tracing.workspace = true
 nucleo-matcher.workspace = true
+unicode-normalization.workspace = true
 rayon.workspace = true
 serde.workspace = true
 chrono.workspace = true
@@ -24,10 +25,13 @@ serde_json = "=1.0.154"
 # Thumbnails: images are decoded in its helper process, never in the daemon.
 tomakast-raster.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+# `bundles`: the installed apps whose iCloud folders the index walks (macOS), and the apps
+# the root list ranks files against (Linux).
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 tomakast-module-apps.workspace = true
-# The thumbnails the grid writes: `png` (the version `image` uses) adds the freedesktop text
-# chunks; `libc` opens image files without following links or waiting on a pipe.
+# The images the grid's thumbnails (Linux) and the built-in preview's renditions are written
+# as: `png` (the version `image` uses) adds the freedesktop text chunks; `libc` opens image
+# files without following links or waiting on a pipe.
 png = "=0.18.1"
 libc.workspace = true
 

@@ -15,13 +15,15 @@ use gpui_kit::{
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
     Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, ItemId, LocalNow,
-    Pattern, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, View, ViewEvent,
+    PREVIEW_ACTION, Pattern, RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind,
+    View, ViewEvent,
 };
 
 use crate::chrome;
 use crate::hotkeys::{self, SharedHotkeys};
 use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
+use crate::preview::{self, PreviewPresenter, PreviewState};
 use crate::root_sections::{RootRow, kind_label, root_rows};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
@@ -30,6 +32,7 @@ use crate::strip::{self, CanvasPaintBudget, StripState};
 use crate::theme;
 use crate::toast::ToastBar;
 use crate::views::action_panel::{ActionPanel, PanelEntry, PanelTarget};
+use crate::views::filter_bar::BarKey;
 use crate::views::form::FormState;
 use crate::views::hotkey_recorder::{HotkeyRecorder, RecorderStep};
 use crate::views::scratchpad::TEXT_DEBOUNCE;
@@ -41,6 +44,7 @@ use strip_input::PendingKey;
 
 mod home_edit;
 mod panel_input;
+mod preview_input;
 mod strip_input;
 mod toolbar;
 
@@ -66,6 +70,9 @@ pub(crate) const KEY_CONTEXT: &str = "Launcher";
 /// Key context of the launcher view on the root list with no panel open:
 /// Tab and Shift+Tab move through the widget strip there.
 pub(crate) const ROOT_KEY_CONTEXT: &str = "LauncherRoot";
+/// Key context of the launcher view on a list with a filter bar and no panel open: Tab and
+/// Shift+Tab move onto and along the bar.
+pub(crate) const BAR_KEY_CONTEXT: &str = "LauncherBar";
 const PLACEHOLDER: &str = "Search apps and commands…";
 /// Dev-only: pre-fills the root query on show (see the crate docs).
 const DEV_QUERY_ENV: &str = "TOMAKAST_DEV_QUERY";
@@ -127,6 +134,11 @@ pub struct LauncherView {
     stack: ViewStack,
     /// The open action panel; it has the focus and the keys while open.
     panel: Option<ActionPanel>,
+    /// The open preview of the selection.
+    preview: Option<PreviewState>,
+    /// The request of a preview closed before it was answered: the next preview waits for
+    /// its answer, so the module's worker has one preview to make at most.
+    preview_orphan: Option<RequestId>,
     /// Since when the view on top has been busy, for the moving line under the header.
     busy_since: std::cell::Cell<Option<std::time::Instant>>,
     /// When the pad on top stopped being busy, and where the busy line's glow was then.
@@ -134,6 +146,9 @@ pub struct LauncherView {
     /// The toolbar button whose open menu a press on it just closed: the click that ends
     /// that press must not open the menu again.
     menu_closed_by: Option<(u64, String)>,
+    /// The system folder dialog of a filter's Choose Folder… is up: it has the keyboard,
+    /// and the launcher stays up under it.
+    picking_folder: bool,
     /// Item hotkeys: the table shown on rows and where the recorder sends changes.
     hotkeys: SharedHotkeys,
     /// The open hotkey recorder, in place of the panel; it has the focus and every key.
@@ -189,7 +204,7 @@ impl LauncherView {
                 .default_value(dev_query)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        let window_subscriptions = Self::watch_window(&input, window, cx);
+        let window_subscriptions = Self::watch_window(&input, window_number, window, cx);
         // A window closed without `hide` (by the compositor) still closes its views, when
         // the screen is not kept; after `hide` the stack is empty already.
         let subscriptions = vec![cx.on_release(|this, cx| this.close_all(cx))];
@@ -215,7 +230,10 @@ impl LauncherView {
             pending: None,
             stack: ViewStack::default(),
             panel: None,
+            preview: None,
+            preview_orphan: None,
             menu_closed_by: None,
+            picking_folder: false,
             busy_since: Default::default(),
             busy_end: Default::default(),
             hotkeys,
@@ -237,13 +255,29 @@ impl LauncherView {
         view
     }
 
-    /// Listens to the root search field `input` and to `window`.
+    /// Listens to the root search field `input` and to `window`, numbered `number`, and
+    /// gives it the Quick Look panel on macOS.
     fn watch_window(
         input: &Entity<InputState>,
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] number: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
+        #[cfg(target_os = "macos")]
+        {
+            let view = cx.entity().downgrade();
+            crate::quicklook::attach(window, number, cx, move |cx| {
+                // The panel was closed by its own button.
+                let _ = view.update(cx, |this, cx| {
+                    this.close_preview(cx);
+                    cx.notify();
+                });
+            });
+        }
         vec![
+            // The presenter changed what it shows: the launcher's own preview is drawn in
+            // this window.
+            cx.observe_global::<PreviewPresenter>(|_, cx| cx.notify()),
             cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     this.search(cx);
@@ -251,7 +285,7 @@ impl LauncherView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
-                if this.was_active && !active {
+                if this.was_active && !active && !preview_has_keyboard() && !this.picking_folder {
                     cx.defer(hide_launcher);
                 }
                 this.was_active = active;
@@ -274,6 +308,7 @@ impl LauncherView {
     /// compositor may have closed it.
     pub(crate) fn detach(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
+        self.end_preview(cx);
         self.recorder = None;
         self.pending = None;
         self.menu_closed_by = None;
@@ -284,6 +319,12 @@ impl LauncherView {
                 && let Err(e) = self.issue_view_event(instance, event, RequestKind::Query, cx)
             {
                 tracing::debug!(error = %e, "unsent text of a kept view not delivered");
+            }
+        }
+        // The next show starts with the keys in the search field.
+        for entry in self.stack.entries_mut() {
+            if let ViewState::List(state) = &mut entry.state {
+                state.set_bar_focus(None);
             }
         }
         // Answers held for a query of this window: the next show searches again.
@@ -313,7 +354,7 @@ impl LauncherView {
         theme::sync(window, cx);
         strip::send_env(&mut self.strip, &mut self.core.borrow_mut(), window, cx);
         let input = views::rehome::input(&self.input, |s| s.placeholder(PLACEHOLDER), window, cx);
-        self._window_subscriptions = Self::watch_window(&input, window, cx);
+        self._window_subscriptions = Self::watch_window(&input, self.window_number, window, cx);
         self.input = input;
         for entry in self.stack.entries_mut() {
             entry.state.rehome(entry.instance, &entry.view, window, cx);
@@ -515,6 +556,8 @@ impl LauncherView {
     /// deadline restarts only when fresh answers were shown, so held rows
     /// never outlive it while the user keeps typing.
     fn search(&mut self, cx: &mut Context<Self>) {
+        // Typing closes the preview: the selection goes back to the first row.
+        self.close_preview(cx);
         let query = self.input.read(cx).value();
         // A user edit is the only change that makes the field differ from the
         // recalled text: the edited query is a new one.
@@ -641,6 +684,8 @@ impl LauncherView {
     ) {
         // A view over the root ends the Home edit mode, whose keys it would take.
         self.leave_home_edit(window, cx);
+        // The preview is of the selection below.
+        self.close_preview(cx);
         if let Some(depth) = self.stack.position(provider, view.id()) {
             while self.stack.len() > depth + 1 {
                 self.pop_view(window, cx);
@@ -684,11 +729,13 @@ impl LauncherView {
     /// revision rule in [`ViewStack::update`]). A reply of view `instance`
     /// updates that instance only; a root-action reply (`None`) updates the
     /// topmost view with the same id that this module instance pushed. The
-    /// selected row stays selected by id.
+    /// selected row stays selected by id, except at a list's first update with other filters
+    /// after a filter choice: that one selects the first row.
     pub(crate) fn update_view(
         &mut self,
         owner: (&str, u64),
         instance: Option<u64>,
+        request: Option<RequestId>,
         view: View,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -708,6 +755,16 @@ impl LauncherView {
         let instance = target.instance;
         // Read before the update: the selection indexes the current rows.
         let selected = target.state.selected_id(&target.view);
+        // The reply to a filter choice with the bar as it was: the choice changed nothing,
+        // so no later update selects the first row for it. Stale or not.
+        if let (Some(request), View::List(list)) = (request, &view)
+            && let Some(StackEntry {
+                state: ViewState::List(state),
+                ..
+            }) = self.stack.get_mut(instance)
+        {
+            state.choice_answered(request, &list.filters);
+        }
         match self.stack.update(instance, view) {
             Updated::Applied => {}
             Updated::Stale => {
@@ -731,8 +788,14 @@ impl LauncherView {
             match (&entry.view, &mut entry.state) {
                 (View::List(view), ViewState::List(state)) => {
                     let query = state.query(cx);
+                    // After a filter choice the new rows show from the first one.
+                    let keep = match state.take_reset_selection(&view.filters) {
+                        true => None,
+                        false => selected.as_deref(),
+                    };
                     state.reindex(view);
-                    state.refilter(view, &query, selected.as_deref());
+                    state.refilter(view, &query, keep);
+                    state.clamp_bar_focus(view.filters.len());
                 }
                 (View::Grid(view), ViewState::Grid(state)) => {
                     state.reselect(view, selected.as_deref());
@@ -743,7 +806,36 @@ impl LauncherView {
                 _ => {}
             }
         }
+        // A menu of the view left open (a switch was chosen) marks the option now current.
+        if let Some(panel) = &mut self.panel
+            && let PanelTarget::Toolbar {
+                instance: open,
+                button,
+            } = &panel.target
+            && *open == instance
+            && let Some(StackEntry {
+                view: View::List(list),
+                ..
+            }) = self.stack.get(instance)
+            && let Some(b) = list.filters.iter().find(|b| &b.id == button)
+        {
+            panel.mark_current(b);
+        }
         cx.notify();
+    }
+
+    /// The user leaves the top view (Esc, the back button): it pops. A list below it shows
+    /// as it was: a filter choice whose form was left (Custom range…) chose nothing, so the
+    /// list keeps its selection at its next update.
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop_view(window, cx);
+        if let Some(StackEntry {
+            state: ViewState::List(state),
+            ..
+        }) = self.stack.top_mut()
+        {
+            state.keep_selection();
+        }
     }
 
     /// Pops the top view, after sending it `Closed`, and gives the focus to
@@ -755,8 +847,9 @@ impl LauncherView {
         };
         self.close_view(top, cx);
         self.stack.pop();
-        // The panel belongs to the view that went.
+        // The panel and the preview belong to the view that went.
         self.panel = None;
+        self.close_preview(cx);
         match self.stack.top() {
             Some(entry) => entry.state.focus(window, cx),
             None => self.input.update(cx, |input, cx| input.focus(window, cx)),
@@ -816,6 +909,7 @@ impl LauncherView {
     /// comes after the next window searched never drops that one's tiles.
     pub(crate) fn close_all(&mut self, cx: &mut App) {
         self.panel = None;
+        self.end_preview(cx);
         self.forget_home_edit();
         while let Some(top) = self.stack.top().map(|entry| entry.instance) {
             self.close_view(top, cx);
@@ -874,12 +968,16 @@ impl LauncherView {
     /// The filter text of pushed list `instance` changed. As in the root
     /// list, the selection goes back to the first row.
     pub(crate) fn list_query_changed(&mut self, instance: u64, cx: &mut Context<Self>) {
+        // Typing closes the preview, as in the root list.
+        self.close_preview(cx);
         let Some(entry) = self.stack.get_mut(instance) else {
             return;
         };
         let (View::List(view), ViewState::List(state)) = (&entry.view, &mut entry.state) else {
             return;
         };
+        // Typing is the field's: the keyboard leaves the filter bar.
+        state.set_bar_focus(None);
         let text = state.query(cx);
         state.refilter(view, &text, None);
         if view.search == SearchMode::Module {
@@ -896,31 +994,35 @@ impl LauncherView {
     }
 
     /// Sends `event` to the module that owns view `instance` and records it
-    /// in the ledger; a failure to send shows an error toast.
+    /// in the ledger; a failure to send shows an error toast. The request, when one was sent.
     fn send_view_event(
         &mut self,
         instance: u64,
         event: ViewEvent,
         kind: RequestKind,
         cx: &mut Context<Self>,
-    ) {
-        if let Err(e) = self.issue_view_event(instance, event, kind, cx) {
-            tracing::warn!(error = %e, "view event failed");
-            self.show_error_toast(e, cx);
+    ) -> Option<RequestId> {
+        match self.issue_view_event(instance, event, kind, cx) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::warn!(error = %e, "view event failed");
+                self.show_error_toast(e, cx);
+                None
+            }
         }
     }
 
     /// Sends `event` to the module that owns view `instance` and records it
-    /// in the ledger. Nothing is sent once the view is off the stack.
+    /// in the ledger; returns the request. Nothing is sent once the view is off the stack.
     fn issue_view_event(
         &mut self,
         instance: u64,
         event: ViewEvent,
         kind: RequestKind,
         cx: &App,
-    ) -> Result<(), String> {
+    ) -> Result<Option<RequestId>, String> {
         let Some(entry) = self.stack.get(instance) else {
-            return Ok(());
+            return Ok(None);
         };
         // Not `borrow_mut`: a view released while the core is borrowed must
         // not panic.
@@ -942,7 +1044,7 @@ impl LauncherView {
         };
         let now = cx.background_executor().now();
         self.ledger.borrow_mut().issue(request, issuer, kind, now);
-        Ok(())
+        Ok(Some(request))
     }
 
     /// The text of scratchpad `instance` was edited: a new revision at once,
@@ -1011,6 +1113,9 @@ impl LauncherView {
             cx.notify();
             return;
         }
+        if self.bar_key(BarKey::Up, window, cx) {
+            return;
+        }
         if !self.recalled_tile() && self.strip_key(Key::Up, "up", window, cx) != Outcome::Unhandled
         {
             return;
@@ -1043,6 +1148,9 @@ impl LauncherView {
             cx.notify();
             return;
         }
+        if self.bar_key(BarKey::Down, window, cx) {
+            return;
+        }
         if !self.recalled_tile()
             && self.strip_key(Key::Down, "down", window, cx) != Outcome::Unhandled
         {
@@ -1070,10 +1178,10 @@ impl LauncherView {
         cx.notify();
     }
 
-    /// Left (`forward`: Right) on a pushed list drawn as a grid, with no
-    /// panel open: the selection moves to the neighbouring tile of its row
-    /// (at a row's edge it stays), and the key is taken from the field either
-    /// way. Elsewhere `false`.
+    /// Left (`forward`: Right) on a pushed list drawn as tiles (a grid, Rows or
+    /// Columns), with no panel open: the selection moves to the neighbouring tile
+    /// (at an edge it stays), and the key is taken from the field either way.
+    /// Elsewhere `false`.
     fn grid_list_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         if self.panel.is_some() {
             return false;
@@ -1102,7 +1210,8 @@ impl LauncherView {
     /// [`Self::field_left`]). Elsewhere they are not the launcher's: they go
     /// on to the text field that has the focus.
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Left, window, cx)
+            || self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
             || self.grid_list_step(false, cx)
         {
             return;
@@ -1121,7 +1230,8 @@ impl LauncherView {
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        if self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Right, window, cx)
+            || self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
             || self.grid_list_step(true, cx)
         {
             return;
@@ -1259,6 +1369,13 @@ impl LauncherView {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.confirm_panel(window, cx);
+            return;
+        }
+        if self.bar_key(BarKey::Enter, window, cx) {
+            return;
+        }
+        // On a placeholder, Enter asks for the file itself.
+        if self.fetch_preview(cx) {
             return;
         }
         match self.stack.top() {
@@ -1492,19 +1609,30 @@ impl LauncherView {
         action_id: String,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.row_action(instance, row_id, action_id, cx).is_some()
+    }
+
+    /// [`Self::run_row_action`]: `None` while the Enter gate holds it back, else the request
+    /// sent, if one was.
+    pub(crate) fn row_action(
+        &mut self,
+        instance: u64,
+        row_id: String,
+        action_id: String,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<RequestId>> {
         let Some(entry) = self.stack.get(instance) else {
-            return true;
+            return Some(None);
         };
         if self.gated(&entry.provider, Some(instance), cx) {
-            return false;
+            return None;
         }
         // A pad's waiting edit goes first, so the action acts on the text as it is.
         if let Some(edit) = self.unsent_text(instance, cx) {
             self.send_view_event(instance, edit, RequestKind::Query, cx);
         }
         let event = ViewEvent::ActionChosen { row_id, action_id };
-        self.send_view_event(instance, event, RequestKind::Action, cx);
-        true
+        Some(self.send_view_event(instance, event, RequestKind::Action, cx))
     }
 
     /// The selection the panel and the footer act on: the root item's or the
@@ -1550,12 +1678,14 @@ impl LauncherView {
     }
 
     /// Ctrl+K: opens the panel over the selection, or closes it. Nothing to
-    /// open without a selection or without actions.
+    /// open without a selection or without actions. It closes the preview either way.
     fn toggle_actions(&mut self, _: &ToggleActions, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
             self.close_panel(window, cx);
             return;
         }
+        // The panel goes over the results: the preview closes.
+        self.close_preview(cx);
         match self.stack.top() {
             None => self.root_press(Key::Actions, window, cx),
             Some(_) => self.open_panel(window, cx),
@@ -1569,6 +1699,7 @@ impl LauncherView {
         let Some((target, actions)) = self.selection() else {
             return;
         };
+        let has_preview = self.previews(&target, actions);
         let mut entries: Vec<PanelEntry> =
             actions.iter().cloned().map(PanelEntry::Action).collect();
         if let PanelTarget::Tile(key) = &target
@@ -1603,6 +1734,9 @@ impl LauncherView {
         let mut panel = ActionPanel::new(target, entries, window, cx);
         if on_pad {
             panel = panel.with_first_keys(shortcut::submit_chips());
+        }
+        if has_preview {
+            panel = panel.with_preview();
         }
         self.panel = Some(panel);
         cx.notify();
@@ -1641,11 +1775,17 @@ impl LauncherView {
             return;
         };
         let target = panel.target.clone();
+        let has_preview = panel.has_preview();
         match entry {
             PanelEntry::Action(action) if action.id == hotkeys::ASSIGN_HOTKEY => {
                 if let PanelTarget::Root(item) = target {
                     self.open_recorder(item, window, cx);
                 }
+            }
+            // As the preview key opens it.
+            PanelEntry::Action(action) if has_preview && action.id == PREVIEW_ACTION => {
+                self.close_panel(window, cx);
+                self.open_preview(target, cx);
             }
             PanelEntry::Action(action) => {
                 // A pad action named as one of its toolbar buttons runs the button.
@@ -1674,10 +1814,19 @@ impl LauncherView {
                 cx.defer(move |cx| crate::open_settings_from_launcher(Some(page), cx));
             }
             PanelEntry::Choice { option, .. } => {
-                if let PanelTarget::Toolbar { instance, button } = target
-                    && !self.run_row_action(instance, option.id, button, cx)
-                {
-                    return;
+                if let PanelTarget::Toolbar { instance, button } = target {
+                    if option.picks_folder {
+                        self.close_panel(window, cx);
+                        self.pick_folder(instance, button, window, cx);
+                        return;
+                    }
+                    if !self.choose(instance, option.id, button, cx) {
+                        return;
+                    }
+                    // A switch: the menu stays, and the reply moves its mark.
+                    if option.keeps_open {
+                        return;
+                    }
                 }
                 self.close_panel(window, cx);
             }
@@ -1722,6 +1871,22 @@ impl LauncherView {
             }
             return;
         }
+        // Space on the filter bar opens its menu, rather than the preview; held, it types
+        // nothing, in the menu's filter either.
+        if event.keystroke.key == "space"
+            && !event.keystroke.modifiers.modified()
+            && self.bar_focused()
+            && (event.is_held || self.bar_key(BarKey::Space, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.home_editing()
+            && (self.preview_key(event, window, cx) || self.preview_space(event, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         if event.is_held || self.home_editing() {
             return;
         }
@@ -1729,6 +1894,7 @@ impl LauncherView {
             && let Some((instance, ix)) = self.toolbar_shortcut(event)
         {
             cx.stop_propagation();
+            self.bar_follows_shortcut(ix);
             self.toolbar_clicked(instance, ix, window, cx);
             return;
         }
@@ -1774,15 +1940,21 @@ impl LauncherView {
         })
     }
 
-    /// Esc: closes the panel; else back to the view below, or hide on the
-    /// root list.
+    /// Esc: closes the panel, else the preview; else back to the view below, or hide on the
+    /// root list. A preview that shows nothing ends, and Esc does its own work.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_hidden_preview(cx);
         if self.panel.is_some() {
             self.close_panel(window, cx);
+        } else if self.preview.is_some() {
+            // Only the preview: the selection stays where it is.
+            self.close_preview(cx);
+        } else if self.bar_key(BarKey::Escape, window, cx) {
+            // Off the filter bar, back to the field.
         } else if self.strip_key(Key::Escape, "escape", window, cx) != Outcome::Unhandled {
             // Out of a canvas, or out of the strip.
         } else if self.stack.depth() > 1 {
-            self.pop_view(window, cx);
+            self.go_back(window, cx);
         } else {
             cx.defer(hide_launcher);
         }
@@ -1945,6 +2117,19 @@ impl LauncherView {
     }
 }
 
+/// Whether the preview's own window has the keyboard: the Quick Look panel, clicked. The
+/// launcher stays up then; the panel sends it the launcher's keys.
+fn preview_has_keyboard() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::quicklook::is_key()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// The row, tile or detail view Enter and the action panel act on in a pushed
 /// view: its id and its actions.
 fn selected_target(entry: &StackEntry) -> Option<(&str, &[Action])> {
@@ -2021,6 +2206,15 @@ impl Render for LauncherView {
             primary = Some(first.title.clone());
             primary_keys = shortcut::submit_chips();
         }
+        // The preview, while the selection has one: its action's title, with the
+        // launcher's key.
+        let preview_title = selection
+            .as_ref()
+            .filter(|(target, actions)| self.previews(target, actions))
+            .and_then(|(_, actions)| {
+                let action = actions.iter().find(|a| a.id == PREVIEW_ACTION)?;
+                Some(action.title.clone())
+            });
         // A list's footer action: its title and keys while the selected row has it.
         let extra = match self.stack.top() {
             Some(StackEntry {
@@ -2112,10 +2306,11 @@ impl Render for LauncherView {
                 let body = match (&entry.view, &entry.state) {
                     (View::List(view), ViewState::List(state)) => {
                         let links = self.link_opener(&entry.provider);
-                        views::list::render(entry.instance, view, state, links, cx)
+                        let still = self.strip.reduced_motion;
+                        views::list::render(entry.instance, view, state, links, still, window, cx)
                     }
                     (View::Grid(view), ViewState::Grid(state)) => {
-                        views::grid::render(view, state, cx)
+                        views::grid::render(view, state, self.strip.reduced_motion, window, cx)
                     }
                     (View::Detail(view), ViewState::Detail(state)) => {
                         views::detail::render(view, state, self.link_opener(&entry.provider), cx)
@@ -2140,7 +2335,17 @@ impl Render for LauncherView {
                 }
                 .unwrap_or_else(|| Self::view_header_content(entry));
                 let header = chrome::header(Some(title), content, busy, cx);
-                (header, self.footer_context(&entry.provider, title), body)
+                // Pictures have no captions: the footer names the selected one instead of
+                // the screen. With none, it names the screen, whose title may say why it is
+                // empty.
+                let context = match (&entry.view, &entry.state) {
+                    (View::List(view), ViewState::List(state)) if state.shows_pictures() => state
+                        .selected_row(view)
+                        .map(|row| row.title.clone())
+                        .unwrap_or_else(|| self.footer_context(&entry.provider, title)),
+                    _ => self.footer_context(&entry.provider, title),
+                };
+                (header, context, body)
             }
         };
         if let Some(footer) = self.home_edit_footer() {
@@ -2161,7 +2366,25 @@ impl Render for LauncherView {
             if self.stack.top().is_none() && self.panel.is_none() {
                 key_context.add(ROOT_KEY_CONTEXT);
             }
+            if self.panel.is_none()
+                && matches!(self.stack.top().map(|e| &e.view), Some(View::List(list)) if !list.filters.is_empty())
+            {
+                key_context.add(BAR_KEY_CONTEXT);
+            }
         }
+        // After the primary action: the preview, then a list's footer action.
+        let preview_keys = preview::key_chips();
+        let preview_hint = preview_title.as_deref().map(|title| chrome::Hint {
+            id: "footer-preview",
+            title,
+            keys: &preview_keys,
+        });
+        let extra_hint = extra.as_ref().map(|(title, keys)| chrome::Hint {
+            id: "footer-extra",
+            title,
+            keys,
+        });
+        let hints: Vec<chrome::Hint> = preview_hint.into_iter().chain(extra_hint).collect();
         let unavailable = self.hotkeys.borrow().table.unavailable.is_some();
         let recorder = self
             .recorder
@@ -2169,15 +2392,40 @@ impl Render for LauncherView {
             .map(|recorder| recorder.render(unavailable, &palette, cx));
         div()
             .key_context(key_context)
-            .on_action(cx.listener(Self::strip_next))
-            .on_action(cx.listener(Self::strip_prev))
-            .on_action(cx.listener(Self::select_prev))
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
+            // An open preview follows every move of the selection.
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.strip_next(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.strip_prev(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_prev(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_next(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_left(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .on_action(cx.listener(|this, action, window, cx| {
+                this.select_right(action, window, cx);
+                this.follow_preview(cx);
+            }))
             // The field's own Left and Right, before it moves its caret.
-            .capture_action(cx.listener(Self::field_left))
-            .capture_action(cx.listener(Self::field_right))
+            .capture_action(cx.listener(|this, action, window, cx| {
+                this.field_left(action, window, cx);
+                this.follow_preview(cx);
+            }))
+            .capture_action(cx.listener(|this, action, window, cx| {
+                this.field_right(action, window, cx);
+                this.follow_preview(cx);
+            }))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::toggle_actions))
@@ -2186,6 +2434,8 @@ impl Render for LauncherView {
             .on_key_down(cx.listener(Self::shortcut_key))
             // In the Home edit mode, a mouse down outside the tiles leaves it.
             .capture_any_mouse_down(cx.listener(Self::home_edit_outside_down))
+            // A press is the mouse's: the keyboard leaves the filter bar.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.leave_bar(cx)))
             // The window has no kit Root to name the theme's font: every
             // text in it is in that family unless it names another.
             .font_family(gpui_kit::component::Theme::global(cx).font_family.clone())
@@ -2206,16 +2456,24 @@ impl Render for LauncherView {
                     .shadow(palette.shadow.to_vec())
                     .text_color(palette.text)
                     .child(header)
-                    // No padding: rows and labels bring their own gutter.
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                    // No padding: rows and labels bring their own gutter. The launcher's own
+                    // preview goes over the results.
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(body)
+                            .children(views::preview::render(cx)),
+                    )
                     .child(chrome::footer(
                         left,
                         &self.toasts,
                         primary.as_deref(),
                         &primary_keys,
-                        extra
-                            .as_ref()
-                            .map(|(title, chips)| (title.as_str(), chips.as_slice())),
+                        &hints,
                         has_panel,
                         &palette,
                     ))

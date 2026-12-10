@@ -1,6 +1,8 @@
 //! What module calls ask the UI to do.
 
-use crate::index::{Item, ItemId};
+use std::path::PathBuf;
+
+use crate::index::{Icon, Item, ItemId};
 use crate::view::View;
 use crate::widget::WidgetImage;
 
@@ -20,7 +22,7 @@ pub use crate::view::{ViewEvent, ViewId};
 /// belongs to the module; `PopView` and `CloseWindow` are ignored; `Toast`
 /// shows only while the window is open; `CopyText` and `ReplaceItems` always
 /// apply, and so do `RecordUsage` (for the module's own items) and `SearchAgain`; `SetRootQuery`,
-/// `EditHome` and `OpenSettings` are ignored.
+/// `EditHome`, `OpenSettings` and `Preview` are ignored.
 ///
 /// A plugin's answer to a widget event that is no user action (`shown`,
 /// `hidden`, a hover, a press alone) is unsolicited too: the plugin host drops
@@ -79,6 +81,47 @@ pub enum Effect {
         key: String,
         value: String,
     },
+    /// Internal, for built-in modules: there is no WIT case, so plugins cannot send it.
+    /// It asks the open window to preview a file or folder (Quick Look on macOS, the
+    /// launcher's own preview elsewhere), and never closes the window. It is honoured in a
+    /// reply to a request of the open window, and ignored unsolicited or from a daemon run.
+    /// A reply to a [`PREVIEW_ACTION`] that holds it records no usage and no query history.
+    Preview(Box<Preview>),
+}
+
+/// The id of the action that previews a file or folder: a reply to it with an
+/// [`Effect::Preview`] is not counted as an open (no usage, no query history).
+pub const PREVIEW_ACTION: &str = "preview";
+
+/// What the preview of a file or folder shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub path: PathBuf,
+    pub title: String,
+    /// In bytes; `None` for a folder.
+    pub size: Option<u64>,
+    /// Unix seconds, 0 when unknown.
+    pub modified: i64,
+    /// Unix seconds, when the system knows it.
+    pub created: Option<i64>,
+    /// Not downloaded (in iCloud only).
+    pub dataless: bool,
+    pub body: PreviewBody,
+}
+
+/// The content of a [`Preview`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewBody {
+    /// macOS: the system panel draws the file.
+    System,
+    /// A PNG the module made, at most 1600 px on a side.
+    Image(PathBuf),
+    /// At most 200 KiB of the file's text, valid UTF-8.
+    Text(String),
+    /// A folder's entries: folders first, then files, each by name, at most 500.
+    Entries(Vec<String>),
+    /// Anything else: the large type icon; the presenter shows the size and dates.
+    Info(Icon),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

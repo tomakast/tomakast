@@ -3,18 +3,21 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::{DefaultHasher, Entry as MapEntry};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use tomakast_core::{Scripts, TextKeys};
 
+use crate::cloud::{forbid_downloads_on_this_thread, is_dataless};
+use crate::icloud::CloudRoot;
+use crate::kinds::{FileKind, kind_of_name};
 use crate::rules::Rules;
 use crate::search::NameKeys;
 
@@ -23,18 +26,33 @@ pub type EntryId = u32;
 /// The parent of a root entry (one with no indexed folder above it).
 const NO_PARENT: EntryId = EntryId::MAX;
 
-/// One file or folder. A root's name is its full path; every other name is one component.
+/// A walk of one folder (see [`FileIndex::walk_one_into`]) adds what it finds a batch at a
+/// time: at most this many entries per lock of its index...
+pub(crate) const WALK_BATCH: usize = 256;
+/// ...and at the latest this long after the last batch.
+const WALK_BATCH_TIME: Duration = Duration::from_millis(100);
+
+/// One file or folder. A root's name is its full path (shown as its last component or its
+/// title); every other name is one component.
 /// Names live end to end in `FileIndex::names` (one allocation for all of them, not one each).
 /// `keys`, the match data of the name, are filled on insert and dropped with the entry in
 /// `remove`, so they stay in step with every change.
 pub(crate) struct Entry {
     pub(crate) keys: NameKeys,
     pub(crate) mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub(crate) size: u64,
+    /// Creation time in whole seconds since the Unix epoch; `NO_TIME` when the system keeps
+    /// none (a plain `i64`: an `Option<i64>` would take twice the room).
+    pub(crate) created: i64,
+    pub(crate) kind: FileKind,
     name_at: u32,
     name_len: u32,
     parent: EntryId,
     pub(crate) depth: u16,
     pub(crate) is_dir: bool,
+    /// Not downloaded from iCloud (dataless) at the last walk or upsert.
+    pub(crate) cloud: bool,
     pub(crate) alive: bool,
 }
 
@@ -62,13 +80,50 @@ pub struct EntryView<'a> {
     pub is_dir: bool,
     /// Modification time in whole seconds since the Unix epoch.
     pub mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub size: u64,
+    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
+    pub created: Option<i64>,
+    /// `Folder` for every folder, packages included.
+    pub kind: FileKind,
     /// 0 for a root.
     pub depth: u16,
+    /// Not downloaded from iCloud (dataless) at the last walk or upsert.
+    pub cloud: bool,
 }
 
-/// A path found by the walker, before it is inserted: the path, whether it is a folder, and
-/// its modification time.
-pub(crate) type Found = (PathBuf, bool, i64);
+/// What the index keeps of a path's metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Meta {
+    pub(crate) is_dir: bool,
+    /// Modification time in whole seconds since the Unix epoch.
+    pub(crate) mtime: i64,
+    /// Size in bytes; 0 for a folder.
+    pub(crate) size: u64,
+    /// Creation time in whole seconds since the Unix epoch, when the system keeps one.
+    pub(crate) created: Option<i64>,
+    /// Not downloaded from iCloud (dataless).
+    pub(crate) cloud: bool,
+}
+
+impl Meta {
+    /// The metadata of a path from its own (a link not followed).
+    pub(crate) fn of(meta: &Metadata) -> Meta {
+        Meta {
+            is_dir: meta.is_dir(),
+            mtime: mtime_secs(meta),
+            size: size_of(meta),
+            created: created_secs(meta),
+            cloud: is_dataless(meta),
+        }
+    }
+}
+
+/// A path found by the walker, before it is inserted.
+pub(crate) type Found = (PathBuf, Meta);
+
+/// A path found by a walk of one folder, with its name's match keys.
+type Named = (PathBuf, Meta, (NameKeys, Option<TextKeys>));
 
 /// What `upsert` of a path amounts to, worked out without changing the index (see
 /// [`FileIndex::plan`]).
@@ -98,6 +153,11 @@ pub struct FileIndex {
     /// Folders only: their children, dead ones included (filtered by `alive` when read).
     children: HashMap<EntryId, Vec<EntryId>>,
     roots: Vec<EntryId>,
+    /// What roots are shown and matched as instead of their folder's name (`iCloud Drive`),
+    /// by path; from the rules.
+    titles: HashMap<PathBuf, OsString>,
+    /// The iCloud roots the index was built with, for how their paths read.
+    cloud: Vec<CloudRoot>,
     alive: usize,
     /// Every script seen in a name since the walk (not narrowed by `remove`).
     scripts: Scripts,
@@ -106,7 +166,14 @@ pub struct FileIndex {
 
 /// The start of a snapshot file, its format version and the size of its head.
 const SNAPSHOT_MAGIC: &[u8] = b"TKFILES\0";
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 3;
+
+/// A creation time the snapshot stores for "none".
+pub(crate) const NO_TIME: i64 = i64::MIN;
+
+/// The fewest bytes of one snapshot entry: parent, flags, mtime, size, created, kind and name
+/// length (a name of no bytes).
+const SNAPSHOT_ENTRY_MIN: usize = 4 + 1 + 8 + 8 + 8 + 1 + 4;
 const SNAPSHOT_HEAD: usize = 8 + 4 + 8 + 4;
 
 /// Little-endian reads off the front of a byte slice; `None` past its end.
@@ -147,9 +214,26 @@ fn name_key(parent: EntryId, name: &OsStr) -> u32 {
 }
 
 impl FileIndex {
-    /// Walks every root of `rules`; the match keys are then computed on all cores.
+    /// An empty index whose roots are titled as `rules` says.
+    fn titled(rules: &Rules) -> FileIndex {
+        let titles = rules
+            .roots()
+            .iter()
+            .filter_map(|root| Some((root.clone(), rules.root_title(root)?.into())))
+            .collect();
+        FileIndex {
+            titles,
+            cloud: rules.cloud().to_vec(),
+            ..FileIndex::default()
+        }
+    }
+
+    /// Walks every root of `rules`; the match keys are then computed on all cores. Nothing
+    /// is downloaded from iCloud: a folder whose listing is not on this Mac is indexed
+    /// without its contents.
     pub fn walk(rules: &Rules) -> FileIndex {
-        let mut index = FileIndex::default();
+        forbid_downloads_on_this_thread();
+        let mut index = FileIndex::titled(rules);
         let Some((first, rest)) = rules.roots().split_first() else {
             return index;
         };
@@ -162,8 +246,17 @@ impl FileIndex {
         // per-thread arenas after the walk (150 MB and more instead of 50 MB for 450k entries
         // in the bench). Paths are gathered as bytes in one buffer, not one allocation each.
         let mut batch = Batch::default();
-        for entry in builder.build().flatten() {
-            batch.push(&entry);
+        // Entries the walker could not read are dropped, a dataless iCloud folder (EDEADLK)
+        // among them; they are counted, not each one logged.
+        let mut unlisted = 0usize;
+        for entry in builder.build() {
+            match entry {
+                Ok(entry) => batch.push(&entry),
+                Err(_) => unlisted += 1,
+            }
+        }
+        if unlisted > 0 {
+            tracing::debug!("files: {unlisted} folders could not be listed");
         }
         let mut order: Vec<u32> = (0..batch.found.len() as u32).collect();
         let bytes = |&f: &u32| batch.bytes(f as usize);
@@ -184,12 +277,72 @@ impl FileIndex {
         for f in &order {
             let walked = &batch.found[*f as usize];
             let path = Path::new(os_str(bytes(f)));
-            index.insert_keyed(path, walked.is_dir, walked.mtime, NameKeys::default());
+            index.insert_keyed(path, walked.meta, None, NameKeys::default());
         }
         drop(order);
         drop(batch);
         index.fill_keys();
         index
+    }
+
+    /// Walks `root` alone, whatever the roots of `rules`, with the walker settings of
+    /// [`walk`](Self::walk).
+    pub fn walk_one(root: &Path, rules: &Rules) -> FileIndex {
+        let into = Mutex::new(FileIndex::default());
+        FileIndex::walk_one_into(root, rules, &into, &|| true, &mut || {});
+        into.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`walk_one`](Self::walk_one) into `into` as the walk goes: what is found goes in a
+    /// batch at a time ([`WALK_BATCH`] entries, or what came in [`WALK_BATCH_TIME`]), each
+    /// under one short lock with its match keys made before it, and `grew` is called after
+    /// each. `keep_going` is asked before every entry and every batch: once it says no,
+    /// nothing more goes in. False when `root` cannot be listed; then nothing goes in.
+    pub(crate) fn walk_one_into(
+        root: &Path,
+        rules: &Rules,
+        into: &Mutex<FileIndex>,
+        keep_going: &dyn Fn() -> bool,
+        grew: &mut dyn FnMut(),
+    ) -> bool {
+        forbid_downloads_on_this_thread();
+        if std::fs::read_dir(root).is_err() {
+            return false;
+        }
+        let mut batch: Vec<Named> = Vec::new();
+        let mut add = |batch: &mut Vec<Named>| {
+            if !keep_going() {
+                return false;
+            }
+            let mut index = into.lock().unwrap_or_else(PoisonError::into_inner);
+            for (path, meta, keys) in batch.drain(..) {
+                index.insert_named(&path, meta, keys);
+            }
+            drop(index);
+            grew();
+            true
+        };
+        let mut since = Instant::now();
+        // One walking thread, depth first: a folder comes before what is in it.
+        for entry in walker(root, rules).build() {
+            if !keep_going() {
+                return true;
+            }
+            let Ok(entry) = entry else { continue };
+            let (path, meta) = found_of(&entry);
+            let keys = NameKeys::new(shown_name(&path));
+            batch.push((path, meta, keys));
+            if batch.len() >= WALK_BATCH || since.elapsed() >= WALK_BATCH_TIME {
+                if !add(&mut batch) {
+                    return true;
+                }
+                since = Instant::now();
+            }
+        }
+        if !batch.is_empty() {
+            add(&mut batch);
+        }
+        true
     }
 
     /// The alive entries as bytes, parents first, for [`from_snapshot`](Self::from_snapshot):
@@ -219,8 +372,11 @@ impl FileIndex {
             };
             let name = os_bytes(self.raw_name(e));
             out.extend_from_slice(&parent.to_le_bytes());
-            out.push(u8::from(e.is_dir));
+            out.push(u8::from(e.is_dir) | u8::from(e.cloud) << 1);
             out.extend_from_slice(&e.mtime.to_le_bytes());
+            out.extend_from_slice(&e.size.to_le_bytes());
+            out.extend_from_slice(&e.created.to_le_bytes());
+            out.push(e.kind as u8);
             out.extend_from_slice(&(name.len() as u32).to_le_bytes());
             out.extend_from_slice(name);
             position[id] = count;
@@ -230,9 +386,9 @@ impl FileIndex {
         out
     }
 
-    /// An index read back from [`to_snapshot`](Self::to_snapshot)'s bytes; `None` when they
-    /// are of another version or coverage, or damaged.
-    pub fn from_snapshot(bytes: &[u8], fingerprint: u64) -> Option<FileIndex> {
+    /// An index read back from [`to_snapshot`](Self::to_snapshot)'s bytes, its roots titled
+    /// as `rules` says; `None` when they are of another version or coverage, or damaged.
+    pub fn from_snapshot(bytes: &[u8], fingerprint: u64, rules: &Rules) -> Option<FileIndex> {
         let mut r = Reader(bytes);
         if r.take(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC
             || r.u32()? != SNAPSHOT_VERSION
@@ -241,17 +397,25 @@ impl FileIndex {
             return None;
         }
         let count = r.u32()? as usize;
-        let mut index = FileIndex::default();
+        let mut index = FileIndex::titled(rules);
         // At most what the bytes can hold: a damaged count must not reserve gigabytes.
-        let room = count.min(r.0.len() / 17);
+        let room = count.min(r.0.len() / SNAPSHOT_ENTRY_MIN);
         index.entries.reserve_exact(room);
         index.by_name.reserve(room);
         // The folders' paths by snapshot position, for their children's paths.
         let mut dir_paths: Vec<Option<PathBuf>> = Vec::with_capacity(room);
         for _ in 0..count {
             let parent = r.u32()?;
-            let is_dir = r.u8()? != 0;
+            let flags = r.u8()?;
+            let (is_dir, cloud) = (flags & 1 != 0, flags & 2 != 0);
             let mtime = r.i64()?;
+            let size = r.u64()?;
+            let created = r.i64()?;
+            let file_kind = FileKind::from_u8(r.u8()?)?;
+            // A folder is stored as `Folder` and nothing else is.
+            if is_dir != (file_kind == FileKind::Folder) {
+                return None;
+            }
             let len = r.u32()? as usize;
             let name = os_str(r.take(len)?);
             let path = match parent {
@@ -262,7 +426,14 @@ impl FileIndex {
             if parent != NO_PARENT && path.parent().and_then(|p| index.dirs.get(p)).is_none() {
                 return None;
             }
-            index.insert_keyed(&path, is_dir, mtime, NameKeys::default())?;
+            let meta = Meta {
+                is_dir,
+                mtime,
+                size,
+                created: Some(created).filter(|&t| t != NO_TIME),
+                cloud,
+            };
+            index.insert_keyed(&path, meta, Some(file_kind), NameKeys::default())?;
             dir_paths.push(is_dir.then_some(path));
         }
         if !r.0.is_empty() {
@@ -275,7 +446,7 @@ impl FileIndex {
 
     /// Computes every alive entry's match keys, on all cores.
     fn fill_keys(&mut self) {
-        let names = &self.names;
+        let (names, titles) = (&self.names, &self.titles);
         let texts: Vec<(EntryId, TextKeys)> = self
             .entries
             .par_iter_mut()
@@ -283,7 +454,7 @@ impl FileIndex {
             .with_min_len(4096)
             .filter(|(_, e)| e.alive)
             .filter_map(|(id, e)| {
-                let (keys, text) = NameKeys::new(shown(e, names));
+                let (keys, text) = NameKeys::new(shown(e, names, titles));
                 e.keys = keys;
                 Some((id as EntryId, text?))
             })
@@ -300,9 +471,9 @@ impl FileIndex {
         raw(e, &self.names)
     }
 
-    /// The name as shown: a root's last component.
+    /// The name as shown: a root's title or last component.
     pub(crate) fn name(&self, e: &Entry) -> &OsStr {
-        shown(e, &self.names)
+        shown(e, &self.names, &self.titles)
     }
 
     /// The core's match keys of a name in a script other than Latin.
@@ -318,6 +489,11 @@ impl FileIndex {
     /// The scripts of the names, for the query's readings.
     pub(crate) fn scripts(&self) -> Scripts {
         self.scripts
+    }
+
+    /// The iCloud roots of the rules the index was built with.
+    pub fn cloud(&self) -> &[CloudRoot] {
+        &self.cloud
     }
 
     /// The id of an indexed path.
@@ -358,7 +534,11 @@ impl FileIndex {
             name: self.name(e),
             is_dir: e.is_dir,
             mtime: e.mtime,
+            size: e.size,
+            created: Some(e.created).filter(|&t| t != NO_TIME),
+            kind: e.kind,
             depth: e.depth,
+            cloud: e.cloud,
         }
     }
 
@@ -427,6 +607,7 @@ impl FileIndex {
     /// What `upsert` would do, with all its reading of the disk (a folder's whole subtree
     /// included) done here, so the caller can apply it in short steps.
     pub(crate) fn plan(&self, path: &Path, rules: &Rules) -> Upsert {
+        forbid_downloads_on_this_thread();
         // The innermost root, as `walk` treats a nested root as a root of its own.
         let Some(root) = rules
             .roots()
@@ -461,9 +642,9 @@ impl FileIndex {
             let Ok(m) = std::fs::symlink_metadata(ancestor) else {
                 return Upsert::Nothing;
             };
-            found.push((ancestor.to_path_buf(), m.is_dir(), mtime_secs(&m)));
+            found.push((ancestor.to_path_buf(), Meta::of(&m)));
         }
-        found.push((path.to_path_buf(), meta.is_dir(), mtime_secs(&meta)));
+        found.push((path.to_path_buf(), Meta::of(&meta)));
         if meta.is_dir() {
             found.extend(walk_contents(path, rules));
         }
@@ -473,8 +654,8 @@ impl FileIndex {
     /// Inserts (or refreshes) entries in order; each one's folder must be indexed or come
     /// earlier in `found`.
     pub(crate) fn insert_found(&mut self, found: &[Found]) {
-        for (path, is_dir, mtime) in found {
-            self.insert(path, *is_dir, *mtime);
+        for (path, kind) in found {
+            self.insert(path, *kind);
         }
     }
 
@@ -570,6 +751,13 @@ impl FileIndex {
         }
     }
 
+    /// Marks the indexed `path` as not downloaded, as a walk of a dataless file would.
+    #[cfg(test)]
+    pub(crate) fn set_cloud(&mut self, path: &Path) {
+        let id = self.find(path).expect("the path is indexed");
+        self.entries[id as usize].cloud = true;
+    }
+
     /// The (parent, name) an entry of `path` is stored under.
     fn slot_of<'a>(&self, path: &'a Path) -> (EntryId, &'a OsStr) {
         let parent = path.parent().and_then(|p| self.dirs.get(p)).copied();
@@ -592,37 +780,63 @@ impl FileIndex {
         }
     }
 
-    /// Adds the path, or refreshes it when indexed; a changed kind replaces the entry.
-    fn insert(&mut self, path: &Path, is_dir: bool, mtime: i64) {
+    /// Adds the path, or refreshes it when indexed; a file that became a folder (or back)
+    /// replaces the entry.
+    fn insert(&mut self, path: &Path, meta: Meta) {
         if let Some(id) = self.find(path) {
             let e = &mut self.entries[id as usize];
-            if e.is_dir == is_dir {
-                e.mtime = mtime;
+            if e.is_dir == meta.is_dir {
+                e.mtime = meta.mtime;
+                e.size = meta.size;
+                e.created = meta.created.unwrap_or(NO_TIME);
+                e.cloud = meta.cloud;
                 return;
             }
             self.remove(path);
         }
-        self.insert_new(path, is_dir, mtime);
+        self.insert_new(path, meta);
     }
 
     /// Adds a path known to be absent; its folder, if indexed, is already in `dirs`.
-    fn insert_new(&mut self, path: &Path, is_dir: bool, mtime: i64) {
-        let (keys, text) = NameKeys::new(shown_name(path));
-        if let Some(id) = self.insert_keyed(path, is_dir, mtime, keys)
+    fn insert_new(&mut self, path: &Path, meta: Meta) {
+        let title = match self.slot_of(path) {
+            (NO_PARENT, _) => self.titles.get(path).map(OsString::as_os_str),
+            _ => None,
+        };
+        let keys = NameKeys::new(title.unwrap_or(shown_name(path)));
+        self.insert_named(path, meta, keys);
+    }
+
+    /// `insert_new` with the name's keys made already.
+    fn insert_named(
+        &mut self,
+        path: &Path,
+        meta: Meta,
+        (keys, text): (NameKeys, Option<TextKeys>),
+    ) {
+        if let Some(id) = self.insert_keyed(path, meta, None, keys)
             && let Some(text) = text
         {
             self.texts.insert(id, text);
         }
     }
 
-    /// `insert_new` with the name's keys given; `None` when the names no longer fit.
+    /// `insert_new` with the name's keys given, and the file kind when already known (else
+    /// worked out from the name); `None` when the names no longer fit.
     fn insert_keyed(
         &mut self,
         path: &Path,
-        is_dir: bool,
-        mtime: i64,
+        meta: Meta,
+        kind: Option<FileKind>,
         keys: NameKeys,
     ) -> Option<EntryId> {
+        let Meta {
+            is_dir,
+            mtime,
+            size,
+            created,
+            cloud,
+        } = meta;
         let (parent, name) = self.slot_of(path);
         let name = os_bytes(name);
         let (Ok(name_at), Ok(name_len)) =
@@ -661,11 +875,21 @@ impl FileIndex {
         self.entries.push(Entry {
             keys,
             mtime,
+            size,
+            created: created.unwrap_or(NO_TIME),
+            kind: kind.unwrap_or_else(|| {
+                if is_dir {
+                    FileKind::Folder
+                } else {
+                    kind_of_name(os_str(name))
+                }
+            }),
             name_at,
             name_len,
             parent,
             depth,
             is_dir,
+            cloud,
             alive: true,
         });
         self.alive += 1;
@@ -686,12 +910,14 @@ fn raw<'a>(e: &Entry, names: &'a [u8]) -> &'a OsStr {
     os_str(&names[at..at + e.name_len as usize])
 }
 
-fn shown<'a>(e: &Entry, names: &'a [u8]) -> &'a OsStr {
+fn shown<'a>(e: &Entry, names: &'a [u8], titles: &'a HashMap<PathBuf, OsString>) -> &'a OsStr {
     let name = raw(e, names);
-    if e.parent == NO_PARENT {
-        shown_name(Path::new(name))
-    } else {
-        name
+    if e.parent != NO_PARENT {
+        return name;
+    }
+    match titles.get(Path::new(name)) {
+        Some(title) => title,
+        None => shown_name(Path::new(name)),
     }
 }
 
@@ -711,19 +937,16 @@ struct Batch {
 struct Walked {
     at: usize,
     len: usize,
-    is_dir: bool,
-    mtime: i64,
+    meta: Meta,
 }
 
 impl Batch {
     fn push(&mut self, entry: &ignore::DirEntry) {
-        let (is_dir, mtime) = kind_of(entry);
         let bytes = os_bytes(entry.path().as_os_str());
         self.found.push(Walked {
             at: self.paths.len(),
             len: bytes.len(),
-            is_dir,
-            mtime,
+            meta: meta_of(entry),
         });
         self.paths.extend_from_slice(bytes);
     }
@@ -754,15 +977,34 @@ fn walk_contents(dir: &Path, rules: &Rules) -> Vec<Found> {
 }
 
 fn found_of(entry: &ignore::DirEntry) -> Found {
-    let (is_dir, mtime) = kind_of(entry);
-    (entry.path().to_path_buf(), is_dir, mtime)
+    (entry.path().to_path_buf(), meta_of(entry))
 }
 
-/// Whether the entry is a folder, and its modification time.
-fn kind_of(entry: &ignore::DirEntry) -> (bool, i64) {
+/// Whether the entry is a folder, its modification and creation times, its size and whether
+/// it is dataless.
+fn meta_of(entry: &ignore::DirEntry) -> Meta {
     let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-    let mtime = entry.metadata().map_or(0, |m| mtime_secs(&m));
-    (is_dir, mtime)
+    let meta = entry.metadata().ok();
+    Meta {
+        is_dir,
+        mtime: meta.as_ref().map_or(0, mtime_secs),
+        size: meta.as_ref().map_or(0, size_of),
+        created: meta.as_ref().and_then(created_secs),
+        cloud: meta.as_ref().is_some_and(is_dataless),
+    }
+}
+
+/// The size of a file; 0 for a folder.
+fn size_of(meta: &Metadata) -> u64 {
+    if meta.is_dir() { 0 } else { meta.len() }
+}
+
+/// The creation time in whole seconds since the Unix epoch; `None` where the system keeps none.
+fn created_secs(meta: &Metadata) -> Option<i64> {
+    match meta.created().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(d) => Some(d.as_secs() as i64),
+        Err(e) => Some(-(e.duration().as_secs() as i64)),
+    }
 }
 
 pub(crate) fn mtime_secs(meta: &Metadata) -> i64 {
@@ -806,7 +1048,7 @@ mod tests {
     use crate::rules::Coverage;
     use std::collections::BTreeSet;
     use std::fs;
-    use tempfile::TempDir;
+    use std::sync::Mutex;
 
     fn touch(p: &Path) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -820,6 +1062,7 @@ mod tests {
             hidden,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         Rules::new(&c, Path::new("/nonexistent-home"))
     }
@@ -848,7 +1091,7 @@ mod tests {
 
     #[test]
     fn walk_skips_hidden_ignored_and_builtin_names() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
         assert_eq!(
@@ -874,8 +1117,81 @@ mod tests {
     }
 
     #[test]
+    fn walk_one_walks_one_folder_with_the_rules() {
+        let tmp = crate::tempdir();
+        tree(tmp.path());
+        touch(&tmp.path().join("other/z.txt"));
+        let proj = tmp.path().join("proj");
+        let idx = FileIndex::walk_one(&proj, &rules_for(tmp.path(), &[], false));
+        assert_eq!(
+            paths(&idx),
+            set(&proj, &["src", "src/main.rs"]),
+            "the repository's ignore file applies; nothing outside the folder"
+        );
+        let root = idx.id_of(&proj).unwrap();
+        assert_eq!(idx.entry(root).depth, 0);
+        assert!(idx.is_folder(&proj.join("src")));
+        // A folder chosen is walked though the index would leave it out by its name.
+        let secret = tmp.path().join(".secret");
+        let idx = FileIndex::walk_one(&secret, &rules_for(tmp.path(), &[], false));
+        assert_eq!(paths(&idx), set(&secret, &["x"]));
+    }
+
+    #[test]
+    fn walk_one_into_hands_over_batches_and_stops_when_asked() {
+        let tmp = crate::tempdir();
+        for n in 0..(WALK_BATCH * 3) {
+            touch(&tmp.path().join(format!("f{n}.txt")));
+        }
+        let rules = rules_for(tmp.path(), &[], false);
+        let into = Mutex::new(FileIndex::default());
+        let mut batches = 0;
+        let listed = FileIndex::walk_one_into(tmp.path(), &rules, &into, &|| true, &mut || {
+            batches += 1;
+        });
+        assert!(listed);
+        assert!(batches >= 3, "{batches} batches");
+        assert_eq!(into.lock().unwrap().len(), WALK_BATCH * 3 + 1);
+        // The search keys are filled as entries go in.
+        let index = into.lock().unwrap();
+        let (opened, recent) = (HashMap::new(), std::collections::HashSet::new());
+        let places = crate::names::Places {
+            home: PathBuf::from("/nonexistent-home"),
+            cloud: Vec::new(),
+        };
+        let signals = crate::search::Signals {
+            opened: &opened,
+            recent: &recent,
+            places: &places,
+            now: 0,
+        };
+        let found = crate::search::search(&index, "f17", 5, &signals);
+        assert!(!found.is_empty());
+        drop(index);
+
+        let into = Mutex::new(FileIndex::default());
+        let listed = FileIndex::walk_one_into(tmp.path(), &rules, &into, &|| false, &mut || {});
+        assert!(listed);
+        assert!(
+            into.lock().unwrap().len() < WALK_BATCH * 3 + 1,
+            "stopped early"
+        );
+
+        let gone = tmp.path().join("gone");
+        let into = Mutex::new(FileIndex::default());
+        assert!(!FileIndex::walk_one_into(
+            &gone,
+            &rules,
+            &into,
+            &|| true,
+            &mut || {}
+        ));
+        assert!(into.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn hidden_true_includes_dot_entries() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], true));
         let p = paths(&idx);
@@ -887,7 +1203,7 @@ mod tests {
 
     #[test]
     fn exclude_by_path_and_by_glob() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("games/doom.wad"));
         touch(&tmp.path().join("disk.iso"));
         touch(&tmp.path().join("keep/x.iso"));
@@ -904,7 +1220,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlinks_listed_not_followed() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         touch(&tmp.path().join("real/inner.txt"));
         std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
         let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
@@ -918,7 +1234,7 @@ mod tests {
 
     #[test]
     fn upsert_and_remove_subtree() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -971,7 +1287,7 @@ mod tests {
 
     #[test]
     fn folders_follow_the_index() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let mut idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
         let all: BTreeSet<PathBuf> = idx.folders().map(Path::to_path_buf).collect();
@@ -1007,7 +1323,7 @@ mod tests {
 
     #[test]
     fn snapshot_round_trips_and_refuses_another_coverage_or_damage() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         touch(&tmp.path().join("Отчёт.pdf"));
         let rules = rules_for(tmp.path(), &[], false);
@@ -1018,7 +1334,7 @@ mod tests {
         idx.upsert(&tmp.path().join("proj/src/lib.rs"), &rules);
 
         let bytes = idx.to_snapshot(7);
-        let back = FileIndex::from_snapshot(&bytes, 7).expect("read back");
+        let back = FileIndex::from_snapshot(&bytes, 7, &rules).expect("read back");
         assert_eq!(paths(&back), paths(&idx));
         assert_eq!(back.len(), idx.len());
         assert_eq!(back.scripts(), idx.scripts());
@@ -1026,19 +1342,19 @@ mod tests {
         assert!(back.text_keys(report).is_some(), "match keys are filled");
 
         assert!(
-            FileIndex::from_snapshot(&bytes, 8).is_none(),
+            FileIndex::from_snapshot(&bytes, 8, &rules).is_none(),
             "another coverage"
         );
-        assert!(FileIndex::from_snapshot(&bytes[..bytes.len() - 1], 7).is_none());
-        assert!(FileIndex::from_snapshot(b"junk", 7).is_none());
+        assert!(FileIndex::from_snapshot(&bytes[..bytes.len() - 1], 7, &rules).is_none());
+        assert!(FileIndex::from_snapshot(b"junk", 7, &rules).is_none());
         let mut longer = bytes.clone();
         longer.push(0);
-        assert!(FileIndex::from_snapshot(&longer, 7).is_none());
+        assert!(FileIndex::from_snapshot(&longer, 7, &rules).is_none());
     }
 
     #[test]
     fn upsert_respects_gitignore() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -1066,7 +1382,7 @@ mod tests {
 
     #[test]
     fn gitignore_off_shows_ignored_files_but_not_builtin_names_or_dot_ignore() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         tree(tmp.path());
         fs::write(tmp.path().join("proj/.ignore"), "skip/\n").unwrap();
         touch(&tmp.path().join("proj/skip/s.txt"));
@@ -1099,7 +1415,7 @@ mod tests {
 
     #[test]
     fn gitignore_outside_a_repository_is_ignored() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let notes = tmp.path().join("notes");
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join(".gitignore"), "*\n").unwrap();
@@ -1121,7 +1437,7 @@ mod tests {
 
     #[test]
     fn gitignore_above_a_repository_applies_neither_inside_nor_outside_it() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let outer = tmp.path().join("outer");
         fs::create_dir_all(outer.join("repo/.git")).unwrap();
         fs::write(outer.join(".gitignore"), "*.log\n").unwrap();
@@ -1137,7 +1453,7 @@ mod tests {
 
     #[test]
     fn dot_ignore_applies_everywhere() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let plain = tmp.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
         fs::write(plain.join(".ignore"), "*.tmp\n").unwrap();
@@ -1154,7 +1470,7 @@ mod tests {
 
     #[test]
     fn upsert_under_a_nested_hidden_root() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let nested = tmp.path().join(".config/foo");
         touch(&nested.join("old.txt"));
         touch(&tmp.path().join("a.txt"));
@@ -1167,6 +1483,7 @@ mod tests {
             hidden: false,
             gitignore: true,
             global_ignore: false,
+            cloud: Vec::new(),
         };
         let rules = Rules::new(&c, Path::new("/nonexistent-home"));
         let mut idx = FileIndex::walk(&rules);
@@ -1183,7 +1500,7 @@ mod tests {
 
     #[test]
     fn upsert_many_in_one_folder_is_fast() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let dir = tmp.path().join("big");
         fs::create_dir_all(&dir).unwrap();
         for i in 0..20_000 {
@@ -1207,7 +1524,7 @@ mod tests {
 
     #[test]
     fn upsert_of_a_missing_root_adds_only_the_root() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
         let root = tmp.path().join("later");
         let rules = rules_for(&root, &[], false);
         let mut idx = FileIndex::walk(&rules);
@@ -1219,12 +1536,278 @@ mod tests {
 
     #[test]
     fn upsert_outside_roots_is_ignored() {
-        let tmp = TempDir::new().unwrap();
-        let other = TempDir::new().unwrap();
+        let tmp = crate::tempdir();
+        let other = crate::tempdir();
         touch(&other.path().join("f.txt"));
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
         idx.upsert(&other.path().join("f.txt"), &rules);
         assert_eq!(idx.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_is_indexed_without_contents() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a/Foo.app/Contents/x"));
+        touch(&tmp.path().join("a/Notes.rtfd/TXT.rtf"));
+        touch(&tmp.path().join("a/v1.2/y"));
+        let idx = FileIndex::walk(&rules_for(tmp.path(), &[], false));
+        assert_eq!(
+            paths(&idx),
+            set(
+                tmp.path(),
+                &["a", "a/Foo.app", "a/Notes.rtfd", "a/v1.2", "a/v1.2/y"]
+            )
+        );
+        // Still a folder in the index (its icon is its own); shown as a file elsewhere.
+        let app = idx.id_of(&tmp.path().join("a/Foo.app")).unwrap();
+        assert!(idx.entry(app).is_dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_created_after_walk_has_no_children() {
+        let tmp = crate::tempdir();
+        fs::create_dir_all(tmp.path().join("a")).unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut idx = FileIndex::walk(&rules);
+        touch(&tmp.path().join("a/Foo.app/Contents/x"));
+        idx.upsert(&tmp.path().join("a/Foo.app"), &rules);
+        idx.upsert(&tmp.path().join("a/Foo.app/Contents/x"), &rules);
+        assert_eq!(paths(&idx), set(tmp.path(), &["a", "a/Foo.app"]));
+    }
+
+    #[test]
+    fn old_snapshot_version_is_refused() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut bytes = FileIndex::walk(&rules).to_snapshot(7);
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
+        // Version 1 had no dataless flags and could hold the insides of packages.
+        bytes[SNAPSHOT_MAGIC.len()..SNAPSHOT_MAGIC.len() + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
+        // Version 2 had no size, creation time or kind: a hand-built one is refused too.
+        let mut v2 = Vec::new();
+        v2.extend_from_slice(SNAPSHOT_MAGIC);
+        v2.extend_from_slice(&2u32.to_le_bytes());
+        v2.extend_from_slice(&7u64.to_le_bytes());
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.extend_from_slice(&NO_PARENT.to_le_bytes());
+        v2.push(1);
+        v2.extend_from_slice(&0i64.to_le_bytes());
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.push(b'/');
+        assert!(FileIndex::from_snapshot(&v2, 7, &rules).is_none());
+    }
+
+    #[test]
+    fn entry_stays_small() {
+        // Grows with every field; a bigger entry costs memory per indexed file.
+        assert!(std::mem::size_of::<Entry>() <= 72);
+    }
+
+    #[test]
+    fn snapshot_cut_inside_the_new_fields_is_refused() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let bytes = FileIndex::walk(&rules).to_snapshot(7);
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_some());
+        // Every cut, the ones inside size, created and kind of the last entry included.
+        for cut in 0..bytes.len() {
+            assert!(
+                FileIndex::from_snapshot(&bytes[..cut], 7, &rules).is_none(),
+                "{cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_kind_must_agree_with_is_dir() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("a.txt"));
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let mut bytes = idx.to_snapshot(7);
+        // The last entry is the file; its kind byte sits before the name length and name.
+        let kind_at = bytes.len() - "a.txt".len() - 4 - 1;
+        assert_eq!(bytes[kind_at], FileKind::TextCode as u8);
+        bytes[kind_at] = FileKind::Folder as u8;
+        assert!(FileIndex::from_snapshot(&bytes, 7, &rules).is_none());
+    }
+
+    #[test]
+    fn walk_records_size_created_and_kind() {
+        let tmp = crate::tempdir();
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hello").unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let file = idx.entry(idx.id_of(&tmp.path().join("a.txt")).unwrap());
+        assert_eq!((file.size, file.kind), (5, FileKind::TextCode));
+        #[cfg(target_os = "macos")]
+        assert!(file.created.is_some());
+        let dir = idx.entry(idx.id_of(&tmp.path().join("d")).unwrap());
+        assert_eq!((dir.size, dir.kind), (0, FileKind::Folder));
+    }
+
+    #[test]
+    fn snapshot_v3_round_trips_size_created_kind() {
+        let tmp = crate::tempdir();
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        fs::write(tmp.path().join("d/a.pdf"), b"12345678").unwrap();
+        let rules = rules_for(tmp.path(), &[], false);
+        let idx = FileIndex::walk(&rules);
+        let back = FileIndex::from_snapshot(&idx.to_snapshot(7), 7, &rules).unwrap();
+        for name in ["d", "d/a.pdf"] {
+            let p = tmp.path().join(name);
+            let (a, b) = (
+                idx.entry(idx.id_of(&p).unwrap()),
+                back.entry(back.id_of(&p).unwrap()),
+            );
+            assert_eq!(
+                (a.size, a.created, a.kind),
+                (b.size, b.created, b.kind),
+                "{name}"
+            );
+        }
+        let pdf = back.entry(back.id_of(&tmp.path().join("d/a.pdf")).unwrap());
+        assert_eq!((pdf.size, pdf.kind), (8, FileKind::Pdf));
+    }
+
+    #[test]
+    fn cloud_flag_is_kept_by_the_snapshot_and_refreshed_by_upsert() {
+        let tmp = crate::tempdir();
+        let (a, b) = (tmp.path().join("d/a.txt"), tmp.path().join("d/b.txt"));
+        touch(&a);
+        touch(&b);
+        let rules = rules_for(tmp.path(), &[], false);
+        let mut idx = FileIndex::walk(&rules);
+        let cloud = |idx: &FileIndex, p: &Path| idx.entry(idx.id_of(p).unwrap()).cloud;
+        assert!(!cloud(&idx, &a));
+        idx.set_cloud(&a);
+        let back = FileIndex::from_snapshot(&idx.to_snapshot(7), 7, &rules).unwrap();
+        assert!(cloud(&back, &a));
+        assert!(!cloud(&back, &b));
+        assert!(
+            back.entry(back.id_of(&tmp.path().join("d")).unwrap())
+                .is_dir
+        );
+        // A look at the file itself finds it on this Mac.
+        idx.upsert(&a, &rules);
+        assert!(!cloud(&idx, &a));
+    }
+
+    #[test]
+    fn root_inside_another_root_is_indexed_once() {
+        let tmp = crate::tempdir();
+        touch(&tmp.path().join("docs/sub/a.txt"));
+        touch(&tmp.path().join("b.txt"));
+        let c = Coverage {
+            roots: vec!["~".into(), "~/docs".into()],
+            global_ignore: false,
+            ..Coverage::default()
+        };
+        let idx = FileIndex::walk(&Rules::new(&c, tmp.path()));
+        let all: Vec<PathBuf> = idx.ids().map(|id| idx.path(id)).collect();
+        for rel in ["docs", "docs/sub", "docs/sub/a.txt", "b.txt"] {
+            let path = tmp.path().join(rel);
+            assert_eq!(all.iter().filter(|p| **p == path).count(), 1, "{rel}");
+        }
+        assert_eq!(all.len(), 5);
+    }
+
+    /// A home folder with iCloud Drive in its Library, and the cloud root of it.
+    fn home_with_icloud(home: &Path) -> CloudRoot {
+        let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+        touch(&drive.join("a.txt"));
+        touch(&home.join("Library/Caches/b"));
+        touch(&home.join("Library/Mobile Documents/iCloud~other/Documents/c"));
+        touch(&home.join("docs/d.txt"));
+        CloudRoot {
+            path: drive,
+            shown: "iCloud Drive".into(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_roots_index_icloud_once_and_no_other_library() {
+        let tmp = crate::tempdir();
+        let home = tmp.path();
+        let drive = home_with_icloud(home);
+        let c = Coverage {
+            global_ignore: false,
+            cloud: vec![drive.clone()],
+            ..Coverage::default()
+        };
+        let idx = FileIndex::walk(&Rules::new(&c, home));
+        let all: Vec<PathBuf> = idx.ids().map(|id| idx.path(id)).collect();
+        let a = drive.path.join("a.txt");
+        assert_eq!(all.iter().filter(|p| **p == a).count(), 1);
+        assert!(all.contains(&home.join("docs/d.txt")));
+        let library: Vec<&PathBuf> = all
+            .iter()
+            .filter(|p| p.starts_with(home.join("Library")))
+            .collect();
+        assert_eq!(library, [&drive.path, &a]);
+
+        // The live path: the same rules on a change.
+        let rules = Rules::new(&c, home);
+        let mut idx = idx;
+        let new = drive.path.join("new.txt");
+        touch(&new);
+        idx.upsert(&new, &rules);
+        assert!(idx.id_of(&new).is_some());
+        let cache = home.join("Library/Caches/c");
+        touch(&cache);
+        idx.upsert(&cache, &rules);
+        assert!(idx.id_of(&cache).is_none());
+    }
+
+    #[test]
+    fn cloud_root_is_titled_and_matched_by_its_shown_name() {
+        use crate::search::{Signals, search};
+        let tmp = crate::tempdir();
+        let drive = home_with_icloud(tmp.path());
+        let c = Coverage {
+            roots: Vec::new(),
+            global_ignore: false,
+            cloud: vec![drive.clone()],
+            ..Coverage::default()
+        };
+        let rules = Rules::new(&c, tmp.path());
+        let (opened, recent) = (HashMap::new(), std::collections::HashSet::new());
+        let places = crate::names::Places {
+            home: tmp.path().to_path_buf(),
+            cloud: rules.cloud().to_vec(),
+        };
+        let signals = Signals {
+            opened: &opened,
+            recent: &recent,
+            places: &places,
+            now: 0,
+        };
+        let check = |idx: &FileIndex| {
+            let id = idx.id_of(&drive.path).expect("the root is indexed");
+            assert_eq!(idx.entry(id).name, "iCloud Drive");
+            assert_eq!(idx.path(id), drive.path);
+            let found = search(idx, "icloud", 10, &signals);
+            assert_eq!(found.first().map(|f| f.id), Some(id));
+            // Below it, paths and names are the folder's own.
+            let a = idx.id_of(&drive.path.join("a.txt")).unwrap();
+            assert_eq!(idx.entry(a).name, "a.txt");
+        };
+        let mut idx = FileIndex::walk(&rules);
+        check(&idx);
+        let snapshot = idx.to_snapshot(7);
+        check(&FileIndex::from_snapshot(&snapshot, 7, &rules).unwrap());
+        // A root that appears after the walk is titled too.
+        idx.remove(&drive.path);
+        assert!(idx.id_of(&drive.path).is_none());
+        idx.upsert(&drive.path, &rules);
+        check(&idx);
     }
 }

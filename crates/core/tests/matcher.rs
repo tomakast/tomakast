@@ -235,3 +235,25 @@ fn score_text_2000_rows_under_5ms() {
         assert!(median.as_millis() < 5, "query {q:?} median {median:?}");
     }
 }
+
+#[test]
+fn skeletons_are_given_group_by_group() {
+    let read = |text: &str| -> Vec<String> {
+        TextKeys::new(text)
+            .skeletons()
+            .map(|s| s.chars().collect())
+            .collect()
+    };
+    let with_alts = |text: &str| {
+        let mut all = vec![tomakast_core::skeleton(text)];
+        all.extend(tomakast_core::skeleton_alts(text));
+        all
+    };
+    assert!(read("2024").is_empty());
+    assert_eq!(read("Отчёт"), with_alts("Отчёт"));
+    assert_eq!(read("Отчёт").len(), 2, "ё has a second spelling");
+    // One group per script, of the words in it.
+    let mut groups = with_alts("report");
+    groups.extend(with_alts("Отчёт"));
+    assert_eq!(read("Отчёт report"), groups);
+}

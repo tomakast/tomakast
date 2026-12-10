@@ -87,6 +87,15 @@ impl TextKeys {
     pub fn scripts(&self) -> Scripts {
         self.scripts
     }
+
+    /// Every skeleton of the text with its alternates, group by group: what a query's
+    /// skeleton is matched against. None for a text with no letters.
+    pub fn skeletons(&self) -> impl Iterator<Item = Utf32Str<'_>> {
+        self.groups
+            .iter()
+            .flat_map(|g| std::iter::once(&g.skeleton).chain(&g.alts))
+            .map(|s| s.slice(..))
+    }
 }
 
 /// [`TextKeys`] for an item's title and each of its keywords, in order.

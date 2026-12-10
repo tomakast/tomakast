@@ -69,6 +69,7 @@ pub fn rows(found: &[(Item, AppEntry)]) -> Vec<ListRow> {
             accessories: Vec::new(),
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![Action {
                 id: "open".to_string(),
                 title: "Open".to_string(),
@@ -93,6 +94,7 @@ pub fn view(file: &Path, rows: Vec<ListRow>) -> ListView {
         layout: ListLayout::Rows,
         footer_action: None,
         busy: false,
+        filters: Vec::new(),
     }
 }
 

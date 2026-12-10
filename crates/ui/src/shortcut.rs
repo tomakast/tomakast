@@ -3,7 +3,8 @@
 //!
 //! The core refuses shortcuts that take the keys the user types and
 //! navigates with (Ruling J). A valid one may still be a key the launcher
-//! binds on this platform (Cmd+K on macOS is Super+K) or a text-editing key
+//! binds on this platform (Cmd+K on macOS is Super+K; the preview's Cmd+Y,
+//! Ctrl+Y elsewhere, is the launcher's too) or a text-editing key
 //! of the kit's inputs (Ctrl+E, Ctrl+Shift+Z); such a shortcut, and one that
 //! is invalid after all, is ignored: it runs nothing and shows no chips, and
 //! the action is reached through the action panel.
@@ -93,11 +94,12 @@ const TEXT_EDITING_KEYS: &[&str] = &[
 ];
 
 /// The keys a shortcut may not take: the launcher's bindings (see
-/// [`crate::init`]), the form's Tab and Shift+Tab, and the kit's
+/// [`crate::init`]), the preview key, the form's Tab and Shift+Tab, and the kit's
 /// text-editing keys.
 pub(crate) fn launcher_keys() -> impl Iterator<Item = &'static str> {
     crate::LAUNCHER_KEYS
         .into_iter()
+        .chain(crate::PREVIEW_KEYS.iter().copied())
         .chain(crate::FORM_FOCUS_KEYS)
         .chain(TEXT_EDITING_KEYS.iter().copied())
 }
@@ -244,6 +246,30 @@ pub(crate) fn chips(hotkey: &Hotkey) -> Vec<String> {
     chips
 }
 
+/// `hotkey` as assistive technology names a shortcut (`aria-keyshortcuts`): `Meta+2`,
+/// `Control+Shift+C`. A leader is named `Leader`.
+pub(crate) fn aria_keys(hotkey: &Hotkey) -> String {
+    let names: [(Mods, &str); 5] = [
+        (Mods::LEADER, "Leader"),
+        (Mods::CTRL, "Control"),
+        (Mods::ALT, "Alt"),
+        (Mods::SHIFT, "Shift"),
+        (Mods::SUPER, "Meta"),
+    ];
+    let mut parts: Vec<String> = names
+        .iter()
+        .filter(|(flag, _)| hotkey.mods.contains(*flag))
+        .map(|(_, name)| name.to_string())
+        .collect();
+    if !hotkey.is_modifiers_only() {
+        parts.push(match hotkey.key.as_str() {
+            "enter" => "Enter".into(),
+            key => key_label(key),
+        });
+    }
+    parts.join("+")
+}
+
 /// `c` -> `C`, `f2` -> `F2`, `pageup` -> `Page Up`; `enter` -> `↵`, as the Enter hints draw it.
 fn key_label(key: &str) -> String {
     if key == "enter" {
@@ -334,6 +360,21 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_preview_key_is_not_usable() {
+        let preview = if cfg!(target_os = "macos") {
+            "super+y"
+        } else {
+            "ctrl+y"
+        };
+        assert!(collides(
+            &hotkey(preview),
+            crate::PREVIEW_KEYS.iter().copied()
+        ));
+        assert_eq!(usable(&with_shortcut(preview)), None);
+    }
+
     #[test]
     fn file_search_shortcuts_are_usable() {
         // Show in File Manager, Copy Path, Open With… and the grid toggle of the files module.
@@ -366,6 +407,13 @@ mod tests {
         assert_eq!(find(&actions, &press("alt-f2")).map(|a| &*a.id), Some("b"));
         assert_eq!(find(&actions, &press("ctrl-c")), None);
         assert_eq!(find(&actions, &press("ctrl-alt-shift-c")), None);
+    }
+
+    #[test]
+    fn aria_keys_use_the_aria_names() {
+        assert_eq!(aria_keys(&hotkey("shift+ctrl+c")), "Control+Shift+C");
+        assert_eq!(aria_keys(&hotkey("super+2")), "Meta+2");
+        assert_eq!(aria_keys(&hotkey("ctrl+enter")), "Control+Enter");
     }
 
     #[test]

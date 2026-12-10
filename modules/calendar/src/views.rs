@@ -306,6 +306,7 @@ pub fn event_view(o: &Occurrence, tz: Tz) -> DetailView {
 
 fn list(id: &str, title: &str, placeholder: &str, rows: Vec<ListRow>, detail: bool) -> ListView {
     ListView {
+        filters: Vec::new(),
         id: ViewId(id.into()),
         title: title.into(),
         placeholder: placeholder.into(),
@@ -330,6 +331,7 @@ fn plain_row(id: &str, title: &str, subtitle: Option<&str>, actions: Vec<Action>
         accessories: Vec::new(),
         detail_markdown: None,
         detail_fields: Vec::new(),
+        aspect: None,
         actions,
     }
 }
@@ -368,6 +370,7 @@ pub fn schedule_view(state: &State) -> ListView {
                 accessories,
                 detail_markdown: Some(detail_markdown(o)),
                 detail_fields: detail_fields(o, env.tz),
+                aspect: None,
                 actions,
             });
         }
@@ -450,6 +453,7 @@ pub fn calendars_view(state: &State) -> ListView {
             accessories: vec![accessory],
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![toggle, action("remove", "Remove"), refresh_action()],
         });
     }
@@ -469,6 +473,7 @@ pub fn calendars_view(state: &State) -> ListView {
             accessories: Vec::new(),
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![toggle],
         });
     }

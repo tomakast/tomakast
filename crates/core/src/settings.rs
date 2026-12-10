@@ -449,16 +449,34 @@ pub struct FilesSettings {
     /// Inside git repositories, leave out what `.gitignore` files, `.git/info/exclude` and the
     /// global gitignore list.
     pub gitignore: bool,
+    /// macOS: the launcher's own preview of files (as on Linux) instead of Quick Look.
+    pub builtin_preview: bool,
 }
+
+/// The `[files] roots` entry of iCloud Drive: with it, the index walks iCloud Drive and the
+/// apps' iCloud folders in it (macOS only).
+pub const ICLOUD_DRIVE_ROOT: &str = "~/Library/Mobile Documents/com~apple~CloudDocs";
+
+/// `[files] roots` by default, as TOML: the home folder, and iCloud Drive on macOS.
+pub const DEFAULT_ROOTS_TOML: &str = if cfg!(target_os = "macos") {
+    "[\"~\", \"~/Library/Mobile Documents/com~apple~CloudDocs\"]"
+} else {
+    "[\"~\"]"
+};
 
 impl Default for FilesSettings {
     fn default() -> FilesSettings {
+        let mut roots = vec!["~".to_string()];
+        if cfg!(target_os = "macos") {
+            roots.push(ICLOUD_DRIVE_ROOT.to_string());
+        }
         FilesSettings {
             in_root: true,
-            roots: vec!["~".into()],
+            roots,
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
+            builtin_preview: false,
         }
     }
 }
@@ -508,6 +526,19 @@ pub fn parse_next_event(s: &str) -> Option<Option<u32>> {
         "2h" => Some(Some(120)),
         "4h" => Some(Some(240)),
         _ => None,
+    }
+}
+
+impl FilesSettings {
+    /// Whether `entry` of [`exclude`](Self::exclude) is a path, left out with everything
+    /// under it: one from `~` or `/` (on Windows also `C:`). Anything else is a name pattern
+    /// (a glob), matched against each name wherever it is.
+    pub fn is_path_entry(entry: &str) -> bool {
+        if entry.starts_with('~') || entry.starts_with('/') {
+            return true;
+        }
+        let b = entry.as_bytes();
+        cfg!(windows) && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
     }
 }
 
@@ -639,6 +670,20 @@ impl Settings {
                 (["appearance", "mono_size"], toml::Value::Integer(n)) => {
                     settings.text.mono_size = u8::try_from(n).expect("a valid value is 8 to 32");
                 }
+                (["files", "in_root"], toml::Value::Boolean(on)) => settings.files.in_root = on,
+                (["files", "builtin_preview"], toml::Value::Boolean(on)) => {
+                    settings.files.builtin_preview = on;
+                }
+                (["files", "hidden"], toml::Value::Boolean(on)) => settings.files.hidden = on,
+                (["files", "gitignore"], toml::Value::Boolean(on)) => {
+                    settings.files.gitignore = on;
+                }
+                (["files", "roots"], toml::Value::Array(list)) => {
+                    settings.files.roots = strings(list).expect("a valid value is strings only");
+                }
+                (["files", "exclude"], toml::Value::Array(list)) => {
+                    settings.files.exclude = strings(list).expect("a valid value is strings only");
+                }
                 (path, value) => unreachable!("schema key {path:?} = {value} has no field"),
             }
         }
@@ -660,7 +705,6 @@ impl Settings {
             }
         };
         settings.home = home_entries(file.remove("home"));
-        settings.files = files_settings(file.remove("files"));
         calendar_lists(&mut settings.calendar, file.remove("calendar"));
         Ok(settings)
     }
@@ -744,6 +788,7 @@ fn expected(kind: &ValueKind) -> &'static str {
         ValueKind::Choice(_) => "one of the choices",
         ValueKind::Hotkey => "a hotkey",
         ValueKind::Leader => "a leader key",
+        ValueKind::Strings => "an array of strings",
     }
 }
 
@@ -941,42 +986,6 @@ fn parse_home_entry(mut table: toml::Table) -> Option<HomeEntry> {
         size,
         params: params(pairs),
     })
-}
-
-/// The `[files]` table. Like `[location]`, a value of the wrong type is skipped with a warning
-/// (that key keeps its default, the others are read); so is a `[files]` that is not a table.
-fn files_settings(raw: Option<toml::Value>) -> FilesSettings {
-    let mut settings = FilesSettings::default();
-    let table = match raw {
-        None => return settings,
-        Some(toml::Value::Table(table)) => table,
-        Some(other) => {
-            let kind = other.type_str();
-            tracing::warn!(kind, "ignoring [files]: not a table");
-            return settings;
-        }
-    };
-    for (key, value) in table {
-        match (key.as_str(), value) {
-            ("in_root", toml::Value::Boolean(on)) => settings.in_root = on,
-            ("hidden", toml::Value::Boolean(on)) => settings.hidden = on,
-            ("gitignore", toml::Value::Boolean(on)) => settings.gitignore = on,
-            ("roots", toml::Value::Array(list)) => match strings(list) {
-                Some(list) => settings.roots = list,
-                None => tracing::warn!("ignoring files.roots: not an array of strings"),
-            },
-            ("exclude", toml::Value::Array(list)) => match strings(list) {
-                Some(list) => settings.exclude = list,
-                None => tracing::warn!("ignoring files.exclude: not an array of strings"),
-            },
-            (key @ ("in_root" | "hidden" | "gitignore" | "roots" | "exclude"), value) => {
-                let kind = value.type_str();
-                tracing::warn!(key, kind, "ignoring [files] entry: wrong type");
-            }
-            (key, _) => tracing::warn!(key, "ignoring unknown [files] key"),
-        }
-    }
-    settings
 }
 
 /// The array keys of `[calendar]`; `next_event` is read with the schema's keys. A value of the

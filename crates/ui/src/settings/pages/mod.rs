@@ -1,12 +1,13 @@
 //! The pages of the settings window, built from the schema, the file and the plugin catalog
 //! (the window keeps them until those change): General, Launcher, Appearance, Location,
-//! Calendar, Hotkeys, Home (shown as Widgets), About, then (after a gap in the sidebar) the
-//! Plugins page, one page per installed plugin in name order and one per `[plugins.<id>]`
+//! Calendar, Hotkeys, Home (shown as Widgets), Files, About, then (after a gap in the sidebar)
+//! the Plugins page, one page per installed plugin in name order and one per `[plugins.<id>]`
 //! table of a plugin that is not installed, by id.
 
 mod about;
 mod appearance;
 mod calendar;
+mod files;
 mod general;
 mod home;
 mod hotkeys;
@@ -26,6 +27,9 @@ use tomakast_core::PluginCatalog;
 use tomakast_core::hotkeys::{HotkeyState, HotkeyTarget};
 use tomakast_core::settings_schema::unrecognized;
 
+pub(crate) use files::{
+    EXCLUDE, PATTERN_ERROR, default_list, list as files_list, pattern_error, written_folder,
+};
 pub(crate) use home::size_lists;
 pub(crate) use plugins::{command_hotkey, pick_file_value, pick_list, unset_text, value_text};
 
@@ -52,6 +56,7 @@ pub(crate) fn page_keys(
         SettingsPage::Calendar,
         SettingsPage::Hotkeys,
         SettingsPage::Home,
+        SettingsPage::Files,
         SettingsPage::About,
     ];
     if !catalog_known {
@@ -99,6 +104,7 @@ pub(crate) fn build(
             SettingsPage::Hotkeys => hotkeys::page(view, this),
             SettingsPage::About => about::page(&palette),
             SettingsPage::Home => home::page(view, this, &palette),
+            SettingsPage::Files => files::page(view, this, &palette),
             SettingsPage::Plugins => plugins::list_page(view, this, &palette, cx),
             SettingsPage::Plugin(id) => match view.catalog.plugins.iter().find(|p| p.id == *id) {
                 Some(plugin) => plugins::plugin_page(view, this, plugin, &palette),

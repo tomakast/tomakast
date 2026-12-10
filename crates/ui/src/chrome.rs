@@ -277,7 +277,7 @@ pub(crate) fn header(
             .aria_label("Back")
             .test_support()
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.pop_view(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
             .child(key_chip("←", &palette))
     });
     // A pushed view's title bar is chrome; the root's header is the search field.
@@ -338,6 +338,14 @@ pub(crate) fn header_input(
         .into_any_element()
 }
 
+/// An action of the footer after the primary one: its title and key chips.
+pub(crate) struct Hint<'a> {
+    /// The hint's element id.
+    pub id: &'static str,
+    pub title: &'a str,
+    pub keys: &'a [String],
+}
+
 /// The footer, with a divider above: `left` on the left; on the right the
 /// primary action with `↵`, then "Actions" with the
 /// shortcut chips while the selection has a panel to open (`actions`).
@@ -345,14 +353,14 @@ pub(crate) fn header_input(
 /// without either only the left side shows.
 /// `primary_keys`: the chips of the key that runs the primary action, `↵` when empty (a
 /// pad's first action runs on Ctrl+Enter, Enter types a newline there).
-/// `extra`: another action's title and key chips (a list's `footer_action`), shown after
-/// the primary one. The hints are set apart by space alone.
+/// `hints`: other actions with their key chips (the preview, a list's `footer_action`),
+/// shown after the primary one, in order. The hints are set apart by space alone.
 pub(crate) fn footer(
     left: FooterLeft,
     toasts: &Entity<ToastBar>,
     primary: Option<&str>,
     primary_keys: &[String],
-    extra: Option<(&str, &[String])>,
+    hints: &[Hint],
     actions: bool,
     palette: &Palette,
 ) -> AnyElement {
@@ -392,16 +400,16 @@ pub(crate) fn footer(
                 .children(chips.iter().map(|chip| key_chip(chip, palette)))
                 .into_any_element()
         });
-        let extra = extra.map(|(title, chips)| {
+        let hints = hints.iter().map(|hint| {
             div()
-                .id("footer-extra")
-                .aria_label(format!("{} {title}", chips.join("+")))
+                .id(hint.id)
+                .aria_label(format!("{} {}", hint.keys.join("+"), hint.title))
                 .test_support()
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(title.to_string())
-                .children(chips.iter().map(|chip| key_chip(chip, palette)))
+                .child(hint.title.to_string())
+                .children(hint.keys.iter().map(|chip| key_chip(chip, palette)))
                 .into_any_element()
         });
         let actions = actions.then(|| {
@@ -425,7 +433,7 @@ pub(crate) fn footer(
             .text_size(theme::text(theme::SMALL_TEXT_SIZE))
             .text_color(palette.muted)
             .children(primary)
-            .children(extra)
+            .children(hints)
             .children(actions)
     });
     div()

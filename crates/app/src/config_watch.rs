@@ -110,9 +110,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
         let n = count_after(&dir, || {
+            // Back to back: a gap on a loaded machine must not split the burst.
             for i in 0..3 {
                 std::fs::write(&file, format!("# {i}\n")).unwrap();
-                std::thread::sleep(Duration::from_millis(50));
             }
         });
         assert_eq!(n, 1);

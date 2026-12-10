@@ -54,6 +54,15 @@ pub(crate) const SWATCH_RADIUS_FRACTION: f32 = 0.2;
 pub(crate) const EMOJI_GLYPH_FRACTION: f32 = 0.8;
 /// Size of a bundled (Lucide) glyph, as a fraction of its icon square.
 pub(crate) const GLYPH_FRACTION: f32 = 0.8;
+/// Size of the cloud mark of a file not downloaded, as a fraction of its icon square.
+pub(crate) const CLOUD_MARK_FRACTION: f32 = 0.4;
+/// The cloud mark's halo, over pictures and icons alike: the glyph again in black under the
+/// white one, [`CLOUD_HALO_OFFSET`] points out in each of eight directions and
+/// [`CLOUD_SHADOW_OFFSET`] points down, each copy at [`CLOUD_HALO_OPACITY`]. Together they edge the white glyph,
+/// darkest along it, so it reads on a white picture too, without a disc behind it.
+pub(crate) const CLOUD_HALO_OFFSET: f32 = 0.75;
+pub(crate) const CLOUD_SHADOW_OFFSET: f32 = 1.;
+pub(crate) const CLOUD_HALO_OPACITY: f32 = 0.25;
 /// Font size of a monogram's letter, as a fraction of its square.
 pub(crate) const MONOGRAM_LETTER_FRACTION: f32 = 0.55;
 /// Height of a section label.
@@ -123,8 +132,15 @@ pub(crate) const UNDO_TOAST_TTL: Duration = Duration::from_secs(5);
 pub(crate) const DETAIL_WIDTH: f32 = 280.;
 /// Size of a grid tile's image; an emoji or swatch tile image too.
 pub(crate) const IMAGE_SIZE: f32 = 64.;
-/// Height of a grid tile.
-pub(crate) const TILE_HEIGHT: f32 = 104.;
+/// Height of a grid tile: its padding, image, [`TILE_CAPTION_GAP`] and caption line.
+pub(crate) const TILE_HEIGHT: f32 = 108.;
+/// Space between a grid tile's image and its caption: room for the selected image's growth
+/// and its ring (2.56 + 4 pt), clear of the caption.
+pub(crate) const TILE_CAPTION_GAP: f32 = 8.;
+const _: () = assert!(
+    IMAGE_SIZE * (SELECTED_TILE_SCALE - 1.) / 2. + SELECTED_RING_GAP + SELECTED_RING_WIDTH
+        <= TILE_CAPTION_GAP
+);
 /// Width of the scratchpad's annotation column, as a fraction of the view.
 pub(crate) const COLUMN_WIDTH: f32 = 0.3;
 /// Where the kit's multi-line editor (medium size) starts its text inside its
@@ -324,6 +340,46 @@ pub(crate) const FRAME_BUTTON_GAP: f32 = 8.;
 pub(crate) const FRAME_GLYPH_SIZE: f32 = 14.;
 /// Fill of a hovered Windows 11-style close button.
 pub(crate) const WINDOWS_CLOSE_HOVER: u32 = 0xc42b1c;
+
+/// Height a Rows row aims for, in points; full rows stretch a little around it.
+pub(crate) const ROWS_TARGET_HEIGHT: f32 = 120.;
+/// Space between tiles of the Rows and Columns layouts, both ways.
+pub(crate) const TILES_GAP: f32 = 4.;
+/// Corner radius of a tile's picture in the Rows and Columns layouts.
+pub(crate) const TILE_IMAGE_RADIUS: f32 = 6.;
+/// How much larger the selected tile of Rows and Columns, and the selected picture of a
+/// grid, is drawn, about its centre; the placement and the arrows keep its own size.
+pub(crate) const SELECTED_TILE_SCALE: f32 = 1.08;
+/// The shadow under the selected tile or picture, so that a white picture stands apart from
+/// the panel: its downward offset, blur and opacity of black.
+pub(crate) const SELECTED_TILE_SHADOW: (f32, f32, f32) = (2., 10., 0.35);
+
+/// The ring around the selected picture (Rows, Columns, a grid's thumbnail), in the text
+/// colour, and the gap between it and the picture, which keeps a light ring from running
+/// into a light picture: their widths, outside the picture. In Rows and Columns the gap is
+/// the fill of a card under the whole selected tile, which lies over its neighbours, so it is
+/// the panel's colour made opaque (the panel itself is translucent over the blurred desktop):
+/// it must hide them, also through the tile's translucent fill or a thumbnail's transparent
+/// parts. In a grid nothing is next to the picture, and the gap is clear.
+pub(crate) const SELECTED_RING_WIDTH: f32 = 2.;
+pub(crate) const SELECTED_RING_GAP: f32 = 2.;
+/// How far a selected tile of Rows and Columns grows past each side at most: what the area's
+/// padding leaves for it outside its ring, so that the ring of a tile at the edge is never
+/// cut (a wide tile would otherwise grow past it).
+pub(crate) const SELECTED_TILE_MAX_GROWTH: f32 =
+    VIEW_PADDING - SELECTED_RING_GAP - SELECTED_RING_WIDTH;
+const _: () = assert!(SELECTED_TILE_MAX_GROWTH > 0.);
+
+/// How long the selected tile takes to grow, and the one it leaves to shrink back (eased
+/// out); none when the desktop asks for reduced motion.
+pub(crate) const SELECTED_TILE_GROW_DURATION: Duration = Duration::from_millis(100);
+
+/// The shadow of [`SELECTED_TILE_SHADOW`] at `strength` (0 none .. 1 full), which follows a
+/// tile's growth.
+pub(crate) fn selected_tile_shadow(strength: f32) -> Vec<BoxShadow> {
+    let (y, blur, opacity) = SELECTED_TILE_SHADOW;
+    vec![BoxShadow::new(px(0.), px(y), black().alpha(opacity * strength)).blur_radius(px(blur))]
+}
 
 /// Opacity of the panel fill, dark and light; the blurred desktop shows through it.
 const PANEL_OPACITY: (f32, f32) = (0.78, 0.80);

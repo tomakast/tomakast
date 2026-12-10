@@ -500,6 +500,25 @@ fn a_home_that_is_not_a_table_is_on_its_page(cx: &mut TestAppContext) {
     assert_eq!(read(&s.config), "");
 }
 
+/// The same for `files`, on Files, which also lists the keys of `[files]` it does not know.
+#[gpui_kit::test]
+fn files_keys_not_recognized_are_on_its_page(cx: &mut TestAppContext) {
+    let s = setup(cx, "files = 5\n");
+    open(cx, None);
+    assert!(!has_label(cx, "Remove files"));
+    open(cx, Some(SettingsPage::Files));
+    // The group is at the end of the page, below the window's edge.
+    scroll_page(cx, -400.);
+    click(cx, "Remove files");
+    assert_eq!(read(&s.config), "");
+
+    std::fs::write(&s.config, "[files]\nzz = 1\n").unwrap();
+    config_changed(cx);
+    assert!(has_text(cx, "files.zz = 1"));
+    open(cx, Some(SettingsPage::General));
+    assert!(!has_label(cx, "Remove files.zz"));
+}
+
 #[gpui_kit::test]
 fn invalid_builtin_value_shows_error_state(cx: &mut TestAppContext) {
     let _s = setup(cx, "[location]\ncity = 5\n");
@@ -791,6 +810,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -807,6 +827,7 @@ fn no_plugin_pages_until_the_plugins_are_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About",
             "Plugins",
             "Weather",
@@ -837,6 +858,7 @@ fn no_plugin_pages_when_the_folder_cannot_be_listed(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About",
             "Plugins"
         ]
@@ -4590,6 +4612,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
         "Calendar",
         "Hotkeys",
         "Widgets",
+        "Files",
         "About",
         "Plugins",
         "Calculator",
@@ -4614,7 +4637,7 @@ fn sidebar_has_sections_in_order(cx: &mut TestAppContext) {
     }
     let gap = |a: usize| bounds[a + 1].top() - bounds[a].bottom();
     let between_entries = gap(0);
-    let between_sections = gap(7);
+    let between_sections = gap(order.iter().position(|l| *l == "About").unwrap());
     assert_eq!(
         between_sections - between_entries,
         gpui_kit::px(20.),
@@ -4840,6 +4863,7 @@ fn every_sidebar_entry_has_an_icon(cx: &mut TestAppContext) {
         ("Calendar", "calendar"),
         ("Hotkeys", "keyboard"),
         ("Widgets", "layout-grid"),
+        ("Files", "file-search"),
         ("About", "info"),
         ("Plugins", "puzzle"),
         ("Calculator", "C"),
@@ -4891,6 +4915,7 @@ fn search_filters_and_shows_the_empty_state(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -4970,6 +4995,7 @@ fn esc_on_an_empty_query_goes_on_to_the_window(cx: &mut TestAppContext) {
             "Calendar",
             "Hotkeys",
             "Widgets",
+            "Files",
             "About"
         ]
     );
@@ -5725,4 +5751,248 @@ fn a_builtin_widget_is_listed_with_its_sizes(cx: &mut TestAppContext) {
     click(cx, &format!("Size of {}", widget("Next event", 1)));
     assert!(has_label(cx, "Quarter"));
     assert!(!has_label(cx, "Double"));
+}
+
+/// The Files page sits after Widgets (the Home page) and before About.
+#[gpui_kit::test]
+fn files_page_is_after_widgets_before_about(cx: &mut TestAppContext) {
+    let _s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(
+        pages(cx),
+        [
+            "General",
+            "Launcher",
+            "Appearance",
+            "Location",
+            "Calendar",
+            "Hotkeys",
+            "Widgets",
+            "Files",
+            "About"
+        ]
+    );
+    assert!(has_label(cx, "Files in search results"));
+}
+
+#[gpui_kit::test]
+fn files_page_shows_switches_and_lists_from_the_file(cx: &mut TestAppContext) {
+    let _s = setup(
+        cx,
+        "[files]\nin_root = false\nhidden = true\nroots = [\"~/Projects\", \"/srv/data\"]\nexclude = [\"*.iso\", \"~/Games\"]\n",
+    );
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(checked(cx, "Files in search results"), Some(false));
+    assert_eq!(checked(cx, "Hidden files"), Some(true));
+    assert_eq!(checked(cx, "Respect .gitignore"), Some(true));
+    assert!(has_text(cx, "~/Projects"));
+    assert!(has_text(cx, "/srv/data"));
+    assert!(has_label(cx, "Remove ~/Projects from Folders"));
+    assert!(has_label(cx, "Remove /srv/data from Folders"));
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+    assert!(has_label(cx, "Remove ~/Games from Excluded"));
+    assert!(has_label(cx, "Reset Folders"));
+    assert!(has_label(cx, "Reset Excluded"));
+    assert!(has_label(cx, "Reset Hidden files"));
+    assert!(!has_label(cx, "Reset Respect .gitignore"));
+}
+
+/// A folder picked under the home folder is written with `~`, after the list's entries; the
+/// file's comments stay.
+#[gpui_kit::test]
+fn files_add_folder_writes_tilde_path_keeping_comments(cx: &mut TestAppContext) {
+    let s = setup(cx, "# my files\n[files]\nroots = [\"~\"] # home\n");
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Add folder to Folders");
+    assert!(cx.did_prompt_for_paths());
+    let home = std::env::home_dir().expect("a home folder");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![home.join("Projects")])
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\n"
+    );
+    assert!(has_label(cx, "Remove ~/Projects from Folders"));
+
+    // The Excluded list's own picker, under the box; a cancelled one writes nothing.
+    scroll_page(cx, -2000.);
+    click(cx, "Add folder to Excluded");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\n"
+    );
+    click(cx, "Add folder to Excluded");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/srv/cache")]));
+    cx.run_until_parked();
+    assert_eq!(
+        read(&s.config),
+        "# my files\n[files]\nroots = [\"~\", \"~/Projects\"] # home\nexclude = [\"/srv/cache\"]\n"
+    );
+}
+
+/// Removing writes the list without the entry; removing the last one writes an empty list,
+/// not the default.
+#[gpui_kit::test]
+fn files_remove_root_writes_list(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\n# where to look\nroots = [\"~\", \"/srv\"]\n");
+    open(cx, Some(SettingsPage::Files));
+    click(cx, "Remove ~ from Folders");
+    assert_eq!(
+        read(&s.config),
+        "[files]\n# where to look\nroots = [\"/srv\"]\n"
+    );
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    click(cx, "Remove /srv from Folders");
+    assert_eq!(read(&s.config), "[files]\n# where to look\nroots = []\n");
+
+    // Reset removes the key (its comment stays): the default list is back.
+    click(cx, "Reset Folders");
+    assert_eq!(read(&s.config), "[files]\n# where to look\n");
+    assert!(has_label(cx, "Remove ~ from Folders"));
+}
+
+/// A name pattern that does not parse is refused under the field and not written; a good one
+/// is added with Enter or the Add button.
+#[gpui_kit::test]
+fn files_bad_pattern_is_refused_and_not_written(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\nhidden = true\n");
+    open(cx, Some(SettingsPage::Files));
+    // The field is under the fold of the test window.
+    scroll_page(cx, -2000.);
+    click(cx, "Name pattern");
+    type_text(cx, "[a");
+    click(cx, "Add pattern to Excluded");
+    assert_eq!(read(&s.config), "[files]\nhidden = true\n");
+    assert!(
+        labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: ")),
+        "{:?}",
+        labels(cx)
+    );
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some("[a"));
+
+    // Changing the text takes the refusal away.
+    press(cx, "backspace");
+    press(cx, "backspace");
+    assert!(
+        !labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: "))
+    );
+    type_text(cx, "*.iso");
+    press(cx, "enter");
+    assert_eq!(
+        read(&s.config),
+        "[files]\nhidden = true\nexclude = [\"*.iso\"]\n"
+    );
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some(""));
+    assert!(
+        !labels(cx)
+            .iter()
+            .any(|label| label.starts_with("Not a valid pattern: "))
+    );
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+}
+
+#[gpui_kit::test]
+fn files_outside_edit_updates_page(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert_eq!(checked(cx, "Hidden files"), Some(false));
+    assert!(has_label(cx, "Remove ~ from Folders"));
+    std::fs::write(
+        &s.config,
+        "[files]\nhidden = true\nroots = [\"/srv\"]\nexclude = [\"*.iso\"]\n",
+    )
+    .unwrap();
+    config_changed(cx);
+    assert_eq!(checked(cx, "Hidden files"), Some(true));
+    assert!(has_label(cx, "Remove /srv from Folders"));
+    assert!(!has_label(cx, "Remove ~ from Folders"));
+    assert!(has_label(cx, "Remove *.iso from Excluded"));
+}
+
+/// The built-in preview has a switch on macOS only, where Quick Look is the other one.
+#[gpui_kit::test]
+fn builtin_preview_switch_only_on_macos(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(has_label(cx, "Built-in preview"), macos);
+    if macos {
+        assert_eq!(checked(cx, "Built-in preview"), Some(false));
+        click(cx, "Built-in preview");
+        assert_eq!(read(&s.config), "[files]\nbuiltin_preview = true\n");
+    }
+}
+
+/// iCloud Drive is a Folders entry by default on macOS, removed like any other; it has no
+/// switch of its own.
+#[gpui_kit::test]
+fn icloud_drive_is_a_default_folder_on_macos(cx: &mut TestAppContext) {
+    let s = setup(cx, "");
+    open(cx, Some(SettingsPage::Files));
+    assert!(has_label(cx, "Remove ~ from Folders"));
+    assert!(!has_label(cx, "iCloud Drive"), "no switch");
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(has_label(cx, "Remove iCloud Drive from Folders"), macos);
+    if macos {
+        click(cx, "Remove iCloud Drive from Folders");
+        assert_eq!(read(&s.config), "[files]\nroots = [\"~\"]\n");
+        assert!(!has_label(cx, "Remove iCloud Drive from Folders"));
+    }
+}
+
+/// With no folder, the list says nothing is indexed.
+#[gpui_kit::test]
+fn empty_roots_note(cx: &mut TestAppContext) {
+    let s = setup(cx, "[files]\nroots = []\n");
+    open(cx, Some(SettingsPage::Files));
+    assert!(has_label(cx, "Nothing is indexed"));
+    std::fs::write(&s.config, "[files]\nroots = [\"/srv\"]\n").unwrap();
+    config_changed(cx);
+    assert!(!has_label(cx, "Nothing is indexed"));
+}
+
+#[gpui_kit::test]
+fn settings_search_finds_icloud_drive_and_the_preview_switch(cx: &mut TestAppContext) {
+    let _s = setup(cx, "");
+    open(cx, None);
+    click(cx, "Search...");
+    type_text(cx, "icloud");
+    if cfg!(target_os = "macos") {
+        assert_eq!(pages(cx), ["Files"]);
+        assert!(has_label(cx, "Remove iCloud Drive from Folders"));
+        press(cx, "cmd-a");
+        type_text(cx, "quick look");
+        assert_eq!(pages(cx), ["Files"]);
+        assert!(has_label(cx, "Built-in preview"));
+    } else {
+        assert!(pages(cx).is_empty());
+    }
+}
+
+/// A pattern the list has already is not added again: the field keeps it and says so.
+#[gpui_kit::test]
+fn files_a_pattern_already_excluded_is_kept_and_said(cx: &mut TestAppContext) {
+    let text = "[files]\nexclude = [\"*.iso\"]\n";
+    let s = setup(cx, text);
+    open(cx, Some(SettingsPage::Files));
+    // The field is under the fold of the test window.
+    scroll_page(cx, -2000.);
+    click(cx, "Name pattern");
+    type_text(cx, "*.iso");
+    press(cx, "enter");
+    assert_eq!(read(&s.config), text);
+    assert!(has_label(cx, "Already excluded"));
+    assert_eq!(value_of(cx, "Name pattern").as_deref(), Some("*.iso"));
+    press(cx, "backspace");
+    assert!(!has_label(cx, "Already excluded"));
 }

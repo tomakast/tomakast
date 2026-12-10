@@ -77,12 +77,14 @@ fn row(id: &str, title: &str) -> ListRow {
         accessories: Vec::new(),
         detail_markdown: None,
         detail_fields: Vec::new(),
+        aspect: None,
         actions: vec![action("pick", "Pick"), action("drop", "Drop")],
     }
 }
 
 fn push_sub() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
+        filters: Vec::new(),
         id: ViewId("fake/sub".into()),
         title: "Sub".into(),
         placeholder: "Filter…".into(),

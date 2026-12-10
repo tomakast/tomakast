@@ -10,6 +10,7 @@ use super::{LauncherView, StripNext, StripPrev};
 use crate::stack::{Issuer, RequestKind};
 use crate::strip;
 use crate::strip::keys::{self, ENTER_WAIT, Focus, Key, KeyCtx, Outcome};
+use crate::views::filter_bar::BarKey;
 
 /// Enter or Ctrl+K pressed at the root while a dynamic source still owed the
 /// search its tiles: it acts once they are in, or at [`ENTER_WAIT`].
@@ -88,14 +89,17 @@ impl LauncherView {
         outcome
     }
 
-    /// Tab: into the strip and through its tiles and parts.
+    /// Tab: into the strip and through its tiles and parts; on a list, onto and along its
+    /// filter bar.
     pub(super) fn strip_next(
         &mut self,
         _: &StripNext,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.strip_key(Key::Tab, "tab", window, cx) == Outcome::Unhandled {
+        if !self.bar_key(BarKey::Tab, window, cx)
+            && self.strip_key(Key::Tab, "tab", window, cx) == Outcome::Unhandled
+        {
             cx.propagate();
         }
     }
@@ -106,7 +110,9 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.strip_key(Key::ShiftTab, "shift-tab", window, cx) == Outcome::Unhandled {
+        if !self.bar_key(BarKey::ShiftTab, window, cx)
+            && self.strip_key(Key::ShiftTab, "shift-tab", window, cx) == Outcome::Unhandled
+        {
             cx.propagate();
         }
     }
@@ -118,7 +124,8 @@ impl LauncherView {
     /// got the key only at one end of the caret's way. In a list drawn as a
     /// grid it moves the selection, likewise.
     pub(super) fn field_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Left, window, cx)
+            || self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
             || self.grid_list_step(false, cx)
         {
             cx.stop_propagation();
@@ -133,7 +140,8 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
+        if self.bar_key(BarKey::Right, window, cx)
+            || self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
             || self.grid_list_step(true, cx)
         {
             cx.stop_propagation();

@@ -61,7 +61,8 @@ impl From<wit::Icon> for Icon {
 }
 
 /// `PluginFile` paths must already be relative to the plugin folder (see `WasmPlugin`). A
-/// plugin's own items never carry a host `File` icon; one becomes no name at all.
+/// plugin's own items never carry a host `File` icon; one becomes no name at all. WIT has no
+/// cloud mark: an `InCloud` icon is sent as the icon it marks.
 impl From<Icon> for wit::Icon {
     fn from(icon: Icon) -> wit::Icon {
         match icon {
@@ -70,6 +71,7 @@ impl From<Icon> for wit::Icon {
             Icon::File(_) => wit::Icon::Named(String::new()),
             Icon::Emoji(s) => wit::Icon::Emoji(s),
             Icon::Color(s) => wit::Icon::Color(s),
+            Icon::InCloud(inner) => wit::Icon::from(*inner),
         }
     }
 }
@@ -165,6 +167,7 @@ impl From<wit::ListRow> for core_view::ListRow {
             accessories: row.accessories.into_iter().map(Into::into).collect(),
             detail_markdown: row.detail_markdown,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: actions(row.actions),
         }
     }
@@ -225,6 +228,7 @@ impl From<wit::View> for core_view::View {
     fn from(view: wit::View) -> core_view::View {
         match view {
             wit::View::ListView(v) => core_view::View::List(core_view::ListView {
+                filters: Vec::new(),
                 id: ViewId(v.id),
                 title: v.title,
                 placeholder: v.placeholder,
@@ -283,6 +287,9 @@ impl From<wit::View> for core_view::View {
                                 .options
                                 .into_iter()
                                 .map(|o| core_view::MenuOption {
+                                    picks_folder: false,
+                                    keeps_open: false,
+                                    checked: false,
                                     id: o.id,
                                     title: o.title,
                                     subtitle: o.subtitle,
@@ -291,6 +298,7 @@ impl From<wit::View> for core_view::View {
                                 })
                                 .collect(),
                             selected: b.selected,
+                            active: false,
                         })
                         .collect(),
                     busy: v.busy,
@@ -1044,6 +1052,14 @@ mod tests {
         assert_eq!(format!("{back:?}"), format!("{item:?}"));
     }
 
+    /// WIT has no cloud mark: the marked icon goes as itself.
+    #[test]
+    fn a_cloud_mark_is_sent_as_its_icon() {
+        let marked = Icon::InCloud(Box::new(Icon::Emoji("📄".into())));
+        let sent = format!("{:?}", wit::Icon::from(marked));
+        assert_eq!(sent, format!("{:?}", wit::Icon::Emoji("📄".into())));
+    }
+
     /// WIT has no list layout: a plugin's list is always drawn as rows.
     #[test]
     fn plugin_lists_always_use_rows() {
@@ -1061,6 +1077,59 @@ mod tests {
             panic!("not a list");
         };
         assert_eq!(core.layout, core_view::ListLayout::Rows);
+    }
+
+    /// WIT has no filter bar: a plugin's list has none.
+    #[test]
+    fn list_view_from_plugin_has_no_filters() {
+        let list = wit::View::ListView(wit::ListView {
+            id: "list".into(),
+            title: "List".into(),
+            placeholder: String::new(),
+            search: wit::SearchMode::Module,
+            query: String::new(),
+            revision: 0,
+            rows: vec![],
+            show_detail: true,
+        });
+        let core_view::View::List(core) = core_view::View::from(list) else {
+            panic!("not a list");
+        };
+        assert!(core.filters.is_empty());
+    }
+
+    /// WIT has no aspect and no Justified/Masonry layout: a plugin's rows have no aspect and
+    /// its lists never use those layouts.
+    #[test]
+    fn list_row_aspect_defaults_to_none_in_plugin_rows() {
+        let row = core_view::ListRow::from(wit::ListRow {
+            id: "r".into(),
+            section: None,
+            title: "R".into(),
+            subtitle: None,
+            icon: None,
+            accessories: vec![],
+            detail_markdown: None,
+            actions: vec![],
+        });
+        assert_eq!(row.aspect, None);
+        let list = wit::View::ListView(wit::ListView {
+            id: "list".into(),
+            title: "List".into(),
+            placeholder: String::new(),
+            search: wit::SearchMode::Module,
+            query: String::new(),
+            revision: 0,
+            rows: vec![],
+            show_detail: false,
+        });
+        let core_view::View::List(core) = core_view::View::from(list) else {
+            panic!("not a list");
+        };
+        assert!(!matches!(
+            core.layout,
+            core_view::ListLayout::Justified | core_view::ListLayout::Masonry { .. }
+        ));
     }
 
     /// Ruling AQ: a scratchpad's actions reach the core.

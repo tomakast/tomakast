@@ -11,7 +11,8 @@ use gpui_kit::{
     anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use tomakast_core::{
-    Action, ItemId, Matcher, MenuOption, Pattern, Scripts, TextKeys, TileKey, WidgetSize,
+    Action, ItemId, Matcher, MenuOption, Pattern, Scripts, TextKeys, TileKey, ToolbarButton,
+    WidgetSize,
 };
 
 use crate::icons::IconSpec;
@@ -35,9 +36,18 @@ fn action_shortcut(selected: bool) -> Option<&'static str> {
     selected.then_some("↵")
 }
 
-/// The chips of an action's usable shortcut, labelled `Ctrl+Shift+C`.
-fn shortcut_chips(ix: usize, action: &Action, palette: &Palette) -> Option<AnyElement> {
-    let chips = crate::shortcut::chips(&crate::shortcut::usable(action)?);
+/// The chips of an action's usable shortcut, labelled `Ctrl+Shift+C`; the preview's are
+/// the launcher's preview key, on a panel over a target with a preview (`has_preview`).
+fn shortcut_chips(
+    ix: usize,
+    action: &Action,
+    has_preview: bool,
+    palette: &Palette,
+) -> Option<AnyElement> {
+    let chips = match action.id.as_str() {
+        tomakast_core::PREVIEW_ACTION if has_preview => crate::preview::key_chips(),
+        _ => crate::shortcut::chips(&crate::shortcut::usable(action)?),
+    };
     Some(chips_element(ix, chips, palette))
 }
 
@@ -81,6 +91,12 @@ pub(crate) enum PanelEntry {
     /// In a toolbar button's menu: one of its options; `current` is the selected one, which
     /// shows a check mark.
     Choice { option: MenuOption, current: bool },
+}
+
+/// Whether `option` of `button` shows the check mark: it is the button's selected option, or
+/// checked itself (a switch's current side).
+pub(crate) fn is_current(button: &ToolbarButton, option: &MenuOption) -> bool {
+    button.selected.as_deref() == Some(option.id.as_str()) || option.checked
 }
 
 /// The title of the launcher's own entry that opens a plugin's settings page.
@@ -156,7 +172,7 @@ fn current_mark(ix: usize, palette: &Palette) -> AnyElement {
 }
 
 /// What the panel's actions act on.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelTarget {
     /// An item of the root list.
     Root(ItemId),
@@ -195,6 +211,11 @@ pub(crate) struct ActionPanel {
     /// Chips shown on the first entry instead of its own shortcut: a pad's first action,
     /// run by Ctrl+Enter (Cmd+Enter on macOS).
     first_keys: Option<Vec<String>>,
+    /// A toolbar menu's button's shortcut, shown at the right of the filter row: the key
+    /// that opens this menu.
+    menu_keys: Option<Vec<String>>,
+    /// The target has a preview: its preview action opens it, with the preview key.
+    has_preview: bool,
     _input_events: Subscription,
 }
 
@@ -211,14 +232,18 @@ impl ActionPanel {
 
     /// A toolbar button's menu over `entries`, with its current choice selected; it hangs
     /// where [`render`](Self::render) is told.
+    /// A toolbar menu, its highlight on the option `selected` (else on the first marked one).
     pub(crate) fn menu(
         target: PanelTarget,
         entries: Vec<PanelEntry>,
+        selected: Option<&str>,
         window: &mut Window,
         cx: &mut Context<LauncherView>,
     ) -> Self {
         let mut panel = Self::open(target, entries, true, "Filter…", window, cx);
-        if let Some(ix) = panel.entries.iter().position(PanelEntry::current) {
+        let chosen = |e: &PanelEntry| matches!(e, PanelEntry::Choice { option, .. } if Some(option.id.as_str()) == selected);
+        let ix = panel.entries.iter().position(chosen);
+        if let Some(ix) = ix.or_else(|| panel.entries.iter().position(PanelEntry::current)) {
             panel.select(ix);
         }
         panel
@@ -261,6 +286,8 @@ impl ActionPanel {
             scroll: ScrollHandle::new(),
             scroll_pending: Cell::new(false),
             first_keys: None,
+            menu_keys: None,
+            has_preview: false,
             _input_events: input_events,
         }
     }
@@ -302,6 +329,19 @@ impl ActionPanel {
         self.scroll_pending.set(true);
     }
 
+    /// A toolbar menu left open while its button changed (a choice that keeps it open): its
+    /// options and marks follow the button as it is now.
+    pub(crate) fn mark_current(&mut self, button: &ToolbarButton) {
+        for entry in &mut self.entries {
+            if let PanelEntry::Choice { option, current } = entry {
+                if let Some(now) = button.options.iter().find(|o| o.id == option.id) {
+                    *option = now.clone();
+                }
+                *current = is_current(button, option);
+            }
+        }
+    }
+
     /// Selects row `ix` of those the filter shows; `false`, and nothing
     /// changes, when there is no such row.
     pub(crate) fn select(&mut self, ix: usize) -> bool {
@@ -323,6 +363,23 @@ impl ActionPanel {
     pub(crate) fn with_first_keys(mut self, chips: Vec<String>) -> Self {
         self.first_keys = Some(chips);
         self
+    }
+
+    /// Shows `chips`, the shortcut of the menu's button, in the filter row.
+    pub(crate) fn with_menu_keys(mut self, chips: Option<Vec<String>>) -> Self {
+        self.menu_keys = chips;
+        self
+    }
+
+    /// The target has a preview, which its preview action opens.
+    pub(crate) fn with_preview(mut self) -> Self {
+        self.has_preview = true;
+        self
+    }
+
+    /// Whether the target has a preview, which its preview action opens.
+    pub(crate) fn has_preview(&self) -> bool {
+        self.has_preview
     }
 
     /// Whether it is a toolbar menu.
@@ -382,7 +439,7 @@ impl ActionPanel {
                     Some(chips) => Some(chips_element(ix, chips, palette)),
                     None => entry
                         .action()
-                        .and_then(|action| shortcut_chips(ix, action, palette)),
+                        .and_then(|action| shortcut_chips(ix, action, self.has_preview, palette)),
                 };
                 if let PanelEntry::Choice { option, current } = entry {
                     return Some(choice_row(
@@ -451,6 +508,7 @@ impl ActionPanel {
             .px(px(theme::POPOVER_INPUT_PADDING_X))
             .flex()
             .items_center()
+            .gap_2()
             .child(
                 Input::new(&self.input)
                     .id("action-input")
@@ -464,6 +522,11 @@ impl ActionPanel {
                     // Without the kit's inner padding the placeholder
                     // lines up with the action titles.
                     .px_0(),
+            )
+            .children(
+                self.menu_keys
+                    .clone()
+                    .map(|chips| chips_element(usize::MAX, chips, palette)),
             );
         let divider = || div().h(px(theme::DIVIDER_THICKNESS)).bg(palette.divider);
         let frame = || {

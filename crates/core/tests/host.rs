@@ -357,10 +357,20 @@ fn searches_are_coalesced_per_module() {
         .with_search(vec![item("fake", "answer", "= x")])
         .with_delay(Duration::from_millis(200));
     let searches = slow.searches.clone();
+    let started = slow.readings.clone();
     let (mut core, _s, _d) = core_over(vec![slow]);
     apply_next(&mut core, 1);
 
     core.search("a", now());
+    // The worker is busy with "a" before the next two are queued.
+    let begun = Instant::now();
+    while started.lock().unwrap().is_empty() {
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "the worker never began"
+        );
+        std::thread::yield_now();
+    }
     core.search("ab", now());
     let last = core.search("abc", now());
 

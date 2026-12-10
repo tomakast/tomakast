@@ -2,12 +2,17 @@
 
 pub(crate) mod action_panel;
 pub(crate) mod detail;
+pub(crate) mod filter_bar;
 pub(crate) mod form;
 pub(crate) mod grid;
+pub(crate) mod growth;
 pub(crate) mod hotkey_recorder;
 pub(crate) mod list;
+pub(crate) mod preview;
 pub(crate) mod rehome;
 pub(crate) mod scratchpad;
+pub(crate) mod tiles;
+pub(crate) mod tiles_view;
 
 use std::rc::Rc;
 
@@ -15,8 +20,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, Window, div, img, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StyledImage as _, TestSupportExt as _, Window, div, image_cache, img,
+    prelude::FluentBuilder as _, px, retain_all, rgb, svg,
 };
 use tomakast_core::{Accessory, DetailField, Icon, View};
 
@@ -27,7 +32,8 @@ use crate::theme::{self, Palette};
 
 /// UI state of a pushed view: what the view model does not hold.
 pub(crate) enum ViewState {
-    List(list::ListState),
+    /// Boxed: a list's state is far larger than the others'.
+    List(Box<list::ListState>),
     Grid(grid::GridState),
     Detail(detail::DetailState),
     Form(form::FormState),
@@ -43,7 +49,9 @@ impl ViewState {
         cx: &mut Context<LauncherView>,
     ) -> Self {
         match view {
-            View::List(list) => ViewState::List(list::ListState::new(instance, list, window, cx)),
+            View::List(list) => {
+                ViewState::List(Box::new(list::ListState::new(instance, list, window, cx)))
+            }
             View::Grid(_) => ViewState::Grid(grid::GridState::new(window, cx)),
             View::Detail(_) => ViewState::Detail(detail::DetailState::new(window, cx)),
             View::Form(form) => ViewState::Form(form::FormState::new(instance, form, window, cx)),
@@ -279,6 +287,11 @@ pub(crate) fn detail_fields(
     )
 }
 
+/// What the cloud mark of a file not downloaded reads as.
+const IN_CLOUD_LABEL: &str = "Not downloaded";
+/// The bundled (Lucide) glyph of the cloud mark.
+const CLOUD_GLYPH: &str = "icons/cloud.svg";
+
 /// The colour a bundled (monochrome) glyph is drawn in: the theme's text colour, so it is dark
 /// on the light theme and light on the dark one.
 fn bundled_glyph_color(palette: &Palette) -> gpui_kit::Hsla {
@@ -380,7 +393,118 @@ fn tinted_icon_element(
                 .into_any_element(),
             None => fallback(),
         },
+        // The icon it marks, and the cloud over its bottom-right corner.
+        Icon::InCloud(inner) => {
+            let mark = size * theme::CLOUD_MARK_FRACTION;
+            let spec = IconSpec {
+                icon: Some(inner),
+                monogram,
+            };
+            // Flex, as the image's other parents are: in a block box an image keeps its own
+            // aspect ratio and a portrait thumbnail grows past the square.
+            div()
+                .relative()
+                .flex_none()
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_element(spec, size, palette))
+                .child(cloud_mark(mark))
+                .into_any_element()
+        }
     }
+}
+
+/// `body`, filling its parent's column, under its own image cache `id`: the images it draws
+/// are decoded once and kept while it is drawn, and released when it no longer is (another
+/// layout or screen). Without one, an image stays in the app's asset cache for the daemon's
+/// life, which a screen of hundreds of thumbnails must not do.
+pub(crate) fn with_image_cache(id: &'static str, body: impl gpui_kit::IntoElement) -> AnyElement {
+    image_cache(retain_all(id))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(body)
+        .into_any_element()
+}
+
+/// The ring around selected picture `ix`, whose box (with corners of `radius`) is `at` in
+/// the parent: [`theme::SELECTED_RING_WIDTH`] in the text colour,
+/// [`theme::SELECTED_RING_GAP`] outside the box. Absolutely placed. Its inside is clear; give
+/// it a background to make it a card under the picture, which then goes in it at
+/// ([`theme::SELECTED_RING_GAP`], [`theme::SELECTED_RING_GAP`]): one shape, so nothing under
+/// it shows between the ring and the picture, not even at the rounded corners.
+pub(crate) fn selection_ring(
+    ix: usize,
+    at: tiles::Tile,
+    radius: f32,
+    palette: &Palette,
+) -> impl gpui_kit::IntoElement + gpui_kit::Styled + gpui_kit::ParentElement {
+    let (g, r) = (theme::SELECTED_RING_GAP, theme::SELECTED_RING_WIDTH);
+    div()
+        .id(("tile-ring", ix))
+        .test_support()
+        .absolute()
+        .left(px(at.x - g - r))
+        .top(px(at.y - g - r))
+        .w(px(at.w + 2. * (g + r)))
+        .h(px(at.h + 2. * (g + r)))
+        .rounded(px(radius + g + r))
+        .border(px(r))
+        .border_color(palette.text)
+}
+
+/// The glyphs of the cloud mark, painted in order: how far right and down each is drawn,
+/// and its colour. A white one over its halo (see [`theme::CLOUD_HALO_OFFSET`]), the same
+/// over pictures and icons, light and dark, which it reads on alike.
+fn cloud_layers() -> Vec<(f32, f32, Hsla)> {
+    let (d, halo) = (
+        theme::CLOUD_HALO_OFFSET,
+        gpui_kit::black().alpha(theme::CLOUD_HALO_OPACITY),
+    );
+    let around = [-d, 0., d]
+        .into_iter()
+        .flat_map(|dy| [-d, 0., d].map(|dx| (dx, dy)))
+        .filter(|&offset| offset != (0., 0.));
+    around
+        .chain([(0., theme::CLOUD_SHADOW_OFFSET)])
+        .map(|(dx, dy)| (dx, dy, halo))
+        .chain([(0., 0., gpui_kit::white())])
+        .collect()
+}
+
+/// The cloud mark of a file not downloaded, `size` square, at its parent's bottom-right
+/// corner (the parent is `relative`): [`cloud_layers`].
+pub(crate) fn cloud_mark(size: f32) -> AnyElement {
+    let glyph = size * theme::GLYPH_FRACTION;
+    let inset = (size - glyph) / 2.;
+    let layers = cloud_layers()
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (dx, dy, color))| {
+            svg()
+                .path(CLOUD_GLYPH)
+                .absolute()
+                .left(px(inset + dx))
+                .top(px(inset + dy))
+                .size(px(glyph))
+                .text_color(color)
+                .id(("in-cloud-glyph", ix))
+                .test_support()
+        });
+    div()
+        .id("in-cloud")
+        .role(Role::Image)
+        .aria_label(IN_CLOUD_LABEL)
+        .test_support()
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .size(px(size))
+        .children(layers)
+        .into_any_element()
 }
 
 /// A monogram, `size` square: `letter` in the muted text colour on a neutral
@@ -503,6 +627,94 @@ mod tests {
         let light = theme::palette_for(false);
         assert_eq!(bundled_glyph_color(&light), light.text);
         assert!(light.text.l < 0.4 && light.text.a == 1., "{:?}", light.text);
+    }
+
+    /// A file not downloaded: its own icon, and the cloud mark over the icon's bottom-right
+    /// corner at 40% of its size.
+    #[gpui_kit::test]
+    fn in_cloud_icon_draws_inner_icon_and_mark(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, QuitMode};
+        struct Icons;
+        impl gpui_kit::Render for Icons {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                let palette = theme::palette_for(false);
+                let icon = tomakast_core::Icon::InCloud(Box::new(tomakast_core::Icon::Named(
+                    "file-text".into(),
+                )));
+                let spec = IconSpec {
+                    icon: Some(&icon),
+                    monogram: "notes.md",
+                };
+                gpui_kit::div().child(icon_element(spec, theme::IMAGE_SIZE, &palette))
+            }
+        }
+        let (w, _) = cx.update(|cx| {
+            cx.set_quit_mode(QuitMode::Explicit);
+            crate::init(cx);
+            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| Icons)).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            let icon = window
+                .try_find_by_label("file-text")
+                .expect("the icon it marks")
+                .bounds();
+            let mark = window
+                .try_find_by_label(super::IN_CLOUD_LABEL)
+                .expect("the cloud mark")
+                .bounds();
+            // Layout snaps to whole device pixels: within one of what was asked.
+            let near = |a: gpui_kit::Pixels, b: f32| (f32::from(a) - b).abs() <= 1.;
+            assert!(near(icon.size.width, theme::IMAGE_SIZE), "{icon:?}");
+            let side = theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION;
+            assert!(
+                near(mark.size.width, side) && near(mark.size.height, side),
+                "{mark:?}"
+            );
+            let (m, i) = (mark.bottom_right(), icon.bottom_right());
+            assert!(
+                near(m.x, f32::from(i.x)) && near(m.y, f32::from(i.y)),
+                "{m:?} {i:?}"
+            );
+            // Over an icon too, in the light theme: the white cloud over its halo.
+            let glyph =
+                |ix: usize| window.try_find(gpui_kit::ElementId::from(("in-cloud-glyph", ix)));
+            assert!((0..10).all(|ix| glyph(ix).is_some()) && glyph(10).is_none());
+        })
+        .unwrap();
+        assert_eq!(
+            crate::icons::bundled_path("cloud").as_deref(),
+            Some(super::CLOUD_GLYPH)
+        );
+    }
+
+    /// The mark is a white glyph over its faint black halo, over anything.
+    #[test]
+    fn the_cloud_mark_is_white_over_a_halo() {
+        let layers = super::cloud_layers();
+        let (white, halo) = layers.split_last().unwrap();
+        assert_eq!(*white, (0., 0., gpui_kit::white()));
+        // Eight around, one below, all faint black: a halo, not a disc.
+        assert_eq!(halo.len(), 9);
+        let d = theme::CLOUD_HALO_OFFSET;
+        for dx in [-d, 0., d] {
+            for dy in [-d, 0., d] {
+                let found = halo.iter().any(|l| (l.0, l.1) == (dx, dy));
+                assert_eq!(found, (dx, dy) != (0., 0.), "({dx}, {dy})");
+            }
+        }
+        assert!(
+            halo.iter()
+                .any(|l| (l.0, l.1) == (0., theme::CLOUD_SHADOW_OFFSET))
+        );
+        for (_, _, color) in halo {
+            assert_eq!(*color, gpui_kit::black().alpha(theme::CLOUD_HALO_OPACITY));
+        }
     }
 
     /// The test support observes an element's bounds, not its font size, so

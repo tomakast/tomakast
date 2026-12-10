@@ -919,6 +919,9 @@ fn pad_action_sends_the_waiting_edit_first(cx: &mut TestAppContext) {
 
 fn option(id: &str, title: &str, native: &str, russian: &str) -> MenuOption {
     MenuOption {
+        picks_folder: false,
+        keeps_open: false,
+        checked: false,
         id: id.into(),
         title: title.into(),
         subtitle: Some(native.into()),
@@ -939,6 +942,7 @@ fn toolbar_pad(revision: u64, output: &str) -> ScratchpadView {
             shortcut: Some("ctrl+s".into()),
             options: vec![],
             selected: None,
+            active: false,
         },
         ToolbarButton {
             id: "lang".into(),
@@ -951,6 +955,7 @@ fn toolbar_pad(revision: u64, output: &str) -> ScratchpadView {
                 option("fr", "French", "Français", "французский"),
             ],
             selected: Some("en".into()),
+            active: false,
         },
     ];
     view

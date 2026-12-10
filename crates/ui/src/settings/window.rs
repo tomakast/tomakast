@@ -20,7 +20,7 @@ use gpui_kit::{
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTable, HotkeyTarget, item_hotkeys};
 use tomakast_core::settings::home_rows;
 use tomakast_core::settings_edit::{
-    remove_plugin_table, set_plugin_enabled, set_plugin_preference, write_config,
+    ListEdit, remove_plugin_table, set_plugin_enabled, set_plugin_preference, write_config,
 };
 use tomakast_core::settings_schema::{
     ENABLED_PLUGINS, KeyValue, SettingKey, ValueKind, builtin_keys, read_key,
@@ -38,7 +38,8 @@ use super::frame::Frame;
 use super::layout::{self, OnSelect, OnToggle, OpenGroups, Page, Viewports, search};
 use super::opener::ConfigOpener;
 use super::pages::{
-    command_hotkey, hotkey_stand, page_keys, pick_file_value, pick_list, unset_text, value_text,
+    PATTERN_ERROR, command_hotkey, default_list, files_list, hotkey_stand, page_keys,
+    pattern_error, pick_file_value, pick_list, unset_text, value_text, written_folder,
 };
 use super::{SettingsPage, SharedRequests, pages};
 use crate::theme;
@@ -147,6 +148,8 @@ pub struct SettingsWindow {
     search: Entity<InputState>,
     /// The fuzzy search over the installed plugins, on the Plugins page.
     pub(crate) plugin_filter: Entity<InputState>,
+    /// The Files page's field that adds a name pattern to `[files] exclude`.
+    pub(crate) exclude_pattern: Entity<InputState>,
     /// The title area's window controls and how it moves the window.
     frame: Frame,
     /// What the window's own background holds: a click on empty space takes the focus here,
@@ -420,6 +423,7 @@ impl SettingsWindow {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
         let plugin_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(PLUGIN_FILTER_PLACEHOLDER));
+        let exclude_pattern = cx.new(|cx| InputState::new(window, cx).placeholder("*.iso"));
         let mut subscriptions = vec![
             // The Plugins page lists what the query matches: built again on each change.
             cx.subscribe_in(
@@ -464,6 +468,18 @@ impl SettingsWindow {
                 let value = value.clone();
                 this.set_key(MONO_SIZE, value, window, cx);
             }),
+            cx.subscribe_in(
+                &exclude_pattern,
+                window,
+                |view, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.add_pattern(window, cx),
+                    // A refusal is of the text that was typed.
+                    InputEvent::Change if view.errors.remove(PATTERN_ERROR).is_some() => {
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
             cx.observe_window_appearance(window, |_, window, cx| theme::sync(window, cx)),
             cx.subscribe_in(&search, window, |view, _, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
@@ -517,6 +533,7 @@ impl SettingsWindow {
             pending_plugin,
             search,
             plugin_filter,
+            exclude_pattern,
             frame: Frame::new(cx),
             root_focus: cx.focus_handle(),
             errors: HashMap::new(),
@@ -1458,6 +1475,96 @@ impl SettingsWindow {
         use tomakast_core::settings_edit::set_key;
         let edit = |text: &str| set_key(text, path, value.map(edit_value).transpose()?);
         self.write(path, edit, window, cx);
+    }
+
+    /// Applies `edit` to the list at `path` (a `[files]` list), as the file holds it now.
+    pub(crate) fn edit_list(
+        &mut self,
+        path: &[&str],
+        edit: ListEdit<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tomakast_core::settings_edit::edit_list;
+        let default = default_list(path);
+        let edit = |text: &str| edit_list(text, path, edit, &default);
+        self.write(path, edit, window, cx);
+    }
+
+    /// Opens the system's folder picker; the folder picked is added to the list at `path`.
+    pub(crate) fn pick_folder(
+        &mut self,
+        path: &'static [&'static str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(folders))) = picked.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                for folder in folders {
+                    view.add_folder(path, &folder, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Adds `folder` to the list at `path`, with `~` for the home folder.
+    fn add_folder(
+        &mut self,
+        path: &[&str],
+        folder: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match written_folder(folder, std::env::home_dir().as_deref()) {
+            Some(entry) => self.edit_list(path, ListEdit::Add(&entry), window, cx),
+            None => {
+                self.errors.insert(
+                    path.join("."),
+                    format!(
+                        "Not saved: {} is not a path the file can hold",
+                        folder.display()
+                    ),
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    /// Adds the name pattern typed in the Files page's field to `[files] exclude`, and empties
+    /// the field once written. A pattern that does not parse, or one the list has, is refused
+    /// under the field, which keeps it.
+    pub(crate) fn add_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::pages::EXCLUDE;
+        let typed = self.exclude_pattern.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let refusal = pattern_error(&typed).or_else(|| {
+            files_list(self, EXCLUDE)
+                .contains(&typed)
+                .then(|| "Already excluded".to_string())
+        });
+        if let Some(reason) = refusal {
+            self.errors.insert(PATTERN_ERROR.into(), reason);
+            cx.notify();
+            return;
+        }
+        self.errors.remove(PATTERN_ERROR);
+        self.edit_list(EXCLUDE, ListEdit::Add(&typed), window, cx);
+        if !self.errors.contains_key(&EXCLUDE.join(".")) {
+            self.exclude_pattern
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
     }
 
     /// Sets (or, for `None`, removes) preference `key` of `plugin`.

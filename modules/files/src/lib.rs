@@ -6,12 +6,18 @@
 //! Files" command. The index lives on its own thread (`live`); a search reads it under a
 //! short lock and never waits for a walk.
 
+mod cloud;
+mod filter;
+pub mod icloud;
 pub mod index;
+pub mod kinds;
 pub mod live;
 pub mod mime;
 pub mod names;
 #[cfg(target_os = "linux")]
 pub mod open_with;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod preview;
 pub mod recent;
 pub mod rules;
 pub mod screen;
@@ -22,22 +28,25 @@ pub mod thumbs;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
-    Action, Effect, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext, QueryReading,
-    SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
+    Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
+    PREVIEW_ACTION, QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
+    modified_label,
 };
 
+use crate::filter::{Clock, DateField, Filters, SortKey, Where};
+use crate::index::FileIndex;
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
-use crate::names::{display_name, display_parent, display_path, item_id};
+use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
-use crate::screen::{Shown, modified_label};
-use crate::search::{Signals, search};
+use crate::screen::{Choice, Shown, WhereChoices};
+use crate::search::{Scope, Signals, search};
 use crate::state::{Layout, State};
 
 /// Root answers only for queries of at least this many characters.
@@ -55,8 +64,15 @@ const MORE: &str = "more";
 const INDEX_FILE: &str = "index.bin";
 /// The folder of `data_dir` the system's file icons are rendered into (macOS).
 const ICONS_DIR: &str = "icons";
+/// The folder of `data_dir` the preview's image renditions are kept in (Linux, and macOS with
+/// the built-in preview).
+const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
+/// A folder walk asks for a screen refresh at most this often while it goes on.
+const WALK_REFRESH_EVERY: Duration = Duration::from_millis(150);
+/// The screen's title when the folder chosen cannot be read (the footer shows it).
+const UNREADABLE: &str = "Can't read this folder";
 
 /// Asks the module's worker for a screen refresh: one wake-up until it is served, however
 /// many ask meanwhile.
@@ -93,15 +109,16 @@ pub struct FilesConfig {
     pub data_dir: PathBuf,
     /// `~` of roots and subtitles.
     pub home: PathBuf,
-    /// `$XDG_CACHE_HOME/thumbnails`.
+    /// `$XDG_CACHE_HOME/thumbnails`; on macOS the module's own, `<data_dir>/thumbnails`.
     pub thumbnail_root: PathBuf,
     /// KDE's `recently-used.xbel` (Linux).
     pub recent_file: Option<PathBuf>,
 }
 
 impl FilesConfig {
-    /// The user's home folder, `$XDG_CACHE_HOME` (`~/.cache`) and, on Linux, `$XDG_DATA_HOME`
-    /// (`~/.local/share`); relative XDG paths are ignored, as the XDG spec asks. With no
+    /// The user's home folder, `$XDG_CACHE_HOME` (`~/.cache`; not on macOS, where the
+    /// thumbnails are under `data_dir`) and, on Linux, `$XDG_DATA_HOME` (`~/.local/share`);
+    /// relative XDG paths are ignored, as the XDG spec asks. With no
     /// absolute home folder `home` is empty, and the module starts nothing (see
     /// [`FilesModule`]).
     pub fn from_env(config_file: PathBuf, data_dir: PathBuf) -> FilesConfig {
@@ -113,9 +130,13 @@ impl FilesConfig {
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
         };
-        let thumbnail_root = env_dir("XDG_CACHE_HOME")
-            .unwrap_or_else(|| home.join(".cache"))
-            .join("thumbnails");
+        let thumbnail_root = if cfg!(target_os = "macos") {
+            data_dir.join("thumbnails")
+        } else {
+            env_dir("XDG_CACHE_HOME")
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("thumbnails")
+        };
         let recent_file = cfg!(target_os = "linux").then(|| {
             env_dir("XDG_DATA_HOME")
                 .unwrap_or_else(|| home.join(".local/share"))
@@ -285,6 +306,15 @@ pub struct FilesModule {
     live: Option<Live>,
     /// `[files] in_root`, as the index thread last read it.
     in_root: Arc<AtomicBool>,
+    /// `[files] roots`, as the index thread last read it: the Where menu lists them.
+    roots: Arc<Mutex<Vec<String>>>,
+    /// `[files] hidden`, as the index thread last read it: the preview lists a folder's dot
+    /// entries only when it is on (Linux, and macOS with the built-in preview).
+    hidden: Arc<AtomicBool>,
+    /// `[files] builtin_preview`, as the index thread last read it: on macOS, the launcher's
+    /// own preview rather than Quick Look.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    builtin_preview: Arc<AtomicBool>,
     handed: Handed,
     /// The screen's layout and the paths opened through the launcher, kept in
     /// `<data_dir>/state.json`.
@@ -300,21 +330,74 @@ pub struct FilesModule {
     /// The thumbnail cache, once started.
     thumbs: Option<thumbs::Thumbs>,
     refresh: Arc<Refresh>,
+    /// The generation of the folder walk the screen holds now; 0 for none. A walk goes on
+    /// only while it is its own.
+    walk_generation: Arc<AtomicU64>,
+    /// The generation of the last folder walk started.
+    walks_started: u64,
+    /// Every folder walk takes this lock before each entry (tests hold it to pause them).
+    #[cfg(test)]
+    walk_gate: Option<Arc<Mutex<()>>>,
     /// Unix seconds now (a test fixes it).
     clock: Box<dyn Fn() -> i64 + Send>,
+    /// Local time's offset from UTC at a Unix second, in seconds (a test fixes it).
+    utc_offset: fn(i64) -> i32,
+    /// Whether the file at a path is not downloaded now, `None` when the disk cannot say
+    /// (a test fakes it).
+    dataless_at: fn(&Path) -> Option<bool>,
     /// The applications, default and launcher behind Open With….
     #[cfg(target_os = "linux")]
     open_with_backend: Box<dyn open_with::Backend>,
     /// The open "Open With" list: its file, where it came from and its applications.
     #[cfg(target_os = "linux")]
     open_with: Option<open_with::Pending>,
+    /// Shrinks images for the preview, made on the first one (a raster helper of its own:
+    /// the thumbnails' is busy on their thread).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    preview_decoder: Option<Box<dyn thumbs::Decode>>,
 }
 
-/// What the open "Search Files" screen holds: the typed text and its revision.
+/// What the open "Search Files" screen holds: the typed text, its revision, the filter
+/// bar's choices (back to the defaults each time the screen opens) and the walk of the
+/// folder chosen under Where when the index does not hold it.
 #[derive(Default)]
 struct Screen {
     query: String,
     revision: u64,
+    filters: Filters,
+    walk: Option<FolderWalk>,
+}
+
+/// A walk of a folder chosen under Where that the index does not hold: what it finds goes
+/// into an index of its own, on a `files-folder` thread, and the screen lists it as it comes.
+/// It is never watched. Dropped with the screen or when the scope changes; the thread then
+/// stops at its next entry, and the index goes when the thread lets it go.
+struct FolderWalk {
+    folder: PathBuf,
+    /// This walk's number: its thread goes on, and asks for refreshes, only while the
+    /// module's current generation is this one.
+    generation: u64,
+    current: Arc<AtomicU64>,
+    shared: Arc<Walking>,
+}
+
+impl Drop for FolderWalk {
+    fn drop(&mut self) {
+        // Only when it is still this walk's: a newer one may be current already.
+        let _ =
+            self.current
+                .compare_exchange(self.generation, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// What a folder walk shares with its thread.
+#[derive(Default)]
+struct Walking {
+    index: Mutex<FileIndex>,
+    /// The walk has ended, or could not begin.
+    done: AtomicBool,
+    /// The folder could not be listed.
+    unreadable: AtomicBool,
 }
 
 impl FilesModule {
@@ -324,10 +407,17 @@ impl FilesModule {
 
     /// `new` with the opener and the MIME database given.
     pub(crate) fn with_parts(
-        config: FilesConfig,
+        mut config: FilesConfig,
         opener: Box<dyn Opener>,
         mime: Option<MimeDb>,
     ) -> FilesModule {
+        // The index's paths have their links resolved on macOS (see `rules`), so these are
+        // too: `~` in subtitles, and the thumbnail cache left out of the thumbnails.
+        for dir in [&mut config.home, &mut config.thumbnail_root] {
+            if dir.is_absolute() {
+                *dir = rules::resolve(std::mem::take(dir));
+            }
+        }
         let recent = Recent::new(config.recent_file.clone());
         FilesModule {
             config,
@@ -336,6 +426,9 @@ impl FilesModule {
             file_icons: None,
             live: None,
             in_root: Arc::new(AtomicBool::new(true)),
+            roots: Arc::new(Mutex::new(vec!["~".to_string()])),
+            hidden: Arc::new(AtomicBool::new(false)),
+            builtin_preview: Arc::new(AtomicBool::new(false)),
             handed: Handed::default(),
             state: State::default(),
             recent,
@@ -344,11 +437,19 @@ impl FilesModule {
             answered_busy: false,
             thumbs: None,
             refresh: Arc::new(Refresh::new(Box::new(|| {}))),
+            walk_generation: Arc::new(AtomicU64::new(0)),
+            walks_started: 0,
+            #[cfg(test)]
+            walk_gate: None,
             clock: Box::new(unix_now),
+            utc_offset: local_offset,
+            dataless_at: cloud::is_dataless_at,
             #[cfg(target_os = "linux")]
             open_with_backend: Box::new(open_with::SystemBackend),
             #[cfg(target_os = "linux")]
             open_with: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            preview_decoder: None,
         }
     }
 
@@ -375,7 +476,13 @@ impl FilesModule {
         self.state = State::load(&self.config.data_dir);
         self.recent.refresh();
         self.thumbs = Some(thumbs::Thumbs::new(self.config.thumbnail_root.clone()));
-        let in_root = self.in_root.clone();
+        let previews = self.config.data_dir.join(PREVIEWS_DIR);
+        let (in_root, hidden, builtin_preview, roots) = (
+            self.in_root.clone(),
+            self.hidden.clone(),
+            self.builtin_preview.clone(),
+            self.roots.clone(),
+        );
         let refresh = self.refresh.clone();
         // A screen opened before the first walk ended is empty until then.
         let opts = Options {
@@ -387,8 +494,30 @@ impl FilesModule {
             self.config.config_file.clone(),
             self.config.home.clone(),
             opts,
-            move |files| in_root.store(files.in_root, Ordering::Relaxed),
+            move |files| {
+                in_root.store(files.in_root, Ordering::Relaxed);
+                hidden.store(files.hidden, Ordering::Relaxed);
+                builtin_preview.store(files.builtin_preview, Ordering::Relaxed);
+                // Off on macOS: the built-in preview's images go (up to its cap of disk).
+                if cfg!(target_os = "macos") && !files.builtin_preview {
+                    let _ = std::fs::remove_dir_all(&previews);
+                }
+                files
+                    .roots
+                    .clone_into(&mut roots.lock().unwrap_or_else(PoisonError::into_inner));
+            },
         ));
+    }
+
+    /// How paths read: `~`, and the iCloud roots the index holds.
+    fn places(&self) -> Places {
+        match &self.live {
+            Some(live) => live.read(|index| places_in(&self.config.home, index)),
+            None => Places {
+                home: self.config.home.clone(),
+                cloud: Vec::new(),
+            },
+        }
     }
 
     /// `~` is known: every folder the module uses is absolute.
@@ -416,53 +545,65 @@ impl FilesModule {
             return Vec::new();
         };
         self.recent.refresh();
-        let signals = Signals {
-            opened: &self.state.opened,
-            recent: self.recent.paths(),
-            home: &self.config.home,
-            now: (self.clock)(),
-        };
+        let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
         // Only the paths under the lock; the items are built after it.
-        let hits: Vec<(PathBuf, OsString, bool)> = live.read(|index| {
-            search(index, query, ROOT_LIMIT, &signals)
-                .into_iter()
-                .map(|found| {
-                    let entry = index.entry(found.id);
-                    (
-                        index.path(found.id),
-                        entry.name.to_os_string(),
-                        entry.is_dir,
-                    )
-                })
-                .collect()
+        let (places, hits) = live.read(|index| {
+            let places = places_in(&self.config.home, index);
+            let signals = Signals {
+                opened,
+                recent,
+                places: &places,
+                now,
+            };
+            let hits: Vec<(PathBuf, OsString, bool, bool)> =
+                search(index, query, ROOT_LIMIT, &signals)
+                    .into_iter()
+                    .map(|found| {
+                        let entry = index.entry(found.id);
+                        (
+                            index.path(found.id),
+                            entry.name.to_os_string(),
+                            entry.is_dir,
+                            entry.cloud,
+                        )
+                    })
+                    .collect();
+            (places, hits)
         });
         if hits.is_empty() {
             return Vec::new();
         }
         self.root_query = typed.to_string();
         let mut items = vec![more_item(typed)];
-        items.extend(
-            hits.into_iter()
-                .map(|(path, name, is_dir)| self.path_item(path, &name, is_dir)),
-        );
+        items.extend(hits.into_iter().map(|(path, name, is_dir, cloud)| {
+            self.path_item(path, &name, is_dir, cloud, &places)
+        }));
         items
     }
 
-    /// The item of a file or folder; its path is remembered for its actions.
-    fn path_item(&mut self, path: PathBuf, name: &OsStr, is_dir: bool) -> Item {
-        let icon = self.icon_of(&path, name, is_dir);
-        let home = &self.config.home;
+    /// The item of a file or folder, `cloud` when the index found it not downloaded; its
+    /// path is remembered for its actions.
+    fn path_item(
+        &mut self,
+        path: PathBuf,
+        name: &OsStr,
+        is_dir: bool,
+        cloud: bool,
+        places: &Places,
+    ) -> Item {
+        let dataless = self.is_dataless(&path, cloud);
+        let icon = in_cloud(self.icon_of(&path, name, is_dir, dataless), dataless);
         let item = Item {
             id: item_id(&path),
             title: display_name(name),
-            subtitle: Some(display_parent(&path, home)),
-            // The engine matches the full path too (`proj/read`).
-            keywords: vec![display_path(&path, home)],
+            subtitle: Some(places.shown_parent(&path)),
+            // The engine matches the full path too (`proj/read`, `icloud/work`).
+            keywords: vec![slashed(&places.shown_path(&path)).into_owned()],
             icon: Some(icon),
-            kind: if is_dir {
-                ItemKind::Folder
-            } else {
+            kind: if shown_as_file(&path, is_dir, dataless) {
                 ItemKind::File
+            } else {
+                ItemKind::Folder
             },
             actions: path_actions(),
             source: None,
@@ -483,13 +624,23 @@ impl FilesModule {
             .cloned()
     }
 
+    /// Whether the entry at `path` is not downloaded: as its metadata reads now, else (it
+    /// cannot be looked at) as the index last found it (`cloud`). The index's flag lags: a
+    /// folder written to is not walked again, and a file downloaded since is no longer
+    /// dataless. Asking the system for a dataless package's own icon would read it on this
+    /// thread, which may download.
+    fn is_dataless(&self, path: &Path, cloud: bool) -> bool {
+        (self.dataless_at)(path).unwrap_or(cloud)
+    }
+
     /// The icon of the file or folder at `path`, named `name`: on macOS the system's own (as
-    /// Finder shows it), elsewhere its type's in the icon theme.
-    fn icon_of(&mut self, path: &Path, name: &OsStr, is_dir: bool) -> Icon {
+    /// Finder shows it; by its type when it is `dataless`, not downloaded), elsewhere its
+    /// type's in the icon theme.
+    fn icon_of(&mut self, path: &Path, name: &OsStr, is_dir: bool, dataless: bool) -> Icon {
         let icons = self.file_icons.get_or_insert_with(|| {
             tomakast_platform::file_icons::FileIcons::new(self.config.data_dir.join(ICONS_DIR))
         });
-        if let Some(png) = icons.icon(path, is_dir, &self.config.home) {
+        if let Some(png) = icons.icon(path, is_dir, dataless, &self.config.home) {
             return Icon::File(png);
         }
         let mime = self.mime.get_or_insert_with(MimeDb::system);
@@ -517,27 +668,227 @@ impl FilesModule {
         }
     }
 
-    /// The screen for its current field, in the saved layout.
+    /// The screen for its current field and filters, in the saved layout. Busy while there
+    /// is no index yet or the folder chosen is being walked; titled so when that folder
+    /// cannot be read.
     fn screen_view(&mut self) -> View {
-        let (query, revision) = match &self.screen {
-            Some(screen) => (screen.query.clone(), screen.revision),
-            None => (String::new(), 0),
+        self.keep_walk();
+        let (query, revision, filters) = match &self.screen {
+            Some(screen) => (
+                screen.query.clone(),
+                screen.revision,
+                screen.filters.clone(),
+            ),
+            None => (String::new(), 0, Filters::default()),
         };
-        let rows = self.screen_rows(&query);
-        let busy = self.live.as_ref().is_some_and(|live| !live.is_ready());
-        View::List(screen::view(
-            &query,
-            revision,
-            rows,
-            self.state.layout,
-            busy,
-        ))
+        let rows = self.screen_rows(&query, &filters);
+        let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
+        let walking = walk.is_some_and(|w| !w.shared.done.load(Ordering::SeqCst));
+        let unreadable = walk.is_some_and(|w| w.shared.unreadable.load(Ordering::SeqCst));
+        let busy = walking || self.live.as_ref().is_some_and(|live| !live.is_ready());
+        let bar = screen::bar(&filters, &self.where_choices());
+        let mut view = screen::view(&query, revision, rows, self.state.layout, busy, bar);
+        if unreadable {
+            view.title = UNREADABLE.to_string();
+        }
+        View::List(view)
+    }
+
+    /// Keeps the screen's folder walk in step with Where: one for a chosen folder the index
+    /// does not hold, none otherwise. Another folder, another scope or no index for the folder
+    /// drops it.
+    fn keep_walk(&mut self) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let wanted = match (&screen.filters.where_, &self.live) {
+            (Where::Folder(folder), Some(live)) if !live.read(|i| i.is_folder(folder)) => {
+                Some(folder.clone())
+            }
+            _ => None,
+        };
+        if screen.walk.as_ref().map(|w| &w.folder) == wanted.as_ref() {
+            return;
+        }
+        // The old walk goes first.
+        if let Some(screen) = &mut self.screen {
+            screen.walk = None;
+        }
+        let walk = wanted.and_then(|folder| self.start_walk(folder));
+        if let Some(screen) = &mut self.screen {
+            screen.walk = walk;
+        }
+    }
+
+    /// Starts a walk of `folder` on a thread of its own, with the index's rules for it alone
+    /// (see [`rules::Rules::for_folder`]). What it finds goes in as it comes, and the screen is
+    /// refreshed at most every [`WALK_REFRESH_EVERY`] meanwhile, and once at its end.
+    fn start_walk(&mut self, folder: PathBuf) -> Option<FolderWalk> {
+        let rules = self.live.as_ref()?.rules().for_folder(&folder);
+        self.walks_started += 1;
+        let generation = self.walks_started;
+        self.walk_generation.store(generation, Ordering::SeqCst);
+        let walk = FolderWalk {
+            folder: folder.clone(),
+            generation,
+            current: self.walk_generation.clone(),
+            shared: Arc::new(Walking::default()),
+        };
+        let (shared, current, refresh) = (
+            walk.shared.clone(),
+            self.walk_generation.clone(),
+            self.refresh.clone(),
+        );
+        #[cfg(test)]
+        let gate = self.walk_gate.clone();
+        let spawned = std::thread::Builder::new()
+            .name("files-folder".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let keep_going = || {
+                    #[cfg(test)]
+                    if let Some(gate) = &gate {
+                        drop(gate.lock());
+                    }
+                    current.load(Ordering::SeqCst) == generation
+                };
+                let mut asked: Option<Instant> = None;
+                let listed = FileIndex::walk_one_into(
+                    &folder,
+                    &rules,
+                    &shared.index,
+                    &keep_going,
+                    &mut || {
+                        if asked.is_none_or(|at| at.elapsed() >= WALK_REFRESH_EVERY) {
+                            asked = Some(Instant::now());
+                            refresh.ask();
+                        }
+                    },
+                );
+                shared.unreadable.store(!listed, Ordering::SeqCst);
+                shared.done.store(true, Ordering::SeqCst);
+                if keep_going() {
+                    refresh.ask();
+                }
+                tracing::debug!(
+                    listed,
+                    entries = shared.index.lock().map_or(0, |i| i.len()),
+                    took = ?started.elapsed(),
+                    "files: walked a folder outside the index"
+                );
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "files: cannot start a folder walk");
+            walk.shared.unreadable.store(true, Ordering::SeqCst);
+            walk.shared.done.store(true, Ordering::SeqCst);
+        }
+        Some(walk)
+    }
+
+    /// What the Where menu lists: iCloud Drive when it is indexed, and the `[files] roots`
+    /// besides `~` and the iCloud roots (the Home folder and iCloud Drive, listed already).
+    fn where_choices(&self) -> WhereChoices {
+        let places = self.places();
+        let home = &self.config.home;
+        // Left out also while iCloud is signed out, when it has no cloud roots.
+        let drive = rules::resolve(rules::expand(
+            tomakast_core::settings::ICLOUD_DRIVE_ROOT,
+            home,
+        ));
+        let roots: Vec<PathBuf> = self
+            .roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|root| rules::resolve(rules::expand(root, home)))
+            .collect();
+        WhereChoices {
+            icloud: !places.cloud.is_empty(),
+            roots: roots
+                .into_iter()
+                .enumerate()
+                .filter(|(_, root)| {
+                    root != home
+                        && *root != drive
+                        && !places.cloud.iter().any(|cloud| cloud.path == *root)
+                })
+                .map(|(n, root)| {
+                    let title = places.shown_path(&root);
+                    (n, root, title)
+                })
+                .collect(),
+            places,
+        }
+    }
+
+    /// The time the date filters are tested at: now, in local time.
+    fn filter_clock(&self) -> Clock {
+        let now = (self.clock)();
+        Clock {
+            now,
+            utc_offset: (self.utc_offset)(now),
+        }
+    }
+
+    /// The filter option `option` of the menu `button` was chosen: the screen is sent again
+    /// for the new filters, or a custom range form opens.
+    fn choose_filter(&mut self, button: &str, option: &str) -> anyhow::Result<Vec<Effect>> {
+        let choices = self.where_choices();
+        let Some(screen) = &mut self.screen else {
+            return Ok(Vec::new());
+        };
+        let Some(choice) = screen::choose(&screen.filters, button, option, &choices) else {
+            anyhow::bail!("files: unknown filter option {option:?} of {button:?}");
+        };
+        Ok(vec![match choice {
+            Choice::Set(filters) => {
+                // Any pick under Where drops the walk: the same folder picked again is walked
+                // again (it is not watched).
+                if button == screen::WHERE {
+                    screen.walk = None;
+                }
+                screen.filters = filters;
+                Effect::UpdateView(self.screen_view())
+            }
+            Choice::DateForm => {
+                Effect::PushView(View::Form(screen::date_form(screen.filters.date.range)))
+            }
+            Choice::SizeForm => {
+                Effect::PushView(View::Form(screen::size_form(screen.filters.size)))
+            }
+        }])
+    }
+
+    /// A custom range form was submitted: a valid range is set and the form goes, and the
+    /// screen below is sent again by the refresh (a reply to the form cannot update the
+    /// screen). An invalid one shows the form again with what is wrong.
+    fn submit_range(
+        &mut self,
+        form: &str,
+        values: &[(String, FieldValue)],
+    ) -> anyhow::Result<Vec<Effect>> {
+        let Some(screen) = &mut self.screen else {
+            return Ok(vec![Effect::PopView]);
+        };
+        let read = if form == screen::DATE_FORM {
+            screen::read_date_form(values).map(|range| screen.filters.date.range = range)
+        } else {
+            screen::read_size_form(values).map(|size| screen.filters.size = size)
+        };
+        Ok(vec![match read {
+            Ok(()) => {
+                self.refresh.ask();
+                Effect::PopView
+            }
+            Err(form) => Effect::UpdateView(View::Form(form)),
+        }])
     }
 
     /// The screen's rows for `query`: up to [`screen::LIMIT`], the recent files for a blank
-    /// one. Their paths are remembered for their actions. In the grid, a file shows its
-    /// cached thumbnail, and one is asked for when an image has none.
-    fn screen_rows(&mut self, query: &str) -> Vec<ListRow> {
+    /// one. Their paths are remembered for their actions. In Grid, Rows and Columns, a file
+    /// (a package too) shows its cached thumbnail, with its aspect, and one is asked for when
+    /// it has none (Linux: an image).
+    fn screen_rows(&mut self, query: &str, filters: &Filters) -> Vec<ListRow> {
         // The rows asked for before are gone (or asked for again below).
         if let Some(thumbs) = &self.thumbs {
             thumbs.cancel_pending();
@@ -546,44 +897,112 @@ impl FilesModule {
             return Vec::new();
         };
         self.recent.refresh();
-        let now = (self.clock)();
-        let signals = Signals {
-            opened: &self.state.opened,
-            recent: self.recent.paths(),
-            home: &self.config.home,
-            now,
-        };
+        let (opened, recent, now) = (&self.state.opened, self.recent.paths(), (self.clock)());
+        let clock = self.filter_clock();
+        let home = &self.config.home;
         // Only the paths under the lock; the rows are built after it.
-        let hits: Vec<(PathBuf, OsString, bool, i64)> = live.read(|index| {
-            search(index, query, screen::LIMIT, &signals)
+        let hits_in = |index: &FileIndex, places: &Places, scope: &Scope, limit: usize| {
+            let signals = Signals {
+                opened,
+                recent,
+                places,
+                now,
+            };
+            let found = search::search_with(index, query, filters, limit, &signals, scope, &clock);
+            found
                 .into_iter()
                 .map(|found| {
                     let entry = index.entry(found.id);
-                    (
-                        index.path(found.id),
-                        entry.name.to_os_string(),
-                        entry.is_dir,
-                        entry.mtime,
-                    )
+                    let info = EntryInfo {
+                        is_dir: entry.is_dir,
+                        mtime: entry.mtime,
+                        cloud: entry.cloud,
+                        size: entry.size,
+                        created: entry.created,
+                    };
+                    (index.path(found.id), entry.name.to_os_string(), info)
                 })
-                .collect()
-        });
+                .collect::<Vec<(PathBuf, OsString, EntryInfo)>>()
+        };
+        let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
+        let (places, hits) = match walk {
+            // A folder the index does not hold: its own index, all of it (an empty scope builds
+            // no path per entry) but the folder itself, left out of the hits.
+            Some(walk) => {
+                let places = live.read(|index| places_in(home, index));
+                let index = walk
+                    .shared
+                    .index
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut hits = hits_in(&index, &places, &Scope::default(), screen::LIMIT + 1);
+                drop(index);
+                hits.retain(|(path, _, _)| *path != walk.folder);
+                hits.truncate(screen::LIMIT);
+                (places, hits)
+            }
+            None => live.read(|index| {
+                let places = places_in(home, index);
+                let scope = match &filters.where_ {
+                    // No longer held since the walk was kept in step (the index was
+                    // walked again meanwhile): nothing until the next refresh walks it.
+                    Where::Folder(folder) if !index.is_folder(folder) => Scope::nothing(),
+                    place => Scope::of(place, index.cloud(), home),
+                };
+                let hits = hits_in(index, &places, &scope, screen::LIMIT);
+                (places, hits)
+            }),
+        };
+        // The accessory shows what the rows are ordered by: the size, or the date the Date
+        // switch reads (an empty field with a filter set lists the newest).
+        let newest = filters.sort.key == SortKey::Relevance
+            && query.trim().is_empty()
+            && filters.any_filter();
+        let shows = match filters.sort.key {
+            SortKey::Size => RowEnd::Size,
+            SortKey::Date => RowEnd::Date(filters.date.field),
+            _ if newest => RowEnd::Date(filters.date.field),
+            _ => RowEnd::Date(DateField::Modified),
+        };
         let layout = self.state.layout;
         hits.into_iter()
-            .map(|(path, name, is_dir, mtime)| {
+            .map(|(path, name, info)| {
+                let EntryInfo {
+                    is_dir,
+                    mtime,
+                    cloud,
+                    size,
+                    created,
+                } = info;
+                let dataless = self.is_dataless(&path, cloud);
                 let id = item_id(&path);
-                let thumb = (layout == Layout::Grid && !is_dir)
-                    .then(|| self.thumbnail(&path, mtime))
-                    .flatten();
+                // A package shows as a file, with its thumbnail; not one that is not
+                // downloaded, which asking might download.
+                let thumbed = layout != Layout::List
+                    && shown_as_file(&path, is_dir, dataless)
+                    && !(is_dir && dataless);
+                let thumb = thumbed.then(|| self.thumbnail(&path, mtime)).flatten();
+                let (icon, aspect) = match thumb {
+                    Some(thumb) => {
+                        let aspect = thumbs::png_aspect(&thumb);
+                        (Icon::File(thumb), aspect)
+                    }
+                    None => (self.icon_of(&path, &name, is_dir, dataless), None),
+                };
                 let shown = Shown {
                     id: local_part(&id).to_string(),
                     title: display_name(&name),
-                    subtitle: display_parent(&path, &self.config.home),
-                    icon: match thumb {
-                        Some(thumb) => Icon::File(thumb),
-                        None => self.icon_of(&path, &name, is_dir),
+                    subtitle: places.shown_parent(&path),
+                    icon: in_cloud(icon, dataless),
+                    aspect,
+                    accessory: match shows {
+                        RowEnd::Size => screen::size_label(size),
+                        RowEnd::Date(DateField::Modified) => {
+                            modified_label(mtime, now, &chrono::Local)
+                        }
+                        RowEnd::Date(DateField::Created) => created
+                            .map_or(String::new(), |t| modified_label(t, now, &chrono::Local)),
                     },
-                    modified: modified_label(mtime, now, &chrono::Local),
                 };
                 self.handed.remember(id, path);
                 screen::row(shown, layout)
@@ -591,16 +1010,117 @@ impl FilesModule {
             .collect()
     }
 
-    /// The cached thumbnail of the file at `path`; without one, it is asked for (an image),
-    /// and the screen is refreshed once it is made.
+    /// The cached thumbnail of the file at `path`. Without one, or with one smaller than
+    /// [`thumbs::SIZE`] (another app's `large` or `normal`, Linux), ours is asked for (Linux: an
+    /// image), and the screen is refreshed once it is made.
     fn thumbnail(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
         let thumbs = self.thumbs.as_ref()?;
         let cached = thumbs.cached(path, mtime);
-        if cached.is_none() {
+        if cached.as_ref().is_none_or(|c| !c.full) {
             let refresh = self.refresh.clone();
             thumbs.request(path, mtime, move || refresh.ask());
         }
-        cached
+        cached.map(|c| c.path)
+    }
+
+    /// The preview of the file or folder at `path`, whose own metadata (a link not followed)
+    /// is `meta`, titled as its row (a root by its title). It is not downloaded (`dataless`)
+    /// as the index found it or as the disk says now; such a file is never read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn preview(&mut self, path: PathBuf, meta: &std::fs::Metadata) -> tomakast_core::Preview {
+        let indexed = self.live.as_ref().and_then(|live| {
+            live.read(|index| {
+                let entry = index.entry(index.id_of(&path)?);
+                Some((display_name(entry.name), entry.cloud))
+            })
+        });
+        let (title, cloud) = indexed.unwrap_or_else(|| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            (display_name(name), false)
+        });
+        let dataless = self.is_dataless(&path, cloud);
+        let unix = |time: std::io::Result<SystemTime>| {
+            let since = time.ok()?.duration_since(UNIX_EPOCH).ok()?;
+            i64::try_from(since.as_secs()).ok()
+        };
+        tomakast_core::Preview {
+            title,
+            size: (!meta.is_dir()).then_some(meta.len()),
+            modified: index::mtime_secs(meta),
+            created: unix(meta.created()),
+            dataless,
+            body: self.preview_body(&path, meta, dataless),
+            path,
+        }
+    }
+
+    /// Quick Look draws the file, and nothing of it is read here; with `[files]
+    /// builtin_preview` on, the launcher's own preview, as on Linux, with the system's icon
+    /// of the file on its info card.
+    #[cfg(target_os = "macos")]
+    fn preview_body(
+        &mut self,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
+    ) -> tomakast_core::PreviewBody {
+        if !self.builtin_preview.load(Ordering::Relaxed) {
+            return tomakast_core::PreviewBody::System;
+        }
+        // The bytes read here never download a file the check below missed (one taken off
+        // the Mac since): the read fails instead.
+        cloud::forbid_downloads_on_this_thread();
+        // A package (an app, an `.rtfd`) is one file, as in the rows: not its insides.
+        let package = meta.is_dir() && rules::is_package(path);
+        let body = if package {
+            tomakast_core::PreviewBody::Info(Icon::Named(String::new()))
+        } else {
+            self.own_preview_body(path, meta, dataless)
+        };
+        match body {
+            tomakast_core::PreviewBody::Info(_) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                tomakast_core::PreviewBody::Info(self.icon_of(path, name, meta.is_dir(), dataless))
+            }
+            body => body,
+        }
+    }
+
+    /// The launcher's own preview: see [`preview::body`].
+    #[cfg(target_os = "linux")]
+    fn preview_body(
+        &mut self,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
+    ) -> tomakast_core::PreviewBody {
+        self.own_preview_body(path, meta, dataless)
+    }
+
+    /// The launcher's own preview: see [`preview::body`].
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn own_preview_body(
+        &mut self,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        dataless: bool,
+    ) -> tomakast_core::PreviewBody {
+        let mime = self.mime.get_or_insert_with(MimeDb::system);
+        let decoder = self
+            .preview_decoder
+            .get_or_insert_with(thumbs::default_decoder);
+        preview::body(
+            path,
+            meta,
+            dataless,
+            &mut preview::Sources {
+                mime,
+                thumbs: self.thumbs.as_ref(),
+                renditions: &self.config.data_dir.join(PREVIEWS_DIR),
+                decoder: decoder.as_mut(),
+                hidden: self.hidden.load(Ordering::Relaxed),
+            },
+        )
     }
 
     /// Runs `action_id` on the file or folder `id`, from the root list or the screen.
@@ -614,6 +1134,8 @@ impl FilesModule {
         let _ = screen_query;
         match action_id {
             "open" | "reveal" | "copy-path" => {}
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            PREVIEW_ACTION => {}
             #[cfg(target_os = "linux")]
             "open-with" => {}
             _ => anyhow::bail!("files: unknown action {action_id:?}"),
@@ -622,12 +1144,13 @@ impl FilesModule {
             .path_of(id)
             .ok_or_else(|| anyhow::anyhow!("files: unknown item {}", id.as_str()))?;
         // Not `exists`: that follows symbolic links, and the index holds the links themselves.
-        if std::fs::symlink_metadata(&path).is_err() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             if let Some(live) = &self.live {
                 live.recheck(&path);
             }
-            anyhow::bail!("File not found: {}", display_path(&path, &self.config.home));
-        }
+            anyhow::bail!("File not found: {}", self.places().shown_path(&path));
+        };
+        let _ = &meta;
         match action_id {
             "open" => {
                 self.opener.open(&path)?;
@@ -638,6 +1161,9 @@ impl FilesModule {
                 self.opener.reveal(&path)?;
                 Ok(vec![Effect::CloseWindow])
             }
+            // The window stays: the preview is shown over the results.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            PREVIEW_ACTION => Ok(vec![Effect::Preview(Box::new(self.preview(path, &meta)))]),
             #[cfg(target_os = "linux")]
             "open-with" => Ok(self.open_with_list(path, screen_query)),
             _ => Ok(vec![
@@ -724,7 +1250,7 @@ impl FilesModule {
             if let Some(live) = &self.live {
                 live.recheck(&file);
             }
-            anyhow::bail!("File not found: {}", display_path(&file, &self.config.home));
+            anyhow::bail!("File not found: {}", self.places().shown_path(&file));
         }
         self.open_with_backend.launch(&entry, &file)?;
         self.record_open(&file);
@@ -746,11 +1272,17 @@ pub(crate) fn path_actions() -> Vec<Action> {
         title: title.to_string(),
         shortcut: shortcut.map(str::to_string),
     };
-    let mut actions = vec![
-        action("open", "Open", None),
+    let mut actions = vec![action("open", "Open", None)];
+    // No key of its own: the launcher binds the preview key itself (`mod+y`, Space).
+    if cfg!(target_os = "macos") {
+        actions.push(action(PREVIEW_ACTION, "Quick Look", None));
+    } else if cfg!(target_os = "linux") {
+        actions.push(action(PREVIEW_ACTION, "Preview", None));
+    }
+    actions.extend([
         action("reveal", "Show in File Manager", Some("ctrl+shift+f")),
         action("copy-path", "Copy Path", Some("ctrl+shift+c")),
-    ];
+    ]);
     if cfg!(target_os = "linux") {
         actions.push(action("open-with", "Open With…", Some("ctrl+o")));
     }
@@ -792,6 +1324,15 @@ fn command_item() -> Item {
         }],
         source: None,
     }
+}
+
+/// Local time's offset from UTC at `at` (Unix seconds), in seconds.
+fn local_offset(at: i64) -> i32 {
+    use chrono::{Offset, TimeZone};
+    chrono::Local
+        .timestamp_opt(at, 0)
+        .earliest()
+        .map_or(0, |t| t.offset().fix().local_minus_utc())
 }
 
 fn unix_now() -> i64 {
@@ -848,7 +1389,7 @@ impl Module for FilesModule {
         if item.id == ItemId::new(PROVIDER, MORE) {
             self.screen = Some(Screen {
                 query: self.root_query.clone(),
-                revision: 0,
+                ..Screen::default()
             });
             return Ok(vec![Effect::PushView(self.screen_view())]);
         }
@@ -872,21 +1413,35 @@ impl Module for FilesModule {
                 _ => Ok(Vec::new()),
             };
         }
+        if view.0 == screen::DATE_FORM || view.0 == screen::SIZE_FORM {
+            return match event {
+                ViewEvent::FormSubmitted { values } => self.submit_range(&view.0, &values),
+                _ => Ok(Vec::new()),
+            };
+        }
         if view.0 != screen::VIEW_ID {
             return Ok(Vec::new());
         }
         match event {
             ViewEvent::QueryChanged { revision, text, .. } => {
-                self.screen = Some(Screen {
-                    query: text,
-                    revision,
-                });
+                // The filters stay as they are.
+                let screen = self.screen.get_or_insert_with(Screen::default);
+                screen.query = text;
+                screen.revision = revision;
                 Ok(vec![Effect::UpdateView(self.screen_view())])
             }
-            ViewEvent::ActionChosen { action_id, .. } if action_id == screen::TOGGLE => {
-                self.state.layout = self.state.layout.flipped();
+            ViewEvent::ActionChosen { action_id, .. }
+                if action_id == screen::TOGGLE || screen::shown_by(&action_id).is_some() =>
+            {
+                self.state.layout =
+                    screen::shown_by(&action_id).unwrap_or_else(|| self.state.layout.next());
                 self.save_state();
                 Ok(vec![Effect::UpdateView(self.screen_view())])
+            }
+            ViewEvent::ActionChosen { row_id, action_id }
+                if screen::FILTER_BUTTONS.contains(&action_id.as_str()) =>
+            {
+                self.choose_filter(&action_id, &row_id)
             }
             ViewEvent::ActionChosen { row_id, action_id } => {
                 let id = ItemId::new(PROVIDER, &row_id);
@@ -931,6 +1486,94 @@ impl Module for FilesModule {
             effects.push(Effect::UpdateView(self.screen_view()));
         }
         Ok(effects)
+    }
+}
+
+/// Whether an entry is shown as a file: a file, or a package (an app, a `.pages` document),
+/// as in Finder. A folder not downloaded from iCloud is a package when its name has an
+/// extension: the system's test is not asked here, on a thread that may download (every such
+/// folder iCloud had in the spike was a package).
+fn shown_as_file(path: &Path, is_dir: bool, dataless: bool) -> bool {
+    !is_dir
+        || if dataless {
+            path.extension().is_some()
+        } else {
+            rules::is_package(path)
+        }
+}
+
+/// What the screen's rows need of an entry, besides its path and name.
+struct EntryInfo {
+    is_dir: bool,
+    mtime: i64,
+    /// Not downloaded at the index's last look.
+    cloud: bool,
+    size: u64,
+    created: Option<i64>,
+}
+
+/// What a screen row shows at its end.
+#[derive(Clone, Copy)]
+enum RowEnd {
+    Size,
+    Date(DateField),
+}
+
+/// How paths read: `~`, and the iCloud roots `index` holds.
+fn places_in(home: &Path, index: &FileIndex) -> Places {
+    Places {
+        home: home.to_path_buf(),
+        cloud: index.cloud().to_vec(),
+    }
+}
+
+/// `icon` with the cloud mark when the file is `dataless` (not downloaded).
+fn in_cloud(icon: Icon, dataless: bool) -> Icon {
+    if dataless {
+        Icon::InCloud(Box::new(icon))
+    } else {
+        icon
+    }
+}
+
+/// A temporary folder at its resolved path: on macOS the rules resolve symbolic links in roots
+/// (macOS's `/var` is one, to `/private/var`), so the tests' paths must be resolved too.
+#[cfg(test)]
+pub(crate) fn tempdir() -> tempfile::TempDir {
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temp folder resolves");
+    tempfile::TempDir::new_in(base).expect("a temp folder")
+}
+
+/// Root reads any folder; the tests of unreadable folders mean nothing then.
+#[cfg(all(test, unix))]
+pub(crate) fn running_as_root() -> bool {
+    let probe = tempdir();
+    let dir = probe.path().join("locked");
+    let _locked = Locked::new(&dir);
+    std::fs::read_dir(&dir).is_ok()
+}
+
+/// A folder made with mode 000; readable again when dropped, so its temp dir can go.
+#[cfg(all(test, unix))]
+pub(crate) struct Locked(PathBuf);
+
+#[cfg(all(test, unix))]
+impl Locked {
+    pub(crate) fn new(dir: &Path) -> Locked {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Locked(dir.to_path_buf())
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
     }
 }
 
@@ -1002,7 +1645,7 @@ mod tests {
 
     impl Env {
         fn new() -> Env {
-            let tmp = TempDir::new().unwrap();
+            let tmp = crate::tempdir();
             let home = tmp.path().join("home");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(tmp.path().join("cfg")).unwrap();
@@ -1179,20 +1822,68 @@ mod tests {
         assert_eq!(item.subtitle.as_deref(), Some("~/docs"));
         assert_eq!(item.keywords, ["~/docs/fire.txt"]);
         assert_type_icon(&env, &item.icon, "text-plain");
-        let mut expected = vec!["open", "reveal", "copy-path"];
+        let mut expected = vec!["open"];
+        let mut keys = vec![None];
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            expected.push(PREVIEW_ACTION);
+            keys.push(None);
+        }
+        expected.extend(["reveal", "copy-path"]);
         if cfg!(target_os = "linux") {
             expected.push("open-with");
         }
         assert_eq!(action_ids(item), expected);
         let shortcuts: Vec<Option<&str>> =
             item.actions.iter().map(|a| a.shortcut.as_deref()).collect();
-        let mut keys = vec![None, Some("ctrl+shift+f"), Some("ctrl+shift+c")];
+        keys.extend([Some("ctrl+shift+f"), Some("ctrl+shift+c")]);
         if cfg!(target_os = "linux") {
             keys.push(Some("ctrl+o"));
         }
         assert_eq!(shortcuts, keys);
-        let titles: Vec<&str> = item.actions.iter().map(|a| a.title.as_str()).collect();
+        let titles: Vec<&str> = item
+            .actions
+            .iter()
+            .map(|a| a.title.as_str())
+            .filter(|t| !["Quick Look", "Preview"].contains(t))
+            .collect();
         assert_eq!(titles[..3], ["Open", "Show in File Manager", "Copy Path"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn package_is_shown_as_a_file() {
+        let env = Env::new();
+        let inner = env.touch("apps/Fireworks.app/Contents/Info.plist");
+        let app = env.home.join("apps/Fireworks.app");
+        let mut module = env.start(&app);
+        assert!(!module.indexed(&inner));
+        let items = module.root("fireworks");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, item_id(&app));
+        assert_eq!(items[0].kind, ItemKind::File);
+        // Its own icon, not a plain folder's: the PNG the item carries is the one rendered for
+        // the app itself (the file name is a hash of what the system was asked for).
+        let rendered = |path: &Path, is_dir: bool| {
+            let icons = tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"));
+            icons
+                .icon(path, is_dir, false, &env.home)
+                .and_then(|png| png.file_name().map(|n| n.to_owned()))
+        };
+        let Some(Icon::File(png)) = &items[0].icon else {
+            panic!("{:?}", items[0].icon);
+        };
+        let shown = png.file_name().map(|n| n.to_owned());
+        assert_eq!(shown, rendered(&app, true));
+        assert_ne!(shown, rendered(&env.home.join("apps/Plain"), true));
+    }
+
+    #[test]
+    fn a_folder_not_downloaded_is_a_file_when_it_has_an_extension() {
+        // No such paths exist: the system's test is not asked for them.
+        assert!(shown_as_file(Path::new("/nowhere/Game.app"), true, true));
+        assert!(!shown_as_file(Path::new("/nowhere/Photos"), true, true));
+        assert!(shown_as_file(Path::new("/nowhere/notes"), false, true));
+        assert!(!shown_as_file(Path::new("/nowhere/Game.app"), true, false));
     }
 
     #[test]
@@ -1208,6 +1899,206 @@ mod tests {
         assert_eq!(folder.kind, ItemKind::Folder);
         assert_type_icon(&env, &folder.icon, "folder");
         assert_eq!(folder.subtitle.as_deref(), Some("~/projects"));
+    }
+
+    /// Files and folders, in the root list and on the screen, can be previewed: the action
+    /// right after Open, named as the system names it, with no key of its own (the launcher
+    /// binds the preview key itself).
+    #[test]
+    fn file_rows_have_preview_after_open() {
+        let env = Env::new();
+        let fire = env.touch("firebird/fire.txt");
+        let mut module = env.start(&fire);
+        let items = module.root("fire");
+        assert_eq!(items.len(), 2, "the folder and the file");
+        let rows = [
+            items[0].actions.clone(),
+            items[1].actions.clone(),
+            screen::row_actions(Layout::List),
+        ];
+        for actions in rows {
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                let title = if cfg!(target_os = "macos") {
+                    "Quick Look"
+                } else {
+                    "Preview"
+                };
+                assert_eq!(
+                    actions[1],
+                    Action {
+                        id: PREVIEW_ACTION.into(),
+                        title: title.into(),
+                        shortcut: None,
+                    }
+                );
+            } else {
+                assert!(actions.iter().all(|a| a.id != PREVIEW_ACTION));
+            }
+        }
+    }
+
+    /// The preview of `item`, from the root list.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn preview_of(module: &mut FilesModule, item: &Item) -> tomakast_core::Preview {
+        let effects = module.run_action(item, PREVIEW_ACTION).unwrap();
+        let [Effect::Preview(preview)] = &effects[..] else {
+            panic!("not a lone preview: {effects:?}");
+        };
+        (**preview).clone()
+    }
+
+    /// Not downloaded, as the index found it or as the disk says now: the preview says so,
+    /// and on Linux shows the type icon without reading the file.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn preview_reports_dataless() {
+        let env = Env::new();
+        let walked = env.touch("docs/fire-walked.txt");
+        let now = env.touch("docs/fire-now.txt");
+        let plain = env.touch("docs/fire-plain.txt");
+        let fetched = env.touch("docs/fire-fetched.txt");
+        let mut module = env.start(&walked);
+        wait_for("all four", || {
+            module.indexed(&now) && module.indexed(&plain) && module.indexed(&fetched)
+        });
+        module.live.as_ref().unwrap().write_index(|i| {
+            i.set_cloud(&walked);
+            i.set_cloud(&fetched);
+        });
+        // The disk cannot say of `walked`: the index's flag holds. `fetched` was downloaded
+        // since the index looked: the disk's answer wins.
+        module.dataless_at =
+            |path| (!path.ends_with("fire-walked.txt")).then(|| path.ends_with("fire-now.txt"));
+        for (path, dataless) in [
+            (&walked, true),
+            (&now, true),
+            (&plain, false),
+            (&fetched, false),
+        ] {
+            // The root list shows three files: each is looked for by its own name.
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let items = module.root(name);
+            let item = items.iter().find(|i| i.id == item_id(path)).unwrap();
+            let preview = preview_of(&mut module, item);
+            assert_eq!(preview.dataless, dataless, "{}", path.display());
+            if cfg!(target_os = "macos") {
+                assert_eq!(preview.body, tomakast_core::PreviewBody::System);
+            } else if dataless {
+                assert!(
+                    matches!(preview.body, tomakast_core::PreviewBody::Info(_)),
+                    "{:?}",
+                    preview.body
+                );
+            } else {
+                assert_eq!(preview.body, tomakast_core::PreviewBody::Text("x".into()));
+            }
+        }
+    }
+
+    /// On macOS Quick Look draws the file: the module reads only its metadata.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_on_macos_is_system() {
+        use std::os::unix::fs::PermissionsExt;
+        let env = Env::new();
+        let fire = env.touch("docs/fire.txt");
+        let dir = env.home.join("docs/firebird");
+        fs::create_dir_all(&dir).unwrap();
+        let mut module = env.start(&fire);
+        wait_for("the folder", || module.indexed(&dir));
+        // Unreadable: a preview that opened it would fail.
+        fs::set_permissions(&fire, fs::Permissions::from_mode(0o000)).unwrap();
+        let items = module.root("fire");
+        let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+        let file = preview_of(&mut module, item(&fire));
+        let meta = fs::symlink_metadata(&fire).unwrap();
+        assert_eq!(
+            file,
+            tomakast_core::Preview {
+                path: fire.clone(),
+                title: "fire.txt".into(),
+                size: Some(1),
+                modified: index::mtime_secs(&meta),
+                created: Some(
+                    meta.created()
+                        .unwrap()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs() as i64
+                ),
+                dataless: false,
+                body: tomakast_core::PreviewBody::System,
+            }
+        );
+        let folder = preview_of(&mut module, item(&dir));
+        assert_eq!(folder.size, None);
+        assert_eq!(folder.title, "firebird");
+        assert_eq!(folder.body, tomakast_core::PreviewBody::System);
+    }
+
+    /// With `[files] builtin_preview` on, macOS previews as Linux does: text, a folder's
+    /// entries, and an info card with the system's icon of the file for the rest; a change of
+    /// the switch applies to the next preview.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn builtin_preview_on_macos_reads_like_linux() {
+        use tomakast_core::PreviewBody;
+        let env = Env::new();
+        fs::write(env.config_file(), "[files]\nbuiltin_preview = true\n").unwrap();
+        let fire = env.touch("docs/fire.txt");
+        fs::write(&fire, "hello fire\n").unwrap();
+        let other = env.touch("docs/fireplace.bin");
+        let dir = env.home.join("docs/firebird");
+        fs::create_dir_all(dir.join("nest")).unwrap();
+        fs::write(dir.join("a.txt"), b"x").unwrap();
+        let app = env.home.join("docs/firetruck.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        let mut module = env.start(&fire);
+        wait_for("all four", || {
+            module.indexed(&dir) && module.indexed(&other) && module.indexed(&app)
+        });
+        wait_for("the switch read", || {
+            module.builtin_preview.load(Ordering::Relaxed)
+        });
+        let items = module.root("fire");
+        let item = |path: &Path| {
+            items
+                .iter()
+                .find(|i| i.id == item_id(path))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            preview_of(&mut module, &item(&fire)).body,
+            PreviewBody::Text("hello fire\n".into())
+        );
+        assert_eq!(
+            preview_of(&mut module, &item(&dir)).body,
+            PreviewBody::Entries(vec!["nest".into(), "a.txt".into()])
+        );
+        let PreviewBody::Info(icon) = preview_of(&mut module, &item(&other)).body else {
+            panic!("an unknown file is an info card");
+        };
+        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        // A package is one file, not its insides.
+        let trucks = module.root("firetruck");
+        let truck = trucks
+            .iter()
+            .find(|i| i.id == item_id(&app))
+            .expect("the app is found");
+        let PreviewBody::Info(icon) = preview_of(&mut module, truck).body else {
+            panic!("a package is an info card");
+        };
+        assert!(matches!(icon, Icon::File(_)), "the system's icon: {icon:?}");
+        // Off again: Quick Look draws the next one.
+        fs::write(env.config_file(), "[files]\nbuiltin_preview = false\n").unwrap();
+        wait_for("the switch read again", || {
+            !module.builtin_preview.load(Ordering::Relaxed)
+        });
+        assert_eq!(
+            preview_of(&mut module, &item(&fire)).body,
+            PreviewBody::System
+        );
     }
 
     #[test]
@@ -1264,7 +2155,7 @@ mod tests {
         let mut module = env.start_with(&fire, no_watcher);
         let item = module.root("fire").remove(0);
         fs::remove_file(&fire).unwrap();
-        for action in ["open", "reveal", "copy-path"] {
+        for action in item.actions.iter().map(|a| a.id.as_str()) {
             let err = module.run_action(&item, action).unwrap_err().to_string();
             assert_eq!(err, "File not found: ~/docs/fire.txt", "{action}");
         }
@@ -1348,6 +2239,57 @@ mod tests {
         }
     }
 
+    /// A file in iCloud Drive reads as Finder shows it, in its subtitle, the path the engine
+    /// matches and the message when it is gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn icloud_file_reads_as_finder() {
+        let env = Env::new();
+        let report = env.touch("Library/Mobile Documents/com~apple~CloudDocs/Work/report.pdf");
+        let no_watcher = Options {
+            watch_cap: 0,
+            ..Options::default()
+        };
+        let mut module = env.start_with(&report, no_watcher);
+        let items = module.root("report");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subtitle.as_deref(), Some("iCloud Drive › Work"));
+        assert_eq!(items[0].keywords, ["iCloud Drive/Work/report.pdf"]);
+        fs::remove_file(&report).unwrap();
+        let err = module
+            .run_action(&items[0], "open")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "File not found: iCloud Drive › Work › report.pdf");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_home_reached_through_a_link_is_still_shown_as_tilde() {
+        let env = Env::new();
+        let fire = env.touch("docs/fire.txt");
+        let link = env.tmp.path().join("home-link");
+        std::os::unix::fs::symlink(&env.home, &link).unwrap();
+        let config = FilesConfig {
+            config_file: env.config_file(),
+            data_dir: env.tmp.path().join("data"),
+            home: link,
+            thumbnail_root: env.thumbnail_root(),
+            recent_file: None,
+        };
+        let mut module =
+            FilesModule::with_parts(config, Box::new(env.recorder.clone()), Some(env.mime()));
+        module.begin(Options {
+            global_ignore: false,
+            ..Options::default()
+        });
+        wait_for("the index", || module.indexed(&fire));
+        let items = module.root("fire");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subtitle.as_deref(), Some("~/docs"));
+        assert_eq!(items[0].keywords, ["~/docs/fire.txt"]);
+    }
+
     #[test]
     fn without_a_home_folder_nothing_starts() {
         let env = Env::new();
@@ -1395,7 +2337,10 @@ mod tests {
         use super::*;
         use crate::screen::{TOGGLE, VIEW_ID};
         use crate::state::{Layout, State};
-        use tomakast_core::{Accessory, ListLayout, ListView, View, ViewEvent, ViewId};
+        use tomakast_core::{
+            Accessory, FieldKind, FieldValue, FormView, ListLayout, ListView, View, ViewEvent,
+            ViewId,
+        };
 
         fn view_id() -> ViewId {
             ViewId(VIEW_ID.to_string())
@@ -1454,8 +2399,11 @@ mod tests {
         }
 
         fn toggle_title(view: &ListView) -> &str {
-            let toggle = view.rows[0].actions.last().unwrap();
-            assert_eq!(toggle.id, TOGGLE);
+            let toggle = view.rows[0]
+                .actions
+                .iter()
+                .find(|a| a.id == TOGGLE)
+                .unwrap();
             &toggle.title
         }
 
@@ -1478,7 +2426,7 @@ mod tests {
             let mut module = env.start(&fire);
             let pushed = module.push_screen();
             assert_eq!(pushed.layout, ListLayout::Grid { columns: 5 });
-            assert_eq!(toggle_title(&pushed), "Show as List");
+            assert_eq!(toggle_title(&pushed), "Show as Rows");
         }
 
         #[test]
@@ -1558,7 +2506,7 @@ mod tests {
         }
 
         #[test]
-        fn toggle_flips_and_persists_layout() {
+        fn toggle_cycles_all_four_and_persists() {
             let env = Env::new();
             let fire = env.touch("fire.txt");
             let mut module = env.start(&fire);
@@ -1573,7 +2521,7 @@ mod tests {
             assert_eq!(grid.query, "fire");
             assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
             assert_eq!(row_ids(grid), [local(&fire)]);
-            assert_eq!(toggle_title(grid), "Show as List");
+            assert_eq!(toggle_title(grid), "Show as Rows");
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::Grid);
             assert!(env.recorder.opened.lock().unwrap().is_empty());
 
@@ -1582,8 +2530,83 @@ mod tests {
             assert_eq!(again.push_screen().layout, ListLayout::Grid { columns: 5 });
 
             let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            assert_eq!(list(&effects[0]).layout, ListLayout::Justified);
+            assert_eq!(toggle_title(list(&effects[0])), "Show as Columns");
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Rows);
+
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
+            assert_eq!(toggle_title(list(&effects[0])), "Show as List");
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
+
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
             assert_eq!(list(&effects[0]).layout, ListLayout::Rows);
             assert_eq!(State::load(&data_dir(&env)).layout, Layout::List);
+        }
+
+        #[test]
+        fn show_as_columns_jumps_there() {
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            module.push_screen();
+            module.type_in(3, "fire");
+
+            let effects = module
+                .choose(&local(&fire), crate::screen::SHOW_COLUMNS)
+                .unwrap();
+            assert_eq!(effects.len(), 1, "{effects:?}");
+            assert_eq!(list(&effects[0]).layout, ListLayout::Masonry { columns: 5 });
+            assert_eq!(State::load(&data_dir(&env)).layout, Layout::Columns);
+            assert!(env.recorder.opened.lock().unwrap().is_empty());
+        }
+
+        /// In Rows a file with a cached thumbnail carries its aspect; a folder none; in the
+        /// list nothing does.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn rows_carry_their_thumbnail_aspect() {
+            let env = Env::new();
+            let pic = env.home.join("pic.png");
+            image::RgbImage::from_pixel(600, 300, image::Rgb([9, 9, 9]))
+                .save(&pic)
+                .unwrap();
+            let folder = env.home.join("pic folder");
+            fs::create_dir_all(&folder).unwrap();
+            let mut module = env.start(&pic);
+            wait_for("the folder", || module.indexed(&folder));
+            let mtime = index::mtime_secs(&fs::metadata(&pic).unwrap());
+            let thumb = if cfg!(target_os = "macos") {
+                env.thumbnail_root()
+                    .join(crate::thumbs::cache_name(&pic, mtime))
+            } else {
+                env.thumbnail_root()
+                    .join("x-large")
+                    .join(crate::thumbs::thumbnail_name(&pic))
+            };
+            fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            #[cfg(target_os = "linux")]
+            crate::thumbs::generate(&pic, mtime, &thumb, &mut *crate::thumbs::default_decoder())
+                .unwrap();
+            #[cfg(target_os = "macos")]
+            image::RgbImage::from_pixel(512, 256, image::Rgb([9, 9, 9]))
+                .save(&thumb)
+                .unwrap();
+
+            module.push_screen();
+            let listed = module.type_in(1, "pic");
+            assert_eq!(listed.rows.len(), 2);
+            assert!(listed.rows.iter().all(|r| r.aspect.is_none()));
+
+            let effects = module
+                .choose(&local(&pic), crate::screen::SHOW_ROWS)
+                .unwrap();
+            let rows = list(&effects[0]);
+            assert_eq!(rows.layout, ListLayout::Justified);
+            let row_of = |path: &Path| rows.rows.iter().find(|r| r.id == local(path)).unwrap();
+            assert_eq!(row_of(&pic).icon, Some(Icon::File(thumb)));
+            assert_eq!(row_of(&pic).aspect, Some(2.0));
+            assert_eq!(row_of(&folder).aspect, None);
         }
 
         #[test]
@@ -1660,6 +2683,38 @@ mod tests {
             let err = module.choose(&row, "open").unwrap_err().to_string();
             assert_eq!(err, "File not found: ~/docs/fire.txt");
             assert!(env.recorder.opened.lock().unwrap().is_empty());
+        }
+
+        /// A preview, from the root list or the screen, keeps the window open and is not an
+        /// open: nothing is launched, counted or ranked.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn preview_never_closes_the_window() {
+            let env = Env::new();
+            let fire = env.touch("docs/fire.txt");
+            let mut module = env.start(&fire);
+            let item = module.root("fire").remove(0);
+            let preview = preview_of(&mut module, &item);
+            assert_eq!(preview.path, fire);
+            assert_eq!(preview.title, "fire.txt");
+            assert_eq!(preview.size, Some(1));
+            assert!(!preview.dataless);
+            let body = if cfg!(target_os = "macos") {
+                tomakast_core::PreviewBody::System
+            } else {
+                tomakast_core::PreviewBody::Text("x".into())
+            };
+            assert_eq!(preview.body, body);
+
+            module.push_screen();
+            module.type_in(1, "fire");
+            let effects = module.choose(&local(&fire), PREVIEW_ACTION).unwrap();
+            assert!(
+                matches!(&effects[..], [Effect::Preview(p)] if **p == preview),
+                "{effects:?}"
+            );
+            assert!(env.recorder.opened.lock().unwrap().is_empty());
+            assert!(module.state.opened.is_empty());
         }
 
         #[test]
@@ -1823,15 +2878,121 @@ mod tests {
             assert_eq!(updated.layout, ListLayout::Grid { columns: 5 });
             let thumb = env
                 .thumbnail_root()
-                .join("large")
+                .join("x-large")
                 .join(crate::thumbs::thumbnail_name(&pic));
             assert_eq!(icon_of(updated, &pic), Some(Icon::File(thumb.clone())));
             assert_eq!(icon_of(updated, &doc), theme_icon("text-plain"));
-            assert_eq!(image::image_dimensions(&thumb).unwrap(), (256, 128));
+            assert_eq!(image::image_dimensions(&thumb).unwrap(), (512, 256));
             // One thumbnail, one wake-up; the refresh asks for nothing new.
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(env.wakes.load(Ordering::SeqCst), 2);
             assert_eq!(module.thumbs.as_ref().unwrap().queued(), 0);
+        }
+
+        /// A file not downloaded wears the cloud mark over its type icon, in the root list, the
+        /// screen's rows and its grid; a downloaded one does not.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn dataless_entry_has_cloud_icon() {
+            let env = Env::new();
+            let fire = env.touch("docs/fire.txt");
+            let plain = env.touch("docs/fireplace.txt");
+            let mut module = env.start(&fire);
+            wait_for("both files", || module.indexed(&plain));
+            module
+                .live
+                .as_ref()
+                .unwrap()
+                .write_index(|i| i.set_cloud(&fire));
+            module.dataless_at = |path| Some(path.ends_with("fire.txt"));
+            #[track_caller]
+            fn marked(env: &Env, icon: &Option<Icon>) {
+                let Some(Icon::InCloud(inner)) = icon else {
+                    panic!("no cloud mark: {icon:?}");
+                };
+                assert_type_icon(env, &Some((**inner).clone()), "text-plain");
+            }
+            let items = module.root("fire");
+            let item = |path: &Path| items.iter().find(|i| i.id == item_id(path)).unwrap();
+            marked(&env, &item(&fire).icon);
+            assert_eq!(item(&fire).kind, ItemKind::File);
+            assert_type_icon(&env, &item(&plain).icon, "text-plain");
+
+            module.push_screen();
+            let icon_of = |view: &ListView, path: &Path| {
+                let row = view.rows.iter().find(|r| r.id == local(path)).unwrap();
+                row.icon.clone()
+            };
+            let listed = module.type_in(1, "fire");
+            marked(&env, &icon_of(&listed, &fire));
+            assert_type_icon(&env, &icon_of(&listed, &plain), "text-plain");
+            let effects = module.choose(&local(&fire), TOGGLE).unwrap();
+            let grid = list(&effects[0]);
+            assert_eq!(grid.layout, ListLayout::Grid { columns: 5 });
+            marked(&env, &icon_of(grid, &fire));
+            assert_type_icon(&env, &icon_of(grid, &plain), "text-plain");
+        }
+
+        /// The grid shows a package (an `.rtfd`) as a file, with its thumbnail: one is asked
+        /// for, but not for a package not downloaded (it might be), nor for a folder.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn grid_asks_for_a_packages_thumbnail_unless_dataless() {
+            let env = Env::new();
+            let notes = env.home.join("docs/Notes.rtfd");
+            let old = env.home.join("docs/Old.rtfd");
+            let folder = env.home.join("docs/rtfd things");
+            for dir in [&notes, &old, &folder] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let mut module = env.start(&notes);
+            wait_for("all three", || {
+                module.indexed(&old) && module.indexed(&folder)
+            });
+            module.dataless_at = |path| Some(path.ends_with("Old.rtfd"));
+            module.thumbs = Some(crate::thumbs::Thumbs::held(env.thumbnail_root()));
+            module.push_screen();
+            let listed = module.type_in(1, "rtfd");
+            assert_eq!(listed.rows.len(), 3);
+            module.choose(&local(&notes), TOGGLE).unwrap();
+            assert_eq!(module.thumbs.as_ref().unwrap().queued_paths(), [notes]);
+        }
+
+        /// The icon and kind follow the disk, not only the index: a folder that went dataless
+        /// since the index looked (a package iCloud evicted) is a file asked by its type, which
+        /// reads nothing of it, and wears the cloud mark.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_folder_found_dataless_now_is_asked_by_type() {
+            let env = Env::new();
+            let draft = env.home.join("Draft.zzz");
+            fs::create_dir_all(&draft).unwrap();
+            let mut module = env.start(&draft);
+            module.dataless_at = |path| Some(path.ends_with("Draft.zzz"));
+            let by_type =
+                tomakast_platform::file_icons::FileIcons::new(env.tmp.path().join("probe"))
+                    .icon(&draft, true, true, &env.home)
+                    .and_then(|png| png.file_name().map(|n| n.to_owned()));
+            let check = |kind: Option<ItemKind>, icon: &Option<Icon>| {
+                if let Some(kind) = kind {
+                    assert_eq!(kind, ItemKind::File);
+                }
+                let Some(Icon::InCloud(inner)) = icon else {
+                    panic!("no cloud mark: {icon:?}");
+                };
+                let Icon::File(png) = &**inner else {
+                    panic!("{inner:?}");
+                };
+                assert_eq!(png.file_name().map(|n| n.to_owned()), by_type);
+            };
+            let items = module.root("draft");
+            assert_eq!(items.len(), 1);
+            check(Some(items[0].kind), &items[0].icon);
+
+            module.push_screen();
+            let listed = module.type_in(1, "draft");
+            let row = listed.rows.iter().find(|r| r.id == local(&draft)).unwrap();
+            check(None, &row.icon);
         }
 
         #[test]
@@ -1856,6 +3017,670 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        // The filter bar.
+
+        fn button<'a>(view: &'a ListView, id: &str) -> &'a tomakast_core::ToolbarButton {
+            view.filters.iter().find(|b| b.id == id).unwrap()
+        }
+
+        fn labels(view: &ListView) -> Vec<&str> {
+            view.filters.iter().map(|b| b.label.as_str()).collect()
+        }
+
+        /// The file's modification time set to `secs`.
+        fn modified_at(path: &Path, secs: i64) {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs as u64))
+                .unwrap();
+        }
+
+        /// 2023-11-14 22:13:20 UTC.
+        const THEN: i64 = 1_700_000_000;
+
+        impl FilesModule {
+            /// Chooses `option` in the menu of `button`: the screen comes back.
+            fn pick(&mut self, button: &str, option: &str) -> ListView {
+                let effects = self.choose(option, button).unwrap();
+                assert_eq!(effects.len(), 1, "{effects:?}");
+                assert!(matches!(effects[0], Effect::UpdateView(_)), "{effects:?}");
+                list(&effects[0]).clone()
+            }
+
+            fn submit(&mut self, form: &str, values: &[(&str, FieldValue)]) -> Vec<Effect> {
+                let values = values
+                    .iter()
+                    .map(|(id, v)| (id.to_string(), v.clone()))
+                    .collect();
+                self.on_view_event(&ViewId(form.into()), ViewEvent::FormSubmitted { values })
+                    .unwrap()
+            }
+
+            /// The screen as the refresh after a form sends it.
+            fn refreshed(&mut self) -> ListView {
+                let effects = self.on_wake(REFRESH).unwrap();
+                assert_eq!(effects.len(), 1, "{effects:?}");
+                assert!(matches!(effects[0], Effect::UpdateView(_)), "{effects:?}");
+                list(&effects[0]).clone()
+            }
+        }
+
+        fn pushed_form(effects: &[Effect]) -> &FormView {
+            match effects {
+                [Effect::PushView(View::Form(form))] => form,
+                other => panic!("not a pushed form: {other:?}"),
+            }
+        }
+
+        fn updated_form(effects: &[Effect]) -> &FormView {
+            match effects {
+                [Effect::UpdateView(View::Form(form))] => form,
+                other => panic!("not a form update: {other:?}"),
+            }
+        }
+
+        fn text(s: &str) -> FieldValue {
+            FieldValue::Text(s.into())
+        }
+
+        fn date(s: Option<&str>) -> FieldValue {
+            FieldValue::Date(s.map(str::to_string))
+        }
+
+        #[test]
+        fn choosing_kind_pdf_resends_rows_of_pdfs_only() {
+            let env = Env::new();
+            let a = env.touch("a.pdf");
+            let b = env.touch("notes/b.pdf");
+            let txt = env.touch("a.txt");
+            let mut module = env.start(&a);
+            wait_for("every file", || module.indexed(&b) && module.indexed(&txt));
+            let pushed = module.push_screen();
+            assert_eq!(pushed.filters.len(), 5);
+
+            let shown = module.pick(screen::KIND, "kind:pdf");
+            let mut ids = row_ids(&shown);
+            ids.sort_unstable();
+            let mut pdfs = [local(&a), local(&b)];
+            pdfs.sort_unstable();
+            assert_eq!(ids, pdfs);
+            let kind = button(&shown, screen::KIND);
+            assert_eq!(kind.label, "PDF");
+            assert_eq!(kind.selected.as_deref(), Some("kind:pdf"));
+            assert!(kind.active);
+            // Typing keeps the filter.
+            assert_eq!(row_ids(&module.type_in(1, "a")), [local(&a)]);
+            let again = module.type_in(2, "a");
+            assert_eq!(button(&again, screen::KIND).label, "PDF");
+        }
+
+        #[test]
+        fn choosing_sort_date_twice_reverses_it_and_the_label() {
+            let env = Env::new();
+            let old = env.touch("old.txt");
+            let new = env.touch("new.txt");
+            modified_at(&old, THEN);
+            let mut module = env.start(&old);
+            wait_for("both files", || module.indexed(&new));
+            module.push_screen();
+            module.type_in(1, "txt");
+            let at = |view: &ListView, path: &Path| {
+                row_ids(view)
+                    .iter()
+                    .position(|id| *id == local(path))
+                    .unwrap()
+            };
+
+            let newest = module.pick(screen::SORT, "sort:newest");
+            assert_eq!(button(&newest, screen::SORT).label, "Newest ↓");
+            assert!(at(&newest, &new) < at(&newest, &old));
+            let oldest = module.pick(screen::SORT, "sort:newest");
+            assert_eq!(button(&oldest, screen::SORT).label, "Oldest ↑");
+            assert!(at(&oldest, &old) < at(&oldest, &new));
+            assert_eq!(oldest.revision, 1);
+            // Another key starts unreversed.
+            let name = module.pick(screen::SORT, "sort:name");
+            assert_eq!(button(&name, screen::SORT).label, "Name A–Z");
+            assert_eq!(row_ids(&name), [local(&new), local(&old)]);
+        }
+
+        #[test]
+        fn date_switch_flips_field_and_label() {
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            module.push_screen();
+            // The switch's current side is checked; the range stays the option selected.
+            let marked = |view: &ListView| {
+                let b = button(view, screen::DATE);
+                let checked: Vec<&str> = b
+                    .options
+                    .iter()
+                    .filter(|o| o.checked)
+                    .map(|o| o.id.as_str())
+                    .collect();
+                assert_eq!(checked.len(), 1);
+                Some(checked[0].to_string())
+            };
+
+            let created = module.pick(screen::DATE, "date:created");
+            assert_eq!(button(&created, screen::DATE).label, "Created: Any time");
+            assert!(button(&created, screen::DATE).active);
+            assert_eq!(marked(&created).as_deref(), Some("date:created"));
+            let modified = module.pick(screen::DATE, "date:modified");
+            assert_eq!(button(&modified, screen::DATE).label, "Any time");
+            assert!(!button(&modified, screen::DATE).active);
+            assert_eq!(marked(&modified).as_deref(), Some("date:modified"));
+            // A range keeps the switch, and the switch keeps the range.
+            module.pick(screen::DATE, "date:created");
+            let week = module.pick(screen::DATE, "date:7");
+            assert_eq!(button(&week, screen::DATE).label, "Created: Last 7 days");
+            assert_eq!(marked(&week).as_deref(), Some("date:created"));
+            assert_eq!(
+                button(&week, screen::DATE).selected.as_deref(),
+                Some("date:7")
+            );
+            let back = module.pick(screen::DATE, "date:modified");
+            assert_eq!(button(&back, screen::DATE).label, "Last 7 days");
+        }
+
+        #[test]
+        fn custom_date_range_form_sets_the_filter() {
+            let env = Env::new();
+            let old = env.touch("old.txt");
+            let new = env.touch("new.txt");
+            modified_at(&old, THEN);
+            let mut module = env.start(&old);
+            wait_for("both files", || module.indexed(&new));
+            module.utc_offset = |_| 0;
+            module.push_screen();
+            // The refresh the first walk asked for is served.
+            module.on_wake(REFRESH).unwrap();
+
+            let effects = module.choose("date:custom", screen::DATE).unwrap();
+            let form = pushed_form(&effects);
+            assert_eq!(form.id, ViewId(screen::DATE_FORM.into()));
+            let fields: Vec<(&str, &FieldKind)> = form
+                .fields
+                .iter()
+                .map(|f| (f.id.as_str(), &f.kind))
+                .collect();
+            assert_eq!(
+                fields,
+                [
+                    ("from", &FieldKind::Date { value: None }),
+                    ("to", &FieldKind::Date { value: None })
+                ]
+            );
+
+            // An empty `from`: up to the end of that day.
+            let wakes = env.wakes.load(Ordering::SeqCst);
+            let effects = module.submit(
+                screen::DATE_FORM,
+                &[("from", date(None)), ("to", date(Some("2023-11-14")))],
+            );
+            assert_eq!(effects, [Effect::PopView]);
+            assert_eq!(env.wakes.load(Ordering::SeqCst), wakes + 1);
+            let until = module.refreshed();
+            assert_eq!(button(&until, screen::DATE).label, "Until 14 Nov");
+            assert_eq!(
+                button(&until, screen::DATE).selected.as_deref(),
+                Some("date:custom")
+            );
+            assert_eq!(row_ids(&until), [local(&old)]);
+
+            // The form opens on the range set.
+            let effects = module.choose("date:custom", screen::DATE).unwrap();
+            assert_eq!(
+                pushed_form(&effects).fields[1].kind,
+                FieldKind::Date {
+                    value: Some("2023-11-14".into())
+                }
+            );
+            module.submit(
+                screen::DATE_FORM,
+                &[("from", date(Some("2023-11-15"))), ("to", date(None))],
+            );
+            let from = module.refreshed();
+            assert_eq!(button(&from, screen::DATE).label, "From 15 Nov");
+            assert!(row_ids(&from).contains(&local(&new).as_str()));
+            assert!(!row_ids(&from).contains(&local(&old).as_str()));
+
+            // `to` before `from` is refused.
+            let effects = module.submit(
+                screen::DATE_FORM,
+                &[
+                    ("from", date(Some("2023-11-15"))),
+                    ("to", date(Some("2023-11-14"))),
+                ],
+            );
+            let form = updated_form(&effects);
+            assert!(form.fields[1].error.is_some(), "{form:?}");
+            assert_eq!(
+                form.fields[0].kind,
+                FieldKind::Date {
+                    value: Some("2023-11-15".into())
+                }
+            );
+        }
+
+        #[test]
+        fn custom_size_range_rejects_min_above_max_with_a_form_error() {
+            let env = Env::new();
+            let big = env.home.join("big.bin");
+            fs::write(&big, vec![0u8; 2_000_000]).unwrap();
+            let small = env.touch("small.txt");
+            let mut module = env.start(&big);
+            wait_for("both files", || module.indexed(&small));
+            module.push_screen();
+
+            let effects = module.choose("size:custom", screen::SIZE).unwrap();
+            let form = pushed_form(&effects);
+            assert_eq!(form.id, ViewId(screen::SIZE_FORM.into()));
+            let ids: Vec<&str> = form.fields.iter().map(|f| f.id.as_str()).collect();
+            assert_eq!(ids, ["min", "max"]);
+            assert!(
+                form.fields
+                    .iter()
+                    .all(|f| matches!(&f.kind, FieldKind::Text { value, .. } if value.is_empty()))
+            );
+
+            let effects =
+                module.submit(screen::SIZE_FORM, &[("min", text("5")), ("max", text("2"))]);
+            let form = updated_form(&effects);
+            assert_eq!(form.id, ViewId(screen::SIZE_FORM.into()));
+            assert_eq!(form.fields[0].error, None);
+            assert!(form.fields[1].error.is_some(), "{form:?}");
+            assert!(matches!(&form.fields[0].kind, FieldKind::Text { value, .. } if value == "5"));
+            // Nothing changed.
+            let toggled = module.choose(&local(&big), TOGGLE).unwrap();
+            assert_eq!(button(list(&toggled[0]), screen::SIZE).label, "Any size");
+
+            let effects =
+                module.submit(screen::SIZE_FORM, &[("min", text("-1")), ("max", text(""))]);
+            assert!(updated_form(&effects).fields[0].error.is_some());
+
+            let effects = module.submit(
+                screen::SIZE_FORM,
+                &[("min", text(" 1,5 ")), ("max", text(""))],
+            );
+            assert_eq!(effects, [Effect::PopView]);
+            let over = module.refreshed();
+            assert_eq!(button(&over, screen::SIZE).label, "Over 1.5 MB");
+            assert!(button(&over, screen::SIZE).active);
+            assert_eq!(row_ids(&over), [local(&big)]);
+        }
+
+        #[test]
+        fn choose_folder_with_an_indexed_path_scopes_results() {
+            let env = Env::new();
+            let inside = env.touch("docs/a.txt");
+            let outside = env.touch("b.txt");
+            let elsewhere = env.tmp.path().join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::write(elsewhere.join("c.txt"), b"x").unwrap();
+            let mut module = env.start(&inside);
+            wait_for("both files", || module.indexed(&outside));
+            module.push_screen();
+
+            // The UI sends the folder picked as the row id.
+            let docs = env.home.join("docs");
+            let shown = module.pick(screen::WHERE, docs.to_str().unwrap());
+            assert_eq!(row_ids(&shown), [local(&inside)]);
+            let place = button(&shown, screen::WHERE);
+            assert_eq!(place.label, "docs");
+            assert_eq!(place.selected.as_deref(), Some("where:choose"));
+            assert!(place.active);
+            let typed = module.type_in(1, "txt");
+            assert_eq!(row_ids(&typed), [local(&inside)]);
+
+            // A folder the index does not hold is walked on the fly.
+            let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+            let walked = module.walked();
+            assert_eq!(row_ids(&walked), [local(&elsewhere.join("c.txt"))]);
+
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert_eq!(all.rows.len(), 2, "{:?}", row_ids(&all));
+            assert!(!button(&all, screen::WHERE).active);
+        }
+
+        /// A folder outside the home folder, the module's only root, holding `sub/a.pdf`,
+        /// `b.txt`, and what the rules leave out: a dot file and a `node_modules` folder.
+        fn outside_folder(env: &Env) -> PathBuf {
+            let dir = env.tmp.path().join("elsewhere");
+            for rel in ["sub/a.pdf", "b.txt", ".hidden.pdf", "node_modules/c.pdf"] {
+                let p = dir.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(&p, b"x").unwrap();
+            }
+            dir
+        }
+
+        fn sorted(mut ids: Vec<&str>) -> Vec<&str> {
+            ids.sort_unstable();
+            ids
+        }
+
+        impl FilesModule {
+            /// Holds every folder walk before it adds what it found, until the guard of the
+            /// mutex returned is dropped.
+            fn hold_folder_walks(&mut self) -> Arc<Mutex<()>> {
+                let gate = Arc::new(Mutex::new(()));
+                self.walk_gate = Some(gate.clone());
+                gate
+            }
+
+            /// The open screen's folder walk, without keeping it.
+            fn folder_walk(&self) -> Option<std::sync::Weak<Walking>> {
+                let walk = self.screen.as_ref()?.walk.as_ref()?;
+                Some(Arc::downgrade(&walk.shared))
+            }
+
+            /// The screen as refreshed once the folder's walk has ended.
+            fn walked(&mut self) -> ListView {
+                let deadline = Instant::now() + PATIENCE;
+                loop {
+                    let view = self.refreshed();
+                    if !view.busy {
+                        return view;
+                    }
+                    assert!(Instant::now() < deadline, "timed out waiting for the walk");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+
+        #[test]
+        fn folder_outside_index_is_walked_and_found() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+
+            let held = gate.lock().unwrap();
+            let shown = module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            assert!(shown.busy, "the walk is going on");
+            assert!(shown.rows.is_empty(), "{:?}", row_ids(&shown));
+            assert_eq!(button(&shown, screen::WHERE).label, "elsewhere");
+            // Served, so the walk's own ask wakes the module again.
+            assert!(module.refreshed().busy);
+            let wakes = env.wakes.load(Ordering::SeqCst);
+            drop(held);
+            wait_for("a refresh", || env.wakes.load(Ordering::SeqCst) > wakes);
+
+            let walked = module.walked();
+            assert!(!walked.busy);
+            assert_eq!(walked.title, "Search Files");
+            // The folder itself is not among its results; dot files and built-in names are
+            // left out as in the index.
+            let (pdf, txt) = (elsewhere.join("sub/a.pdf"), elsewhere.join("b.txt"));
+            assert_eq!(
+                sorted(row_ids(&walked)),
+                sorted(vec![
+                    local(&pdf).as_str(),
+                    local(&txt).as_str(),
+                    local(&elsewhere.join("sub")).as_str()
+                ])
+            );
+
+            // The other filters, the sort and the text apply to it.
+            let pdfs = module.pick(screen::KIND, "kind:pdf");
+            assert_eq!(row_ids(&pdfs), [local(&pdf)]);
+            module.pick(screen::KIND, "kind:any");
+            let typed = module.type_in(1, "b.t");
+            assert_eq!(row_ids(&typed), [local(&txt)]);
+            module.type_in(2, "");
+            let named = module.pick(screen::SORT, "sort:name");
+            assert_eq!(
+                row_ids(&named),
+                [
+                    local(&pdf).as_str(),
+                    local(&txt).as_str(),
+                    local(&elsewhere.join("sub")).as_str()
+                ]
+            );
+        }
+
+        #[test]
+        fn excluded_folder_under_a_root_is_walked() {
+            let env = Env::new();
+            fs::write(
+                env.config_file(),
+                "[files]\nexclude = [\"~/archive\", \"*.log\"]\n",
+            )
+            .unwrap();
+            let seed = env.touch("seed.txt");
+            let old = env.touch("archive/2020/old.pdf");
+            env.touch("archive/2020/run.log");
+            let mut module = env.start(&seed);
+            assert!(!module.indexed(&old));
+            module.push_screen();
+
+            let archive = env.home.join("archive");
+            module.pick(screen::WHERE, archive.to_str().unwrap());
+            let walked = module.walked();
+            // The exclusion of the folder chosen does not apply; the others still do.
+            assert_eq!(
+                sorted(row_ids(&walked)),
+                sorted(vec![
+                    local(&old).as_str(),
+                    local(&archive.join("2020")).as_str()
+                ])
+            );
+        }
+
+        #[test]
+        fn changing_scope_cancels_the_walk_and_drops_it() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+
+            let held = gate.lock().unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let walk = module.folder_walk().expect("a walk");
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert!(module.folder_walk().is_none(), "the screen let it go");
+            assert_eq!(row_ids(&all), [local(&seed)]);
+            drop(held);
+            wait_for("the walk to end", || walk.upgrade().is_none());
+
+            // Nothing of the old walk comes in later.
+            let later = module.refreshed();
+            assert_eq!(row_ids(&later), [local(&seed)]);
+            assert!(!later.busy);
+
+            // The same folder picked again is walked again.
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let again = module.folder_walk().expect("a walk");
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            wait_for("the walk picked over to end", || again.upgrade().is_none());
+            let walked = module.walked();
+            assert_eq!(walked.rows.len(), 3, "{:?}", row_ids(&walked));
+
+            // A new pick of another folder starts a walk of its own.
+            let other = env.tmp.path().join("other");
+            fs::create_dir_all(&other).unwrap();
+            fs::write(other.join("d.txt"), b"x").unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let first = module.folder_walk().expect("a walk");
+            module.pick(screen::WHERE, other.to_str().unwrap());
+            wait_for("the first walk to end", || first.upgrade().is_none());
+            let walked = module.walked();
+            assert_eq!(row_ids(&walked), [local(&other.join("d.txt"))]);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn unreadable_folder_shows_an_empty_view_saying_so() {
+            if crate::running_as_root() {
+                return;
+            }
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let mut module = env.start(&seed);
+            module.push_screen();
+
+            let locked = env.tmp.path().join("locked");
+            let _locked = crate::Locked::new(&locked);
+            module.pick(screen::WHERE, locked.to_str().unwrap());
+            let walked = module.walked();
+            assert!(walked.rows.is_empty(), "{:?}", row_ids(&walked));
+            assert_eq!(walked.title, "Can't read this folder");
+
+            let all = module.pick(screen::WHERE, "where:everywhere");
+            assert_eq!(all.title, "Search Files");
+            assert_eq!(row_ids(&all), [local(&seed)]);
+        }
+
+        #[test]
+        fn closing_the_screen_drops_the_temporary_index() {
+            let env = Env::new();
+            let seed = env.touch("seed.txt");
+            let elsewhere = outside_folder(&env);
+            let mut module = env.start(&seed);
+
+            // Closed once the walk has ended.
+            module.push_screen();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            module.walked();
+            let walk = module.folder_walk().expect("a walk");
+            module.send(ViewEvent::Closed).unwrap();
+            wait_for("the index to go", || walk.upgrade().is_none());
+
+            // Closed while it is going on.
+            let gate = module.hold_folder_walks();
+            module.push_screen();
+            let held = gate.lock().unwrap();
+            module.pick(screen::WHERE, elsewhere.to_str().unwrap());
+            let walk = module.folder_walk().expect("a walk");
+            module.send(ViewEvent::Closed).unwrap();
+            drop(held);
+            wait_for("the walk to end", || walk.upgrade().is_none());
+
+            // Opened again: back to Everywhere, with no walk.
+            let pushed = module.push_screen();
+            assert!(module.folder_walk().is_none());
+            assert!(!pushed.busy);
+        }
+
+        #[test]
+        fn filters_reset_when_the_screen_opens_again() {
+            let env = Env::new();
+            let fire = env.touch("fire.pdf");
+            let mut module = env.start(&fire);
+            let defaults = labels(&module.push_screen()).join("|");
+            assert_eq!(defaults, "Everywhere|Any kind|Any time|Any size|Relevance");
+
+            module.pick(screen::KIND, "kind:pdf");
+            module.pick(screen::SORT, "sort:name");
+            module.send(ViewEvent::Closed).unwrap();
+            let pushed = module.push_screen();
+            assert_eq!(labels(&pushed).join("|"), defaults);
+            assert!(pushed.filters.iter().all(|b| !b.active));
+
+            // Opened again without closing (from the root list's fallback): reset too.
+            module.pick(screen::KIND, "kind:pdf");
+            let effects = module.run_action(&more_item("fire"), "open").unwrap();
+            assert_eq!(labels(list(&effects[0])).join("|"), defaults);
+        }
+
+        #[test]
+        fn accessory_follows_the_sort() {
+            let env = Env::new();
+            let photo = env.home.join("photo.jpg");
+            fs::write(&photo, vec![0u8; 3_400_000]).unwrap();
+            // Modified after it was made: set earlier, macOS moves the creation time back
+            // with it.
+            let later = unix_now() + 3 * 86_400;
+            modified_at(&photo, later);
+            let mut module = env.start(&photo);
+            module.push_screen();
+            let accessory = |view: &ListView| {
+                let row = view.rows.iter().find(|r| r.id == local(&photo)).unwrap();
+                row.accessories.clone()
+            };
+            let now = (module.clock)();
+            let modified = modified_label(later, now, &chrono::Local);
+
+            let by_size = module.pick(screen::SORT, "sort:largest");
+            assert_eq!(accessory(&by_size), [Accessory::Text("3.4 MB".into())]);
+            let by_date = module.pick(screen::SORT, "sort:newest");
+            assert_eq!(accessory(&by_date), [Accessory::Text(modified.clone())]);
+            let by_name = module.pick(screen::SORT, "sort:name");
+            assert_eq!(accessory(&by_name), [Accessory::Text(modified.clone())]);
+
+            let created = module
+                .live
+                .as_ref()
+                .unwrap()
+                .read(|i| i.entry(i.id_of(&photo).unwrap()).created);
+            module.pick(screen::DATE, "date:created");
+            let by_created = module.pick(screen::SORT, "sort:newest");
+            let expected = created.map_or(Vec::new(), |t| {
+                vec![Accessory::Text(modified_label(t, now, &chrono::Local))]
+            });
+            if cfg!(target_os = "macos") {
+                assert!(created.is_some());
+            }
+            assert_eq!(accessory(&by_created), expected);
+            assert_ne!(accessory(&by_created), [Accessory::Text(modified)]);
+            // An empty field with a filter set lists the newest by the switch's date: it shows.
+            module.pick(screen::KIND, "kind:image");
+            let newest = module.pick(screen::SORT, "sort:relevance");
+            assert_eq!(accessory(&newest), expected);
+        }
+
+        #[test]
+        fn where_lists_roots_only_when_more_than_home() {
+            let root_ids = |view: &ListView| -> Vec<String> {
+                button(view, screen::WHERE)
+                    .options
+                    .iter()
+                    .filter(|o| o.id.starts_with("where:root:"))
+                    .map(|o| format!("{} {}", o.id, o.title))
+                    .collect()
+            };
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let mut module = env.start(&fire);
+            assert!(root_ids(&module.push_screen()).is_empty());
+
+            let env = Env::new();
+            let fire = env.touch("fire.txt");
+            let work = env.tmp.path().join("work");
+            fs::create_dir_all(&work).unwrap();
+            let plan = work.join("plan.txt");
+            fs::write(&plan, b"x").unwrap();
+            fs::write(
+                env.config_file(),
+                format!("[files]\nroots = [\"~\", {:?}]\n", work.to_str().unwrap()),
+            )
+            .unwrap();
+            let mut module = env.start(&plan);
+            wait_for("home", || module.indexed(&fire));
+            let pushed = module.push_screen();
+            // `~` is the Home folder, listed already.
+            assert_eq!(
+                root_ids(&pushed),
+                [format!("where:root:1 {}", work.display())]
+            );
+            let shown = module.pick(screen::WHERE, "where:root:1");
+            assert_eq!(row_ids(&shown), [local(&plan)]);
+            let place = button(&shown, screen::WHERE);
+            assert_eq!(place.label, "work");
+            assert_eq!(place.selected.as_deref(), Some("where:root:1"));
+            let home = module.pick(screen::WHERE, "where:home");
+            assert_eq!(row_ids(&home), [local(&fire)]);
         }
     }
     #[cfg(target_os = "linux")]

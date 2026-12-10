@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use tomakast_core::view::{FieldKind, ToolbarButton, View};
 use tomakast_core::widget::WidgetDecl;
 use tomakast_core::{
-    ADD_TO_HOME, Accessory, Action, EDIT_HOME, Effect, Icon, Item, is_hidden_char, is_valid_id,
+    ADD_TO_HOME, Accessory, Action, EDIT_HOME, Effect, Icon, Item, PREVIEW_ACTION, is_hidden_char,
+    is_valid_id,
 };
 
 use crate::manifest::{Permissions, PrefKind, PreferenceDecl};
@@ -146,6 +147,13 @@ fn is_titled(title: &str, own: &str) -> bool {
 
 fn action(a: &Action) -> Checked {
     id("action", &a.id)?;
+    // The launcher takes an action of this id for the files module's preview (its key,
+    // Space, its hint), which a plugin cannot answer.
+    if a.id == PREVIEW_ACTION {
+        return fail(format!(
+            "action id {PREVIEW_ACTION:?} is the launcher's own (the file preview)"
+        ));
+    }
     label("action title", &a.title)?;
     for own in [ADD_TO_HOME, EDIT_HOME] {
         if is_titled(&a.title, own) {
@@ -237,6 +245,8 @@ pub(crate) fn icon(icon: Option<&Icon>) -> Checked {
         }
         // Only built-in modules give host paths; conversion never makes one from a plugin.
         Some(Icon::File(_)) => fail("a plugin may not name a host image file".into()),
+        // Built-in modules mark icons; conversion never makes a mark from a plugin's icon.
+        Some(Icon::InCloud(_)) => fail("a plugin may not mark an icon as in the cloud".into()),
         Some(Icon::PluginFile(path)) => fail(format!(
             "icon file {:?} must be a relative path inside the plugin folder",
             path.display()
@@ -567,6 +577,7 @@ pub fn check_effects(
             Effect::OpenSettings(_) => Some("open-settings is not a plugin effect"),
             Effect::RecordUsage { .. } => Some("record-usage is not a plugin effect"),
             Effect::SearchAgain => Some("search-again is not a plugin effect"),
+            Effect::Preview(_) => Some("preview is not a plugin effect"),
             Effect::PushView(_) if widget_event => {
                 Some("push-view needs a user action (an action, a key or a completed click)")
             }
@@ -681,7 +692,8 @@ pub(crate) fn for_each_icon(effect: &mut Effect, f: &mut impl FnMut(&mut Option<
         | Effect::SearchAgain
         | Effect::RedrawWidget(_)
         | Effect::SetWidgetImage(_)
-        | Effect::PreferenceDefault { .. } => {}
+        | Effect::PreferenceDefault { .. }
+        | Effect::Preview(_) => {}
     }
 }
 
@@ -849,12 +861,14 @@ mod tests {
             accessories: vec![],
             detail_markdown: None,
             detail_fields: Vec::new(),
+            aspect: None,
             actions: vec![],
         }
     }
 
     fn list(rows: Vec<ListRow>) -> Effect {
         Effect::PushView(View::List(ListView {
+            filters: Vec::new(),
             id: ViewId("v".into()),
             title: "List".into(),
             placeholder: String::new(),
@@ -1000,11 +1014,15 @@ mod tests {
             shortcut: None,
             options: vec![],
             selected: None,
+            active: false,
         }
     }
 
     fn option(id: &str) -> tomakast_core::MenuOption {
         tomakast_core::MenuOption {
+            picks_folder: false,
+            keeps_open: false,
+            checked: false,
             id: id.into(),
             title: "Option".into(),
             subtitle: None,
@@ -1320,6 +1338,20 @@ mod tests {
         assert!(check(with_row(|r| r.actions = vec![titled("Edit Home page")])).is_ok());
     }
 
+    /// The preview action is the files module's: the launcher would take a plugin's action
+    /// of that id for the file preview (its key, Space, its hint). None may have it.
+    #[test]
+    fn an_action_with_the_preview_id_is_refused() {
+        let preview = act(tomakast_core::PREVIEW_ACTION);
+        let err = check(with_row(|r| r.actions = vec![preview.clone()])).unwrap_err();
+        assert!(err.0.contains("preview"), "{err}");
+        assert!(check(with_item(|i| i.actions = vec![preview.clone()])).is_err());
+        assert!(check(detail(|d| d.actions = vec![preview.clone()])).is_err());
+        assert!(check(pad(|p| p.actions = vec![preview.clone()])).is_err());
+        assert!(check(with_row(|r| r.actions = vec![act("previews")])).is_ok());
+        assert!(check(with_row(|r| r.actions = vec![act("Preview")])).is_ok());
+    }
+
     #[test]
     fn labels_at_most_1_kib() {
         at_limit(MAX_LABEL_BYTES, |n| with_row(|r| r.title = "t".repeat(n)));
@@ -1410,6 +1442,9 @@ mod tests {
         assert!(check(icon(Icon::Emoji("🍎\u{202e}".into()))).is_err());
         assert!(check(icon(Icon::Color("#a1b2c3".into()))).is_ok());
         assert!(check(icon(Icon::Color("red".into()))).is_err());
+        // The cloud mark is the built-in modules' own, even on a valid icon.
+        let marked = Icon::InCloud(Box::new(Icon::Emoji("🍎".into())));
+        assert!(check(icon(marked)).is_err());
         // The whole list goes, not just the bad effect.
         let ok = Effect::CopyText("x".into());
         let bad = icon(Icon::Color("red".into()));
@@ -1503,6 +1538,28 @@ mod tests {
         );
         assert_eq!(checked.effects, [toast()]);
         assert_eq!(checked.denied, ["set-root-query is not a plugin effect"]);
+    }
+
+    #[test]
+    fn preview_is_never_a_plugin_effect() {
+        let preview = Effect::Preview(Box::new(tomakast_core::Preview {
+            path: "/tmp/x".into(),
+            title: "x".into(),
+            size: None,
+            modified: 0,
+            created: None,
+            dataless: false,
+            body: tomakast_core::PreviewBody::System,
+        }));
+        let checked = gate(
+            &all(),
+            &mut Rates::default(),
+            Origin::Answer,
+            Instant::now(),
+            vec![preview, toast()],
+        );
+        assert_eq!(checked.effects, [toast()]);
+        assert_eq!(checked.denied, ["preview is not a plugin effect"]);
     }
 
     #[test]

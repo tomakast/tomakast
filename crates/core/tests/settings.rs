@@ -405,10 +405,18 @@ fn files_defaults_without_a_table() {
         FilesSettings::default(),
         FilesSettings {
             in_root: true,
-            roots: vec!["~".into()],
+            roots: if cfg!(target_os = "macos") {
+                vec![
+                    "~".into(),
+                    tomakast_core::settings::ICLOUD_DRIVE_ROOT.into(),
+                ]
+            } else {
+                vec!["~".into()]
+            },
             exclude: Vec::new(),
             hidden: false,
             gitignore: true,
+            builtin_preview: false,
         }
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -431,6 +439,40 @@ fn files_table_parses() {
             exclude: vec!["~/Games".into(), "*.iso".into()],
             hidden: true,
             gitignore: false,
+            builtin_preview: false,
+        }
+    );
+}
+
+#[test]
+fn files_roots_default_to_home_and_icloud_drive_on_macos() {
+    let roots = Settings::parse("").unwrap().files.roots;
+    if cfg!(target_os = "macos") {
+        assert_eq!(roots, ["~", tomakast_core::settings::ICLOUD_DRIVE_ROOT]);
+    } else {
+        assert_eq!(roots, ["~"]);
+    }
+}
+
+#[test]
+fn files_builtin_preview_defaults_off_and_parses_on() {
+    assert!(!Settings::parse("").unwrap().files.builtin_preview);
+    assert!(
+        Settings::parse("[files]\nbuiltin_preview = true\n")
+            .unwrap()
+            .files
+            .builtin_preview
+    );
+}
+
+#[test]
+fn files_builtin_preview_wrong_type_is_ignored() {
+    let s = Settings::parse("[files]\nbuiltin_preview = \"no\"\nhidden = true\n").unwrap();
+    assert_eq!(
+        s.files,
+        FilesSettings {
+            hidden: true,
+            ..FilesSettings::default()
         }
     );
 }
@@ -624,4 +666,17 @@ fn parse_next_event_values() {
         assert_eq!(parse_next_event(text), Some(minutes), "{text}");
     }
     assert_eq!(parse_next_event("7m"), None);
+}
+
+/// An `exclude` entry from `~` or `/` (on Windows also `C:`) is a path; anything else is a
+/// name pattern. The files module and the settings window read entries by this one rule.
+#[test]
+fn files_exclude_paths_and_patterns_are_told_apart() {
+    for path in ["~", "~/Games", "/mnt/x", "/srv/[old"] {
+        assert!(FilesSettings::is_path_entry(path), "{path}");
+    }
+    for pattern in ["*.iso", "node_modules", "[a", "a/b", ""] {
+        assert!(!FilesSettings::is_path_entry(pattern), "{pattern}");
+    }
+    assert_eq!(FilesSettings::is_path_entry(r"C:\Games"), cfg!(windows));
 }

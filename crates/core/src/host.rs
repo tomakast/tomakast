@@ -414,6 +414,7 @@ fn serve(worker: WorkerState, mut module: Box<dyn Module>, commands: mpsc::Recei
                 request,
                 result: guarded(id, || module.run_action(&item, &action_id)),
                 item: item.id,
+                action: action_id,
                 query,
             },
             Command::Search {
@@ -560,11 +561,12 @@ fn refuse(ctx: &ModuleContext, id: &str, cmd: Command) {
         Command::Action {
             request,
             item,
+            action_id,
             query,
-            ..
         } => CoreEvent::ActionFinished {
             request,
             item: item.id,
+            action: action_id,
             query,
             result: Err(message),
         },

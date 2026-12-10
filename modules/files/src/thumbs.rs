@@ -1,13 +1,19 @@
-//! Thumbnails of the grid: read from the freedesktop cache other apps share
-//! (`$XDG_CACHE_HOME/thumbnails/{large,normal}`, named by the MD5 of the file's URI, valid
-//! while their `Thumb::MTime` is the file's modification time), and made in the background
-//! for images that have none, into `large` (256 px), so other apps reuse them (Linux).
+//! Thumbnails of the Grid, Rows and Columns layouts: read from the freedesktop cache other
+//! apps share (`$XDG_CACHE_HOME/thumbnails/{x-large,large,normal}`, named by the MD5 of the
+//! file's URI, valid while their `Thumb::MTime` is the file's modification time), and made in
+//! the background for images that have none, into `x-large` (512 px), so other apps reuse
+//! them (Linux). A `large` or `normal` one is shown too, until ours is made.
+//!
+//! On macOS the system makes them (QuickLook, [`tomakast_platform::thumbnails`]), for every
+//! type it can, into the module's own cache: one folder of `<md5 of the path>-<mtime>-512.png`,
+//! kept under 300 MB by deleting the oldest. A file not downloaded from iCloud gets iCloud's
+//! own thumbnail, or none; it is never downloaded.
 //!
 //! Elsewhere there are no thumbnails yet: `cached` finds none and `request` does nothing.
 //!
-//! The file's bytes may come from anywhere (a download), so they are decoded and shrunk in
-//! the `tomakast-raster` helper process, under its memory and CPU limits, never in the
-//! daemon: a decoder that panics, hangs or runs out of memory takes only the helper down.
+//! On Linux the file's bytes may come from anywhere (a download), so they are decoded and
+//! shrunk in the `tomakast-raster` helper process, under its memory and CPU limits, never in
+//! the daemon: a decoder that panics, hangs or runs out of memory takes only the helper down.
 //! The daemon reads the file and writes the small result as a PNG.
 
 use std::collections::{HashSet, VecDeque};
@@ -24,26 +30,40 @@ const BATCH_EVERY: Duration = Duration::from_millis(250);
 const TRIED_CAP: usize = 10_000;
 /// Images over this many bytes on disk get no thumbnail.
 pub const MAX_BYTES: u64 = tomakast_raster::protocol::MAX_THUMBNAIL_BYTES as u64;
-/// The edge of a `large` thumbnail.
-const SIZE: u32 = 256;
+/// The edge of a thumbnail: 512 px on the longer side, the freedesktop `x-large` size.
+pub const SIZE: u32 = 512;
 /// How long the helper may take for one thumbnail.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const JOB_LIMIT: Duration = Duration::from_secs(5);
+/// The module's own cache (macOS) is kept under this many bytes.
+const CACHE_CAP: u64 = 300 * 1024 * 1024;
+/// The cache is pruned again after this many thumbnails are made, so that it stays bounded
+/// while the daemon runs: at 512 px each is 200-400 KB, so it grows past [`CACHE_CAP`] by
+/// at most about 50 MB between prunes.
+const PRUNE_EVERY: usize = 125;
 
-/// Decodes an image file's bytes into the pixels of its thumbnail, at most [`SIZE`] on a
-/// side.
+/// Decodes an image file's bytes into the pixels of its thumbnail, at most `max_side` on a
+/// side (Linux; macOS asks the system): [`SIZE`] for the screen's tiles, larger for the preview.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) trait Decode: Send {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String>;
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String>;
 }
 
 /// In the `tomakast-raster` helper next to the executable, started on the first thumbnail.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct InHelper(tomakast_raster::Client);
 
 impl Decode for InHelper {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
-        let job = tomakast_raster::Job::Thumbnail {
-            bytes,
-            max_side: SIZE,
-        };
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String> {
+        let job = tomakast_raster::Job::Thumbnail { bytes, max_side };
         self.0.run(&job, JOB_LIMIT, |_| {})
     }
 }
@@ -54,16 +74,17 @@ pub(crate) struct InProcess;
 
 #[cfg(test)]
 impl Decode for InProcess {
-    fn thumbnail(&mut self, bytes: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
-        tomakast_raster::run(&tomakast_raster::Job::Thumbnail {
-            bytes,
-            max_side: SIZE,
-        })
+    fn thumbnail(
+        &mut self,
+        bytes: Arc<[u8]>,
+        max_side: u32,
+    ) -> Result<tomakast_raster::Pixels, String> {
+        tomakast_raster::run(&tomakast_raster::Job::Thumbnail { bytes, max_side })
     }
 }
 
 /// The helper process; in unit tests, this process.
-fn default_decoder() -> Box<dyn Decode> {
+pub(crate) fn default_decoder() -> Box<dyn Decode> {
     #[cfg(test)]
     {
         Box::new(InProcess)
@@ -85,9 +106,166 @@ pub fn thumbnail_name(path: &Path) -> String {
     )
 }
 
-/// An image type the module makes thumbnails of, by the name's extension: PNG, JPEG, WebP,
-/// GIF. Others (videos, PDFs) only get one another app made.
+/// A valid cached thumbnail: where it is, and whether it was made at [`SIZE`] (macOS always;
+/// Linux `x-large`). One that is not is shown, and ours is still asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cached {
+    pub path: PathBuf,
+    pub full: bool,
+}
+
+/// The name of `path`'s thumbnail in the module's own cache (macOS): the MD5 of the path's
+/// bytes in hex, `-`, its modification time, `-512`, `.png`.
+pub(crate) fn cache_name(path: &Path, mtime: i64) -> String {
+    use md5::{Digest, Md5};
+    format!(
+        "{:x}-{mtime}-{SIZE}.png",
+        Md5::digest(path.as_os_str().as_encoded_bytes())
+    )
+}
+
+/// Whether `name` is one [`cache_name`] gives, or the old `<md5>-<mtime>.png` (256 px): never
+/// shown, but pruned.
+fn is_cache_name(name: &str) -> bool {
+    let Some((hash, rest)) = name
+        .strip_suffix(".png")
+        .and_then(|stem| stem.split_once('-'))
+    else {
+        return false;
+    };
+    let mtime = rest.strip_suffix("-512").unwrap_or(rest);
+    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && mtime.parse::<i64>().is_ok()
+}
+
+/// The width over the height of the PNG at `path`, from its header: the 8-byte signature, the
+/// `IHDR` chunk's length and name, then the width and the height, big-endian. `None` for
+/// anything else, a file that cannot be read, or a side of 0.
+pub fn png_aspect(path: &Path) -> Option<f32> {
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .ok()?;
+    if &head[..8] != b"\x89PNG\r\n\x1a\n" || &head[12..16] != b"IHDR" {
+        return None;
+    }
+    let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (w, h) = (side(16), side(20));
+    (w > 0 && h > 0).then(|| w as f32 / h as f32)
+}
+
+/// Whether `name` is the temp file a thumbnail is written to before it is renamed into place:
+/// `.<name>.tomakast-<pid>`, or `-<pid>-<n>`.
+fn is_temp_name(name: &str) -> bool {
+    name.starts_with('.')
+        && name.rsplit_once(".tomakast-").is_some_and(|(_, id)| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// A temp file older than this was left by a writer that died: it is deleted.
+const ORPHAN_AGE: Duration = Duration::from_secs(60);
+
+/// A thumbnail shown is marked used again ([`mark_used`]) once this long has passed since.
+const USE_GRAIN: Duration = Duration::from_secs(60 * 60);
+
+/// Marks the thumbnail at `thumb`, whose metadata is `meta`, as shown now: [`prune`] keeps
+/// the last shown. Its modification time is set to now when it is over an hour old, so a
+/// row shown on every keystroke writes once an hour at most.
+pub(crate) fn mark_used(thumb: &Path, meta: &std::fs::Metadata) {
+    let now = std::time::SystemTime::now();
+    let fresh = meta
+        .modified()
+        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < USE_GRAIN));
+    if fresh {
+        return;
+    }
+    let touched = std::fs::File::options()
+        .write(true)
+        .open(thumb)
+        .and_then(|file| file.set_modified(now));
+    if let Err(err) = touched {
+        tracing::debug!(%err, path = %thumb.display(), "files: cannot mark a thumbnail used");
+    }
+}
+
+/// Deletes the thumbnails shown longest ago (by modification time: when they were made, or
+/// last shown, see [`mark_used`]) in the module's own cache `dir` (or the preview's
+/// renditions) until the rest take at most `cap` bytes, and the temp files of thumbnails
+/// whose writer died. Other files are left alone. Whether any thumbnail was deleted.
+pub(crate) fn prune(dir: &Path, cap: u64) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now();
+    let mut thumbs: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let (thumb, temp) = (is_cache_name(name), is_temp_name(name));
+        if !thumb && !temp {
+            continue;
+        }
+        let Some((len, modified)) = entry
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| Some((m.len(), m.modified().ok()?)))
+        else {
+            continue;
+        };
+        if thumb {
+            thumbs.push((modified, len, entry.path()));
+        } else if now
+            .duration_since(modified)
+            .is_ok_and(|age| age > ORPHAN_AGE)
+        {
+            let path = entry.path();
+            if let Err(err) = std::fs::remove_file(&path) {
+                tracing::debug!(%err, path = %path.display(), "files: cannot remove a temp file");
+            }
+        }
+    }
+    let mut total: u64 = thumbs.iter().map(|(_, len, _)| len).sum();
+    if total <= cap {
+        return false;
+    }
+    thumbs.sort();
+    let mut deleted = false;
+    for (_, len, path) in thumbs {
+        if total <= cap {
+            break;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                total -= len;
+                deleted = true;
+            }
+            Err(err) => tracing::debug!(%err, path = %path.display(), "files: cannot prune"),
+        }
+    }
+    deleted
+}
+
+/// A file the module makes thumbnails of. On macOS any regular file (the system knows the
+/// types), and a package (an app, an `.rtfd`) that is downloaded: what the system makes of
+/// one not downloaded is untested, and might download it. The check reads only metadata,
+/// which downloads nothing from iCloud. On Linux a [`decodable`] image; others (videos,
+/// PDFs) only get one another app made.
 fn supported(path: &Path) -> bool {
+    if cfg!(target_os = "macos") {
+        return std::fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_file()
+                || (m.is_dir() && !crate::cloud::is_dataless(&m) && crate::rules::is_package(path))
+        });
+    }
+    decodable(path)
+}
+
+/// An image the raster helper decodes, by the name's extension: PNG, JPEG, WebP, GIF.
+pub(crate) fn decodable(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -96,9 +274,9 @@ fn supported(path: &Path) -> bool {
         .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
-/// A thumbnail cache rooted at `$XDG_CACHE_HOME/thumbnails`, with one background thread
-/// (started on the first request) that makes missing thumbnails of images. Dropping it stops
-/// the thread after the thumbnail in hand.
+/// A thumbnail cache rooted at `$XDG_CACHE_HOME/thumbnails` (on macOS the module's own
+/// folder), with one background thread (started on the first request) that makes missing
+/// thumbnails. Dropping it stops the thread after the thumbnail in hand.
 pub struct Thumbs {
     root: PathBuf,
     shared: Arc<Shared>,
@@ -163,20 +341,35 @@ impl Thumbs {
         }
     }
 
-    /// A valid cached thumbnail (large first, then normal). `mtime` 0 (unknown) never
-    /// matches.
-    pub fn cached(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
+    /// A valid cached thumbnail (Linux: `x-large` first, then `large`, then `normal`; only
+    /// `x-large` is `full`). `mtime` 0 (unknown) never matches.
+    pub fn cached(&self, path: &Path, mtime: i64) -> Option<Cached> {
         cached_in(&self.root, path, mtime)
     }
 
-    /// Queues generation for a supported image without one; `done` runs on the queue thread
+    /// The valid freedesktop `x-large` (else `large`) thumbnail of `path` another app or the
+    /// grid made, for the preview (Linux). `mtime` 0 (unknown) never matches.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn cached_for_preview(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
+        // macOS: the module's own cache, by path and time, of the system's thumbnails.
+        if cfg!(target_os = "macos") {
+            return cached_in(&self.root, path, mtime).map(|cached| cached.path);
+        }
+        let name = thumbnail_name(path);
+        ["x-large", "large"]
+            .iter()
+            .map(|size| self.root.join(size).join(&name))
+            .find(|thumb| mtime != 0 && stored_mtime(thumb) == Some(mtime))
+    }
+
+    /// Queues generation for a supported file without one; `done` runs on the queue thread
     /// once it is made, batched with the others finished in the same 250 ms. Nothing is
     /// queued for another type, an unknown `mtime` (0), a full queue, or a file already
     /// asked for at this `mtime` (waiting, made or failed): a failure is not tried again.
     pub fn request(&self, path: &Path, mtime: i64, done: impl FnOnce() + Send + 'static) {
         // Under the cache itself (indexed when hidden folders are): no thumbnails of
         // thumbnails.
-        if !cfg!(target_os = "linux")
+        if !cfg!(any(target_os = "linux", target_os = "macos"))
             || mtime == 0
             || !supported(path)
             || path.starts_with(&self.root)
@@ -232,6 +425,21 @@ impl Thumbs {
         self.shared.lock().jobs.len()
     }
 
+    /// The files waiting, in order.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn queued_paths(&self) -> Vec<PathBuf> {
+        let queue = self.shared.lock();
+        queue.jobs.iter().map(|job| job.path.clone()).collect()
+    }
+
+    /// A cache whose thread never starts: the queue keeps what was asked for.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn held(cache_root: PathBuf) -> Thumbs {
+        let thumbs = Thumbs::new(cache_root);
+        thumbs.thread.call_once(|| {});
+        thumbs
+    }
+
     fn start(&self) {
         self.thread.call_once(|| {
             let shared = self.shared.clone();
@@ -267,8 +475,17 @@ impl Drop for Thumbs {
 
 /// The thread: makes the queued thumbnails one by one and runs the `done` of those finished
 /// at most once per `every`, all together; the last batch waits only for the rest of
-/// `every`.
+/// `every`. On macOS it first prunes the module's own cache, and again every
+/// [`PRUNE_EVERY`] thumbnails; what was made and is pruned then may be asked for again.
 fn run(shared: &Shared, root: &Path, every: Duration, decoder: &mut dyn Decode) {
+    // The system thumbnailer reads nothing on this thread; should anything here read a
+    // file, a file not downloaded fails to read instead of downloading.
+    crate::cloud::forbid_downloads_on_this_thread();
+    let own_cache = cfg!(target_os = "macos");
+    if own_cache {
+        prune(root, CACHE_CAP);
+    }
+    let mut made = 0usize;
     let mut finished: Vec<Done> = Vec::new();
     let mut flushed: Option<Instant> = None;
     loop {
@@ -317,20 +534,30 @@ fn run(shared: &Shared, root: &Path, every: Duration, decoder: &mut dyn Decode) 
         };
         if make(root, &job.path, job.mtime, decoder) {
             finished.push(job.done);
+            made += 1;
+            if own_cache && made.is_multiple_of(PRUNE_EVERY) && prune(root, CACHE_CAP) {
+                // A thumbnail made earlier may be gone: `tried` keeps only what is waiting.
+                let mut queue = shared.lock();
+                queue.tried = queue
+                    .jobs
+                    .iter()
+                    .map(|j| (j.path.clone(), j.mtime))
+                    .collect();
+            }
         }
     }
 }
 
 /// Makes the thumbnail of `path` unless a valid one is there already; whether there is one
-/// now. A failure (the helper refused, stopped or ran out of time) is not tried again: the
-/// file stays in the queue's `tried`.
+/// now. A failure (the helper or the system refused, stopped or ran out of time) is not tried
+/// again: the file stays in the queue's `tried`.
 fn make(root: &Path, path: &Path, mtime: i64, decoder: &mut dyn Decode) -> bool {
-    if cached_in(root, path, mtime).is_some() {
+    if cached_in(root, path, mtime).is_some_and(|c| c.full) {
         return true;
     }
     #[cfg(target_os = "linux")]
     {
-        let out = root.join("large").join(thumbnail_name(path));
+        let out = root.join("x-large").join(thumbnail_name(path));
         match generate(path, mtime, &out, decoder) {
             Ok(()) => true,
             Err(err) => {
@@ -342,20 +569,45 @@ fn make(root: &Path, path: &Path, mtime: i64, decoder: &mut dyn Decode) -> bool 
     #[cfg(not(target_os = "linux"))]
     {
         let _ = decoder;
-        false
+        let out = root.join(cache_name(path, mtime));
+        match tomakast_platform::thumbnails::make(path, SIZE, &out) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::debug!(%err, path = %path.display(), "files: no thumbnail");
+                false
+            }
+        }
     }
 }
 
-/// The valid thumbnail of `path` under `root`: `large`, else `normal`.
-fn cached_in(root: &Path, path: &Path, mtime: i64) -> Option<PathBuf> {
-    if !cfg!(target_os = "linux") || mtime == 0 {
+/// The valid thumbnail of `path` under `root`: on Linux `x-large`, else `large`, else
+/// `normal`; on macOS the one named by the path and `mtime` (never the old name), marked used
+/// ([`mark_used`]).
+fn cached_in(root: &Path, path: &Path, mtime: i64) -> Option<Cached> {
+    if mtime == 0 {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        let thumb = root.join(cache_name(path, mtime));
+        let meta = std::fs::metadata(&thumb).ok().filter(|m| m.is_file())?;
+        mark_used(&thumb, &meta);
+        return Some(Cached {
+            path: thumb,
+            full: true,
+        });
+    }
+    if !cfg!(target_os = "linux") {
         return None;
     }
     let name = thumbnail_name(path);
-    ["large", "normal"]
+    ["x-large", "large", "normal"]
         .iter()
-        .map(|size| root.join(size).join(&name))
-        .find(|thumb| stored_mtime(thumb) == Some(mtime))
+        .map(|size| (size, root.join(size).join(&name)))
+        .find(|(_, thumb)| stored_mtime(thumb) == Some(mtime))
+        .map(|(size, path)| Cached {
+            path,
+            full: *size == "x-large",
+        })
 }
 
 /// The `Thumb::MTime` of the PNG at `thumb`, read from its text chunks (`tEXt`, or an
@@ -418,7 +670,7 @@ fn text_value<'a>(itxt: bool, data: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     Some(&rest[translated + 1..])
 }
 
-/// Reads the image at `path`, has `decoder` shrink it to fit 256 px, and writes the result
+/// Reads the image at `path`, has `decoder` shrink it to fit [`SIZE`] px, and writes the result
 /// to `out` as a PNG with `Thumb::URI` and `Thumb::MTime`, mode 0600, through a temp file
 /// and a rename. Refuses anything but a regular file (a link is not followed), a file over
 /// 50 MB, and one whose modification time is no longer `mtime`; the decoder refuses what is
@@ -430,14 +682,26 @@ pub(crate) fn generate(
     out: &Path,
     decoder: &mut dyn Decode,
 ) -> anyhow::Result<()> {
+    render(path, mtime, out, decoder, SIZE)
+}
+
+/// [`generate`] with the edge of the result given: at most `max_side` pixels on a side.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn render(
+    path: &Path,
+    mtime: i64,
+    out: &Path,
+    decoder: &mut dyn Decode,
+    max_side: u32,
+) -> anyhow::Result<()> {
     let bytes = read_image_file(path, mtime)?;
     let pixels = decoder
-        .thumbnail(bytes.into())
+        .thumbnail(bytes.into(), max_side)
         .map_err(anyhow::Error::msg)?;
     let (w, h) = (pixels.width, pixels.height);
     anyhow::ensure!(
-        (1..=SIZE).contains(&w)
-            && (1..=SIZE).contains(&h)
+        (1..=max_side).contains(&w)
+            && (1..=max_side).contains(&h)
             && pixels.rgba.len() as u64 == u64::from(w) * u64::from(h) * 4,
         "the decoder answered {w}x{h} pixels in {} bytes",
         pixels.rgba.len()
@@ -449,18 +713,12 @@ pub(crate) fn generate(
 /// The bytes of the file at `path`, opened once: not through a link, without waiting (a
 /// pipe would hold the thread), and only if it is a regular file of at most 50 MB modified
 /// at `mtime`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_image_file(path: &Path, mtime: i64) -> anyhow::Result<Vec<u8>> {
     use anyhow::ensure;
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    ensure!(meta.is_file(), "not a regular file");
+    let (file, meta) = open_regular(path)?;
     ensure!(meta.len() <= MAX_BYTES, "over 50 MB");
     ensure!(
         crate::index::mtime_secs(&meta) == mtime,
@@ -472,8 +730,25 @@ fn read_image_file(path: &Path, mtime: i64) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The file at `path` and its metadata, opened for reading: not through a link, without
+/// waiting (a pipe would hold the thread), and only if it is a regular file (no FIFO, no
+/// device).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn open_regular(path: &Path) -> anyhow::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "not a regular file");
+    Ok((file, meta))
+}
+
 /// `width` x `height` straight RGBA pixels as a PNG with the spec's text chunks.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn encode(width: u32, height: u32, rgba: &[u8], uri: &str, mtime: i64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -489,7 +764,7 @@ fn encode(width: u32, height: u32, rgba: &[u8], uri: &str, mtime: i64) -> anyhow
 
 /// Writes `bytes` to `out` as the spec asks: the folder 0700, the file 0600 from its
 /// creation, a temp file in the same folder renamed over `out`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn write_private(out: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -550,6 +825,11 @@ mod tests {
         image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]))
             .save(path)
             .unwrap();
+    }
+
+    /// The path of the valid thumbnail `thumbs` finds, with whether it is the full size.
+    fn found(thumbs: &Thumbs, file: &Path, mtime: i64) -> Option<(PathBuf, bool)> {
+        thumbs.cached(file, mtime).map(|c| (c.path, c.full))
     }
 
     /// A PNG with the given text chunks at `path`, as another app would leave it.
@@ -616,20 +896,16 @@ mod tests {
         assert_eq!(thumbs.cached(&file, mtime), None);
 
         let uri = file_uri(&file);
+        let mtime_text = mtime.to_string();
+        let chunks = [("Thumb::URI", uri.as_str()), ("Thumb::MTime", &mtime_text)];
         let normal = root.join("normal").join(md5_name(&file));
-        thumbnail(
-            &normal,
-            &[("Thumb::URI", &uri), ("Thumb::MTime", &mtime.to_string())],
-        );
-        assert_eq!(thumbs.cached(&file, mtime), Some(normal.clone()));
+        thumbnail(&normal, &chunks);
+        assert_eq!(found(&thumbs, &file, mtime), Some((normal.clone(), false)));
 
-        // Large comes first.
+        // Large comes before normal.
         let large = root.join("large").join(md5_name(&file));
-        thumbnail(
-            &large,
-            &[("Thumb::URI", &uri), ("Thumb::MTime", &mtime.to_string())],
-        );
-        assert_eq!(thumbs.cached(&file, mtime), Some(large.clone()));
+        thumbnail(&large, &chunks);
+        assert_eq!(found(&thumbs, &file, mtime), Some((large.clone(), false)));
         // A stale large one falls back to a valid normal one.
         thumbnail(
             &large,
@@ -638,10 +914,74 @@ mod tests {
                 ("Thumb::MTime", &(mtime - 5).to_string()),
             ],
         );
-        assert_eq!(thumbs.cached(&file, mtime), Some(normal));
+        assert_eq!(found(&thumbs, &file, mtime), Some((normal, false)));
         // An unknown modification time never matches.
         thumbnail(&large, &[("Thumb::URI", &uri), ("Thumb::MTime", "0")]);
         assert_eq!(thumbs.cached(&file, 0), None);
+    }
+
+    #[test]
+    fn linux_reads_x_large_first_and_marks_full() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let file = tmp.path().join("a.png");
+        image(&file, 4, 4);
+        let mtime = mtime_of(&file);
+        let thumbs = Thumbs::new(root.clone());
+        let uri = file_uri(&file);
+        let mtime_text = mtime.to_string();
+        let chunks = [("Thumb::URI", uri.as_str()), ("Thumb::MTime", &mtime_text)];
+        let at = |size: &str| root.join(size).join(md5_name(&file));
+        thumbnail(&at("normal"), &chunks);
+        thumbnail(&at("large"), &chunks);
+        // Not the full size: shown, and ours is still asked for.
+        assert_eq!(found(&thumbs, &file, mtime), Some((at("large"), false)));
+        thumbnail(&at("x-large"), &chunks);
+        assert_eq!(found(&thumbs, &file, mtime), Some((at("x-large"), true)));
+    }
+
+    #[test]
+    fn preview_reads_x_large_first_then_large() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let file = tmp.path().join("a.png");
+        image(&file, 4, 4);
+        let mtime = mtime_of(&file);
+        let thumbs = Thumbs::new(root.clone());
+        let uri = file_uri(&file);
+        let mtime_text = mtime.to_string();
+        let chunks = [("Thumb::URI", uri.as_str()), ("Thumb::MTime", &mtime_text)];
+        let at = |size: &str| root.join(size).join(md5_name(&file));
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), None);
+        // Only `normal`: too small for the preview.
+        thumbnail(&at("normal"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), None);
+        thumbnail(&at("large"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("large")));
+        thumbnail(&at("x-large"), &chunks);
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("x-large")));
+        // A stale x-large one falls back to the valid large one; an unknown time never matches.
+        thumbnail(
+            &at("x-large"),
+            &[("Thumb::URI", &uri), ("Thumb::MTime", "1")],
+        );
+        assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("large")));
+        assert_eq!(thumbs.cached_for_preview(&file, 0), None);
+    }
+
+    #[test]
+    fn linux_makes_into_x_large() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let file = tmp.path().join("wide.png");
+        image(&file, 1024, 512);
+        let mtime = mtime_of(&file);
+        assert!(make(&root, &file, mtime, &mut InProcess));
+        let out = root.join("x-large").join(md5_name(&file));
+        assert_eq!(image::image_dimensions(&out).unwrap(), (512, 256));
+        assert_eq!(files_in(&root), std::slice::from_ref(&out));
+        let thumbs = Thumbs::new(root.clone());
+        assert_eq!(found(&thumbs, &file, mtime), Some((out, true)));
     }
 
     #[test]
@@ -677,13 +1017,13 @@ mod tests {
         let file = tmp.path().join("wide.png");
         image(&file, 1000, 500);
         let mtime = mtime_of(&file);
-        let out = tmp.path().join("thumbnails/large").join(md5_name(&file));
+        let out = tmp.path().join("thumbnails/x-large").join(md5_name(&file));
         generate(&file, mtime, &out, &mut InProcess).unwrap();
 
         let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(&out).unwrap()));
         let reader = decoder.read_info().unwrap();
         let info = reader.info();
-        assert_eq!((info.width, info.height), (256, 128));
+        assert_eq!((info.width, info.height), (512, 256));
         let text: Vec<(String, String)> = info
             .uncompressed_latin1_text
             .iter()
@@ -706,7 +1046,7 @@ mod tests {
         );
         // And it is what the cache now answers.
         let thumbs = Thumbs::new(tmp.path().join("thumbnails"));
-        assert_eq!(thumbs.cached(&file, mtime), Some(out));
+        assert_eq!(found(&thumbs, &file, mtime), Some((out, true)));
 
         // A small image is not blown up.
         let small = tmp.path().join("small.png");
@@ -821,7 +1161,7 @@ mod tests {
         // One thread, in order: once the picture is done, the others were passed over.
         wait_for("the picture", || !done.lock().unwrap().is_empty());
         assert_eq!(*done.lock().unwrap(), ["pic.JPG"]);
-        assert_eq!(files_in(&root), [root.join("large").join(md5_name(&pic))]);
+        assert_eq!(files_in(&root), [root.join("x-large").join(md5_name(&pic))]);
         assert!(thumbs.cached(&pic, mtime_of(&pic)).is_some());
         assert_eq!(thumbs.cached(&pdf, mtime_of(&pdf)), None);
     }
@@ -914,7 +1254,11 @@ mod tests {
         // The helper refused, stopped or ran out of time: the file is not asked for again.
         struct Failing(Arc<Mutex<usize>>);
         impl Decode for Failing {
-            fn thumbnail(&mut self, _: Arc<[u8]>) -> Result<tomakast_raster::Pixels, String> {
+            fn thumbnail(
+                &mut self,
+                _: Arc<[u8]>,
+                _: u32,
+            ) -> Result<tomakast_raster::Pixels, String> {
                 *self.0.lock().unwrap() += 1;
                 Err("the raster helper stopped".into())
             }
@@ -987,5 +1331,288 @@ mod tests {
                 "{gap:?}"
             );
         }
+    }
+}
+
+/// The module's own cache, the one macOS uses.
+#[cfg(test)]
+mod own_cache_tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    /// A thumbnail made at the full size, found at `path`.
+    #[cfg(target_os = "macos")]
+    fn full(path: &Path) -> Cached {
+        Cached {
+            path: path.to_path_buf(),
+            full: true,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_cache_name_keys_path_and_mtime() {
+        let file = Path::new("/Users/me/Documents/My cat (1).pdf");
+        // The MD5 of the path's bytes, in hex, then the modification time.
+        assert_eq!(
+            cache_name(file, 1_700_000_000),
+            "ad2790c7b5c69ae29198141235eaa715-1700000000-512.png"
+        );
+        assert_ne!(cache_name(file, 1), cache_name(file, 2));
+        assert_ne!(
+            cache_name(Path::new("/Users/me/b.pdf"), 1),
+            cache_name(file, 1)
+        );
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let thumbs = Thumbs::new(root.clone());
+        assert_eq!(thumbs.cached(file, 5), None);
+        fs::create_dir_all(&root).unwrap();
+        for mtime in [5, 0] {
+            fs::write(root.join(cache_name(file, mtime)), b"png").unwrap();
+        }
+        assert_eq!(
+            thumbs.cached(file, 5),
+            Some(Cached {
+                path: root.join(cache_name(file, 5)),
+                full: true
+            })
+        );
+        // Another modification time is another file; an unknown one never matches.
+        assert_eq!(thumbs.cached(file, 6), None);
+        assert_eq!(thumbs.cached(file, 0), None);
+    }
+
+    /// Only a regular file or a package is asked for: not a folder, not a link (whose
+    /// target may be anything), not a file that is gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_requests_regular_files_and_packages_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let thumbs = Thumbs::held(tmp.path().join("thumbnails"));
+        let file = tmp.path().join("paper.pdf");
+        fs::write(&file, b"%PDF-1.4").unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let package = tmp.path().join("Notes.rtfd");
+        fs::create_dir(&package).unwrap();
+        let link = tmp.path().join("link.pdf");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for path in [
+            &folder,
+            &link,
+            &tmp.path().join("gone.pdf"),
+            &file,
+            &package,
+        ] {
+            thumbs.request(path, 1, || {});
+        }
+        assert_eq!(thumbs.queued_paths(), [file, package]);
+    }
+
+    /// Through the queue and the real system thumbnailer; run by hand (`-- --ignored`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "asks the system's QuickLook service"]
+    fn macos_request_makes_a_quicklook_thumbnail() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let pic = tmp.path().join("wide.png");
+        image::RgbImage::from_pixel(1000, 500, image::Rgb([200, 30, 30]))
+            .save(&pic)
+            .unwrap();
+        let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&pic).unwrap());
+        let thumbs = Thumbs::new(root.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        thumbs.request(&pic, mtime, move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let thumb = root.join(cache_name(&pic, mtime));
+        assert_eq!(thumbs.cached(&pic, mtime), Some(full(&thumb)));
+        assert_eq!(image::image_dimensions(&thumb).unwrap(), (512, 256));
+    }
+
+    /// A package's thumbnail, through the queue and the real system thumbnailer: an `.rtfd`
+    /// is drawn as its text. Run by hand (`-- --ignored`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "asks the system's QuickLook service"]
+    fn macos_request_makes_a_packages_thumbnail() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        let notes = tmp.path().join("Notes.rtfd");
+        fs::create_dir(&notes).unwrap();
+        fs::write(
+            notes.join("TXT.rtf"),
+            r"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\fs48 A package's own words.}",
+        )
+        .unwrap();
+        let mtime = crate::index::mtime_secs(&fs::symlink_metadata(&notes).unwrap());
+        let thumbs = Thumbs::new(root.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        thumbs.request(&notes, mtime, move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let thumb = root.join(cache_name(&notes, mtime));
+        assert_eq!(thumbs.cached(&notes, mtime), Some(full(&thumb)));
+        assert!(image::image_dimensions(&thumb).is_ok());
+    }
+
+    #[test]
+    fn cache_name_carries_the_size() {
+        let name = cache_name(Path::new("/files/a.pdf"), 7);
+        assert!(name.ends_with("-7-512.png"), "{name}");
+        assert!(is_cache_name(&name));
+        let hash = "0123456789abcdef0123456789abcdef";
+        assert!(is_cache_name(&format!("{hash}-7.png")));
+        assert!(is_cache_name(&format!("{hash}-7-512.png")));
+        assert!(!is_cache_name(&format!("{hash}-x-512.png")));
+        assert!(!is_cache_name(&format!("{hash}-7-256.png")));
+    }
+
+    /// A thumbnail of the old name (made at 256 px) is never shown, but the prune still
+    /// counts it and deletes it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn old_macos_thumbnail_is_not_shown_but_is_pruned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        fs::create_dir_all(&root).unwrap();
+        let file = Path::new("/files/a.pdf");
+        let new = cache_name(file, 1);
+        let old = new.replace("-512.png", ".png");
+        assert_ne!(old, new);
+        let old_thumb = aged(&root, &old, 100, 1_000_000);
+        let thumbs = Thumbs::new(root.clone());
+        assert_eq!(thumbs.cached(file, 1), None);
+        assert!(prune(&root, 50));
+        assert!(!old_thumb.exists());
+    }
+
+    /// A PNG header of `w`x`h`, as much of a file as `png_aspect` reads.
+    fn header(w: u32, h: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend(w.to_be_bytes());
+        bytes.extend(h.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn png_aspect_reads_the_header() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wide = tmp.path().join("wide.png");
+        image::RgbImage::from_pixel(512, 256, image::Rgb([1, 2, 3]))
+            .save(&wide)
+            .unwrap();
+        assert_eq!(png_aspect(&wide), Some(2.0));
+        let tall = tmp.path().join("tall.png");
+        fs::write(&tall, header(100, 400)).unwrap();
+        assert_eq!(png_aspect(&tall), Some(0.25));
+        assert_eq!(png_aspect(&tmp.path().join("none.png")), None);
+    }
+
+    #[test]
+    fn png_aspect_of_a_broken_header_is_none() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let at = |name: &str, bytes: &[u8]| {
+            let path = tmp.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert_eq!(
+            png_aspect(&at(
+                "short.png",
+                &[0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6]
+            )),
+            None
+        );
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0];
+        let mut jpeg = jpeg.to_vec();
+        jpeg.resize(40, 0);
+        assert_eq!(png_aspect(&at("a.jpg", &jpeg)), None);
+        assert_eq!(png_aspect(&at("flat.png", &header(10, 0))), None);
+        assert_eq!(png_aspect(&at("thin.png", &header(0, 10))), None);
+        let mut not_ihdr = header(10, 10);
+        not_ihdr[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(png_aspect(&at("idat.png", &not_ihdr)), None);
+    }
+
+    /// Writes `bytes` bytes at `dir/name`, modified `secs` after the epoch.
+    fn aged(dir: &Path, name: &str, bytes: usize, secs: u64) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, vec![0u8; bytes]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn prune_keeps_newest_under_cap() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        // Made in this order, oldest first.
+        let thumbs: Vec<PathBuf> = (0..5)
+            .map(|n| {
+                let name = cache_name(Path::new(&format!("/files/{n}.pdf")), 1_000 + n);
+                aged(dir, &name, 100, 1_000_000 + n as u64 * 60)
+            })
+            .collect();
+        // Not a thumbnail: neither counted nor deleted, however old.
+        let other = aged(dir, "notes.txt", 1_000, 10);
+
+        // Under the cap: nothing goes.
+        assert!(!prune(dir, 500));
+        assert!(thumbs.iter().all(|t| t.exists()));
+        // Over it: the oldest go until the rest fit.
+        assert!(prune(dir, 250));
+        let left: Vec<bool> = thumbs.iter().map(|t| t.exists()).collect();
+        assert_eq!(left, [false, false, false, true, true]);
+        assert!(other.exists());
+        // No folder yet: nothing to do.
+        assert!(!prune(&dir.join("none"), 0));
+    }
+
+    /// A thumbnail shown is kept over one made later and not shown since: the cache is
+    /// pruned by last use.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prune_keeps_the_last_shown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("thumbnails");
+        fs::create_dir_all(&root).unwrap();
+        let (shown, unseen) = (
+            Path::new("/files/shown.pdf"),
+            Path::new("/files/unseen.pdf"),
+        );
+        let shown_thumb = aged(&root, &cache_name(shown, 1), 100, 1_000_000);
+        let unseen_thumb = aged(&root, &cache_name(unseen, 1), 100, 2_000_000);
+        let thumbs = Thumbs::held(root.clone());
+        assert_eq!(thumbs.cached(shown, 1), Some(full(&shown_thumb)));
+        assert!(prune(&root, 150));
+        assert!(shown_thumb.exists());
+        assert!(!unseen_thumb.exists());
+    }
+
+    /// The temp file of a thumbnail whose writer died goes after a minute, however small
+    /// the cache; one being written, or another file, stays.
+    #[test]
+    fn prune_removes_orphaned_temp_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path();
+        let name = cache_name(Path::new("/files/a.pdf"), 1);
+        let orphan = aged(dir, &format!(".{name}.tomakast-123"), 10, 1_000_000);
+        let numbered = aged(dir, &format!(".{name}.tomakast-123-4"), 10, 1_000_000);
+        let writing = dir.join(format!(".{name}.tomakast-456"));
+        fs::write(&writing, b"png").unwrap();
+        let other = aged(dir, ".notes.txt", 10, 1_000_000);
+        assert!(!prune(dir, u64::MAX));
+        assert!(!orphan.exists());
+        assert!(!numbered.exists());
+        assert!(writing.exists());
+        assert!(other.exists());
     }
 }

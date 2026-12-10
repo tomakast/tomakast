@@ -137,7 +137,8 @@ fn is_emoji_part(c: char) -> bool {
 const MAX_EMOJI_LEN: usize = 32;
 
 /// An icon or a tile image. WIT `icon`: `named`, `plugin-file` (a plugin's
-/// relative path, which the host resolves to `File`), `emoji`, `color`.
+/// relative path, which the host resolves to `File`), `emoji`, `color`. `InCloud` is the
+/// built-in modules' own: WIT has no such case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
     /// A theme icon name.
@@ -153,6 +154,9 @@ pub enum Icon {
     Emoji(String),
     /// A colour swatch, `#rrggbb`.
     Color(String),
+    /// The icon with a small cloud mark at its bottom-right: a file that is not downloaded
+    /// (in iCloud only).
+    InCloud(Box<Icon>),
 }
 
 impl Icon {
@@ -160,9 +164,11 @@ impl Icon {
     /// character (neither control nor format), and is free of control and
     /// format characters other than the zero-width joiner and the tag
     /// characters; and whether a `Color` is `#` and six hex digits. `Named` and
-    /// `File` are always valid here; the plugin host checks plugin paths.
+    /// `File` are always valid here; the plugin host checks plugin paths. `InCloud` is as
+    /// valid as the icon it marks.
     pub fn is_valid(&self) -> bool {
         match self {
+            Icon::InCloud(inner) => inner.is_valid(),
             Icon::Named(_) | Icon::File(_) | Icon::PluginFile(_) => true,
             Icon::Emoji(s) => {
                 s.len() <= MAX_EMOJI_LEN
@@ -577,6 +583,9 @@ mod tests {
         assert!(Icon::Emoji("👨\u{200d}👩\u{200d}👧\u{200d}👦".into()).is_valid());
         assert!(Icon::Emoji("x".repeat(MAX_EMOJI_LEN)).is_valid());
         assert!(!Icon::Emoji("x".repeat(MAX_EMOJI_LEN + 1)).is_valid());
+        let in_cloud = |icon: Icon| Icon::InCloud(Box::new(icon));
+        assert!(in_cloud(Icon::File("/x.png".into())).is_valid());
+        assert!(!in_cloud(Icon::Color("red".into())).is_valid());
         // The cap the WIT states.
         assert!(Icon::Emoji("x".repeat(32)).is_valid());
         assert!(!Icon::Emoji("x".repeat(33)).is_valid());

@@ -33,6 +33,9 @@ pub mod markdown;
 mod named_icon;
 mod open_settings;
 pub mod plugin_image;
+mod preview;
+#[cfg(target_os = "macos")]
+mod quicklook;
 mod root_sections;
 mod settings;
 mod shortcut;
@@ -43,7 +46,7 @@ mod toast;
 mod views;
 mod window;
 
-use gpui_kit::{App, KeyBinding};
+use gpui_kit::{App, KeyBinding, NoAction};
 
 pub use fonts::set_text_preference;
 pub use hotkeys::HotkeyRequests;
@@ -56,15 +59,17 @@ pub use leader_window::{CaptureEvent, CaptureSink, LeaderWindow};
 pub use markdown::LinkPolicy;
 pub(crate) use open_settings::open_settings_from_launcher;
 pub use open_settings::{OpenSettingsHook, open_settings};
+pub use preview::{Presenter, set_preview_presenter};
 pub use settings::{
     ConfigOpener, PlatformOpener, SettingsController, SettingsPage, SettingsWindow, TimeZoneSource,
 };
 pub use strip::images::{raster_helper, set_raster_helper};
 pub use strip::{CanvasPaintBudget, ReducedMotionSource, tile_name};
 pub use theme::set_theme_preference;
+pub use views::preview::{set_preview_overlay, set_preview_overlay_beside};
 pub use window::LauncherController;
 
-use launcher_view::{KEY_CONTEXT, ROOT_KEY_CONTEXT};
+use launcher_view::{BAR_KEY_CONTEXT, KEY_CONTEXT, ROOT_KEY_CONTEXT};
 
 /// Sizes of the theme the integration tests measure the windows against.
 #[doc(hidden)]
@@ -75,6 +80,9 @@ pub mod test_metrics {
     pub const SETTINGS_CONFIG_PATH_WIDTH: f32 = crate::theme::SETTINGS_CONFIG_PATH_WIDTH;
     /// The width of every one-line control of a settings row: fields, dropdowns, hotkey fields.
     pub const SETTINGS_CONTROL_WIDTH: f32 = crate::theme::SETTINGS_CONTROL_WIDTH;
+    /// The selected picture's ring, and the gap between it and the picture.
+    pub const SELECTED_RING_WIDTH: f32 = crate::theme::SELECTED_RING_WIDTH;
+    pub const SELECTED_RING_GAP: f32 = crate::theme::SELECTED_RING_GAP;
 }
 
 /// Whether the dev-only flag `name` is set (see the crate docs).
@@ -112,8 +120,14 @@ const OPEN_SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
 /// Key context of the kit's select (a form dropdown), as gpui-base names it.
 const SELECT_KEY_CONTEXT: &str = "Select";
 
+/// Key context of a text field of the launcher ([`KEY_CONTEXT`]), as gpui-base names the
+/// field's. A binding here matches as deep as the kit's own in the field, and wins over it
+/// by coming later.
+const FIELD_KEY_CONTEXT: &str = "Launcher > Input";
+
 /// The keys [`init`] binds, in its order: up, down, left, right, enter,
-/// escape, the action panel, form submit, settings. Action shortcuts may not take them.
+/// escape, the action panel, form submit, settings. Action shortcuts may not
+/// take them.
 const LAUNCHER_KEYS: [&str; 9] = [
     "up",
     "down",
@@ -126,10 +140,20 @@ const LAUNCHER_KEYS: [&str; 9] = [
     OPEN_SETTINGS_KEY,
 ];
 
+/// The preview key where there is a preview (macOS and Linux): [`init`] keeps it from the
+/// launcher's text fields, and action shortcuts may not take it. Elsewhere none: Ctrl+Y
+/// stays the fields' Redo.
+const PREVIEW_KEYS: &[&str] = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    &[preview::PREVIEW_KEY]
+} else {
+    &[]
+};
+
 /// The keys that move between form fields; the form view handles them
 /// itself, and action shortcuts may not take them either. On the root list
-/// they move through the widget strip, bound in [`ROOT_KEY_CONTEXT`] only, so
-/// a form keeps its own.
+/// they move through the widget strip, bound in [`ROOT_KEY_CONTEXT`], and on a
+/// list with filters onto its filter bar, in [`BAR_KEY_CONTEXT`]; only there,
+/// so a form keeps its own.
 const FORM_FOCUS_KEYS: [&str; 2] = ["tab", "shift-tab"];
 
 /// Initializes GPUI Kit and binds the launcher keys. Call it once, instead of
@@ -169,12 +193,30 @@ pub fn init(cx: &mut App) {
         // list's own binding is deeper and still chooses the option.
         KeyBinding::new(submit, SubmitForm, Some(SELECT_KEY_CONTEXT)),
     ]);
+    // The preview key is the launcher's key listener's, which tells a key repeat from a
+    // press (a binding cannot): in its text fields no binding takes it, not even the kit's
+    // Redo on Linux (Ctrl+Shift+Z still redoes).
+    cx.bind_keys(
+        PREVIEW_KEYS
+            .iter()
+            .map(|&key| KeyBinding::new(key, NoAction, Some(FIELD_KEY_CONTEXT))),
+    );
     theme::paint_kit_popups(cx);
+    // The preview in the system Quick Look panel, or the launcher's own with the files
+    // module's built-in preview on.
+    #[cfg(target_os = "macos")]
+    set_preview_overlay_beside(cx, Box::new(quicklook::QuickLook::default()));
+    // The launcher's own, over the results.
+    #[cfg(target_os = "linux")]
+    set_preview_overlay(cx);
     let [tab, shift_tab] = FORM_FOCUS_KEYS;
     let root = Some(ROOT_KEY_CONTEXT);
+    let bar = Some(BAR_KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new(tab, StripNext, root),
         KeyBinding::new(shift_tab, StripPrev, root),
+        KeyBinding::new(tab, StripNext, bar),
+        KeyBinding::new(shift_tab, StripPrev, bar),
     ]);
 }
 

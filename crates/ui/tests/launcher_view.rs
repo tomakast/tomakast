@@ -692,6 +692,7 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
         accessories: Vec::new(),
         detail_markdown: None,
         detail_fields: Vec::new(),
+        aspect: None,
         actions: vec![
             action("pick", "Pick", None),
             action("copy", "Copy", Some("ctrl+shift+c")),
@@ -699,6 +700,7 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
         ],
     };
     Ok(vec![Effect::PushView(View::List(ListView {
+        filters: Vec::new(),
         id: ViewId("fake/list".into()),
         title: "List".into(),
         placeholder: String::new(),
@@ -848,10 +850,11 @@ fn emoji_and_color_icons_render(cx: &mut TestAppContext) {
 
     press(cx, "enter");
     deliver(cx, &launcher.core);
+    // The selected (first) tile's image is drawn 8% larger: 69 of 64, snapped to the pixel.
     assert_eq!(
         images(cx),
         [
-            ("🦀".to_string(), 64.),
+            ("🦀".to_string(), 69.),
             ("#ff8800".to_string(), 64.),
             ("B".to_string(), 64.)
         ]

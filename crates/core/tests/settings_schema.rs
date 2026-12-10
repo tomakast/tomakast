@@ -28,6 +28,13 @@ mono_font = "Iosevka"
 mono_size = 12
 [calendar]
 next_event = "1h"
+[files]
+in_root = false
+builtin_preview = true
+hidden = true
+gitignore = false
+roots = ["~/Projects"]
+exclude = ["*.iso"]
 "#;
     let s = Settings::parse(text).unwrap();
     assert_eq!(s.launcher_hotkey, Hotkey::parse("Ctrl+Alt+K").unwrap());
@@ -49,8 +56,62 @@ next_event = "1h"
     assert_eq!(s.text.mono_font, FontChoice::Family("Iosevka".into()));
     assert_eq!(s.text.mono_size, 12);
     assert_eq!(s.calendar.next_event, Some(60));
+    assert!(!s.files.in_root);
+    assert!(s.files.builtin_preview);
+    assert!(s.files.hidden);
+    assert!(!s.files.gitignore);
+    assert_eq!(s.files.roots, ["~/Projects"]);
+    assert_eq!(s.files.exclude, ["*.iso"]);
     // One assertion per schema key: adding a key without a line here fails.
-    assert_eq!(builtin_keys().len(), 16);
+    assert_eq!(builtin_keys().len(), 22);
+}
+
+/// The window shows a key's schema default while the file lacks it: the same value the
+/// parser uses.
+#[test]
+fn the_files_defaults_are_the_parser_s() {
+    let parsed = Settings::parse("").unwrap().files;
+    let default = |path: &[&str]| {
+        let key = builtin_keys().iter().find(|k| k.path == path).unwrap();
+        let file: toml::Table = format!("v = {}", key.default).parse().unwrap();
+        file["v"].clone()
+    };
+    assert_eq!(default(&["files", "in_root"]), parsed.in_root.into());
+    assert_eq!(
+        default(&["files", "builtin_preview"]),
+        parsed.builtin_preview.into()
+    );
+    assert_eq!(default(&["files", "hidden"]), parsed.hidden.into());
+    assert_eq!(default(&["files", "gitignore"]), parsed.gitignore.into());
+    assert_eq!(default(&["files", "roots"]), parsed.roots.into());
+    assert_eq!(default(&["files", "exclude"]), parsed.exclude.into());
+}
+
+#[test]
+fn a_list_of_strings_fits_only_as_strings() {
+    use toml::Value::{Array, Integer, String as Str};
+    assert!(value_fits(&ValueKind::Strings, &Array(vec![])));
+    assert!(value_fits(
+        &ValueKind::Strings,
+        &Array(vec![Str("~".into()), Str("/srv".into())])
+    ));
+    assert!(!value_fits(
+        &ValueKind::Strings,
+        &Array(vec![Str("~".into()), Integer(1)])
+    ));
+    assert!(!value_fits(&ValueKind::Strings, &Str("~".into())));
+}
+
+#[test]
+fn files_keys_are_recognized() {
+    let file: toml::Table = "[files]\nroots = [\"~\"]\nbuiltin_preview = true\nzz = 1\n"
+        .parse()
+        .unwrap();
+    let paths: Vec<String> = unrecognized(&file)
+        .iter()
+        .map(|u| u.path.join("."))
+        .collect();
+    assert_eq!(paths, ["files.zz"]);
 }
 
 #[test]

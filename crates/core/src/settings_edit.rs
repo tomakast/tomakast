@@ -1,11 +1,11 @@
-//! Writing single keys and the `[hotkeys]` table back into `config.toml`, keeping the user's
-//! comments, order and layout.
+//! Writing single keys, lists of strings and the `[hotkeys]` table back into `config.toml`,
+//! keeping the user's comments, order and layout.
 
 use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::Context as _;
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value, value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value, value};
 
 use crate::index::ItemId;
 use crate::settings::{Hotkey, Settings};
@@ -103,6 +103,197 @@ pub fn set_key(text: &str, path: &[&str], value: Option<Value>) -> anyhow::Resul
     let out = doc.to_string();
     Settings::parse(&out).context("the edit would make config.toml invalid")?;
     Ok(out)
+}
+
+/// A change to a list of strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListEdit<'a> {
+    /// Appends the entry, unless the list has it.
+    Add(&'a str),
+    /// Removes every entry of this text.
+    Remove(&'a str),
+}
+
+/// `text` with `edit` applied to the list of strings at `path`. A list the file holds is
+/// changed in place, in the form the user wrote it: the other entries and the comments
+/// between them stay. In a list of several lines an added entry gets a line of its own at
+/// the end; a removed one takes its line (and the comment on it) away, and the comment lines
+/// above it stay. When the file holds no list of strings there (none, or another kind of
+/// value), `default` is the list in effect: the edit applies to it and the result is
+/// written, so removing the last entry writes an empty list rather than the default again.
+/// An edit that changes nothing (adding an entry the list has, removing one it lacks) leaves
+/// `text` as it is. Errors as [`set_key`] does.
+pub fn edit_list(
+    text: &str,
+    path: &[&str],
+    edit: ListEdit<'_>,
+    default: &[String],
+) -> anyhow::Result<String> {
+    anyhow::ensure!(!path.is_empty(), "no key to set");
+    Settings::parse(text)?;
+    let mut doc: DocumentMut = text.parse().context("invalid TOML")?;
+    let array = list_at(doc.as_table_mut(), path);
+    let Some(array) = array else {
+        let mut list: Vec<&str> = default.iter().map(String::as_str).collect();
+        if !edit_strings(&mut list, edit) {
+            return Ok(text.to_string());
+        }
+        return set_key(text, path, Some(Value::Array(list.into_iter().collect())));
+    };
+    if !edit_array(array, edit) {
+        return Ok(text.to_string());
+    }
+    let out = doc.to_string();
+    Settings::parse(&out).context("the edit would make config.toml invalid")?;
+    Ok(out)
+}
+
+/// The list of strings at `path` below `table`, if there is one.
+fn list_at<'a>(table: &'a mut dyn TableLike, path: &[&str]) -> Option<&'a mut Array> {
+    let (first, rest) = path.split_first()?;
+    let item = table.get_mut(first)?;
+    if rest.is_empty() {
+        item.as_array_mut()
+            .filter(|array| array.iter().all(Value::is_str))
+    } else {
+        list_at(item.as_table_like_mut()?, rest)
+    }
+}
+
+/// Applies `edit` to `list`; `false` when it changes nothing.
+fn edit_strings<'a>(list: &mut Vec<&'a str>, edit: ListEdit<'a>) -> bool {
+    match edit {
+        ListEdit::Add(entry) if list.contains(&entry) => false,
+        ListEdit::Add(entry) => {
+            list.push(entry);
+            true
+        }
+        ListEdit::Remove(entry) => {
+            let before = list.len();
+            list.retain(|e| *e != entry);
+            list.len() != before
+        }
+    }
+}
+
+/// Applies `edit` to `array` (strings only) in place; `false` when it changes nothing. A list
+/// on one line stays on one line, spaced as the editor spaces it.
+fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
+    let has = |array: &Array, entry: &str| array.iter().any(|v| v.as_str() == Some(entry));
+    let entry = match edit {
+        ListEdit::Add(entry) | ListEdit::Remove(entry) => entry,
+    };
+    if has(array, entry) == matches!(edit, ListEdit::Add(_)) {
+        return false;
+    }
+    let multiline = array
+        .iter()
+        .flat_map(|v| [v.decor().prefix(), v.decor().suffix()])
+        .chain([Some(array.trailing())])
+        .flatten()
+        .any(|raw| raw.as_str().is_some_and(|s| s.contains('\n')));
+    if !multiline {
+        match edit {
+            ListEdit::Add(entry) => array.push(entry),
+            ListEdit::Remove(entry) => array.retain(|v| v.as_str() != Some(entry)),
+        }
+        array.fmt();
+        return true;
+    }
+    with_trailing_comma(array);
+    match edit {
+        ListEdit::Add(entry) => add_line(array, entry),
+        ListEdit::Remove(entry) => {
+            let at = |array: &Array| array.iter().position(|v| v.as_str() == Some(entry));
+            while let Some(ix) = at(array) {
+                remove_line(array, ix);
+            }
+        }
+    }
+    true
+}
+
+/// The decor text of `raw`, or none.
+fn raw_text(raw: Option<&toml_edit::RawString>) -> String {
+    raw.and_then(|r| r.as_str()).unwrap_or("").to_string()
+}
+
+/// Gives a list of several lines a comma after its last entry, so what follows that entry
+/// on its line (a comment) is the list's trailing text, as after every other entry it is the
+/// next entry's prefix.
+fn with_trailing_comma(array: &mut Array) {
+    if array.trailing_comma() || array.is_empty() {
+        return;
+    }
+    let last = array.len() - 1;
+    let Some(value) = array.get_mut(last) else {
+        return;
+    };
+    let suffix = raw_text(value.decor().suffix());
+    value.decor_mut().set_suffix("");
+    let trailing = raw_text(Some(array.trailing()));
+    array.set_trailing(format!("{suffix}{trailing}"));
+    array.set_trailing_comma(true);
+}
+
+/// Appends `entry` on a line of its own, indented as the last entry, after any comment lines
+/// at the end of the list.
+fn add_line(array: &mut Array, entry: &str) {
+    let indent = array
+        .iter()
+        .last()
+        .map(|v| raw_text(v.decor().prefix()))
+        .and_then(|prefix| {
+            prefix
+                .rsplit_once('\n')
+                .map(|(_, indent)| indent.to_string())
+        })
+        .unwrap_or_else(|| "  ".to_string());
+    let trailing = raw_text(Some(array.trailing()));
+    let (before, closing) = match trailing.rsplit_once('\n') {
+        Some((before, closing)) => (format!("{before}\n"), closing.to_string()),
+        None => (format!("{trailing}\n"), String::new()),
+    };
+    let mut value = Value::from(entry);
+    value.decor_mut().set_prefix(format!("{before}{indent}"));
+    value.decor_mut().set_suffix("");
+    array.push_formatted(value);
+    array.set_trailing(format!("\n{closing}"));
+    array.set_trailing_comma(true);
+}
+
+/// Removes entry `ix`. An entry that starts its line takes the line away, with the comment
+/// on it; the comment lines above it stay, above the entry that follows. An entry that shares
+/// its line with others leaves the line, and its comment, to them. A list left with nothing
+/// but spaces in it is written `[]`.
+fn remove_line(array: &mut Array, ix: usize) {
+    let prefix = raw_text(array.get(ix).and_then(|v| v.decor().prefix()));
+    let followed = array.get(ix + 1).is_some();
+    let next = match array.get(ix + 1) {
+        Some(v) => raw_text(v.decor().prefix()),
+        None => raw_text(Some(array.trailing())),
+    };
+    let rest = next.trim_start_matches([' ', '\t']);
+    let joined = match (prefix.rsplit_once('\n'), next.split_once('\n')) {
+        // The entry starts its line and ends it: up to that line, then from the next one.
+        (Some((kept, _)), Some((_, after))) => format!("{kept}\n{after}"),
+        // It starts its line, and an entry (or the list's end) follows on it.
+        (Some(_), None) => format!("{prefix}{rest}"),
+        // It follows another entry (or the list's start) on its line: what is left of the
+        // line goes on after that one.
+        (None, _) if rest.starts_with('#') => format!(" {rest}"),
+        (None, _) if rest.starts_with('\n') || !followed => rest.to_string(),
+        (None, _) => format!("{prefix}{rest}"),
+    };
+    array.remove(ix);
+    if let Some(v) = array.get_mut(ix) {
+        v.decor_mut().set_prefix(joined);
+    } else if array.is_empty() && joined.trim().is_empty() {
+        array.set_trailing("");
+        array.set_trailing_comma(false);
+    } else {
+        array.set_trailing(joined);
+    }
 }
 
 /// `text` with the keys that moved in the schema at their new place, or `None` when it has

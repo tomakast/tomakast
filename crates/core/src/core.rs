@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{Context, anyhow};
 
-use crate::effect::Effect;
+use crate::effect::{Effect, PREVIEW_ACTION};
 use crate::engine::{Hit, SearchEngine};
 use crate::history::{QueryHistory, recordable};
 use crate::home_file::{HomeEdit, HomeWriteError, Removed, add_home, edit_home, read_home};
@@ -508,12 +508,20 @@ impl Core {
             CoreEvent::ActionFinished {
                 request,
                 item,
+                action,
                 query,
                 result,
             } => match result {
                 Ok(effects) => {
-                    self.record_usage(&item, &query, now);
-                    self.record_run(item.provider(), &query, now);
+                    // A preview only looks at the item: it is not an open. Both the id and
+                    // the answer say so, as plugins may name an action `preview` but cannot
+                    // answer with one.
+                    let previewed = action == PREVIEW_ACTION
+                        && effects.iter().any(|e| matches!(e, Effect::Preview(_)));
+                    if !previewed {
+                        self.record_usage(&item, &query, now);
+                        self.record_run(item.provider(), &query, now);
+                    }
                     let provider = item.provider().to_string();
                     let (effects, items_changed) = self.take_core_effects(&provider, effects, now);
                     CoreUpdate::ActionDone {
@@ -682,8 +690,9 @@ impl Core {
     }
 
     /// Queues the action on the owning module's worker and returns at once.
-    /// The reply is a [`CoreEvent::ActionFinished`]; usage is recorded when
-    /// a successful one is applied.
+    /// The reply is a [`CoreEvent::ActionFinished`]; usage (and the query, in the history)
+    /// is recorded when a successful one is applied, unless the action is
+    /// [`PREVIEW_ACTION`] answered with an [`Effect::Preview`].
     pub fn request_action(
         &mut self,
         item: &ItemId,
