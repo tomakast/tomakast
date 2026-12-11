@@ -38,11 +38,20 @@ jobs:
           || fromJSON(format('["{0}-latest"]', inputs.os)) }}
     steps:
       - uses: actions/checkout@v4
+      # The .deb files are cached: they are about 8 MB, yet a slow mirror has taken minutes.
+      - name: Cache system libraries (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-${{ env.ImageOS }}-${{ env.ImageVersion }}
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux'
         run: |
+          mkdir -p ~/apt-archives/partial
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
+          sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-archives" \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98"
@@ -93,11 +102,20 @@ jobs:
           || fromJSON(format('["{0}-latest"]', inputs.os)) }}
     steps:
       - uses: actions/checkout@v4
+      # The .deb files are cached: they are about 8 MB, yet a slow mirror has taken minutes.
+      - name: Cache system libraries (Linux)
+        if: runner.os == 'Linux' && matrix.group != 'plugins'
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-${{ env.ImageOS }}-${{ env.ImageVersion }}
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux' && matrix.group != 'plugins'
         run: |
+          mkdir -p ~/apt-archives/partial
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
+          sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-archives" \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98"
