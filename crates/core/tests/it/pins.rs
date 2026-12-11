@@ -52,6 +52,20 @@ fn to_config_round_trip() {
     assert_eq!(PinEntry::parse(&item.to_config(home()), home()), Some(item));
 }
 
+// A home reached through a link is resolved on macOS only (see `resolve_path`).
+#[cfg(target_os = "macos")]
+#[test]
+fn to_config_writes_a_path_under_a_linked_home_from_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let linked = dir.join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let entry = PinEntry::File(real.join("a.pdf"));
+    assert_eq!(entry.to_config(&linked), "file:~/a.pdf");
+}
+
 // Folders are resolved on macOS only (see `resolve_path`).
 #[cfg(target_os = "macos")]
 #[test]
@@ -138,6 +152,26 @@ fn pin_appends_and_dedupes() {
     assert_eq!(core.pin_position(&ItemId::new("apps", "a")), Some(0));
 }
 
+/// A path with a space, a quote, a backslash, Cyrillic and an emoji is written so the file
+/// reads it back as the same item.
+#[test]
+fn pin_writes_any_path_the_file_reads_back() {
+    let (mut core, path, dir) = core_over("");
+    let file = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("a \"q\\ файл 📌.pdf");
+    let entry = PinEntry::File(file);
+    let home = std::env::home_dir().unwrap_or_default();
+    core.edit_pins(PinEdit::Pin(entry.to_config(&home)))
+        .unwrap();
+    let written = pins_of(&path);
+    assert_eq!(written.len(), 1);
+    let read = PinEntry::parse(&written[0], &home).expect("a pin");
+    assert_eq!(read.item_id(), entry.item_id());
+}
+
 #[test]
 fn pinned_lists_one_pin_per_item() {
     let home = std::env::home_dir().expect("a home folder");
@@ -215,6 +249,46 @@ fn move_files_scope_skips_items() {
     }
 }
 
+/// Another spelling of the moved item is not a neighbour: the item moves past the next one.
+#[test]
+fn move_steps_over_another_spelling_of_the_item() {
+    let home = std::env::home_dir().expect("a home folder");
+    let full = format!("file:{}/a.pdf", home.canonicalize().unwrap().display());
+    let a = file_item_id(&home.join("a.pdf"));
+    for (scope, list, want) in [
+        (
+            PinScope::All,
+            vec![full.clone(), "file:~/a.pdf".into(), "apps/x".into()],
+            vec![ItemId::new("apps", "x"), a.clone()],
+        ),
+        (
+            PinScope::Files,
+            vec![
+                full.clone(),
+                "file:~/a.pdf".into(),
+                "apps/x".into(),
+                "file:/b".into(),
+            ],
+            vec![
+                file_item_id(Path::new("/b")),
+                ItemId::new("apps", "x"),
+                a.clone(),
+            ],
+        ),
+    ] {
+        let quoted: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
+        let (mut core, _path, _dir) = core_over(&format!("pins = [{}]\n", quoted.join(", ")));
+        core.edit_pins(PinEdit::Move {
+            entry: "file:~/a.pdf".into(),
+            up: false,
+            scope,
+        })
+        .unwrap();
+        let ids: Vec<ItemId> = core.pinned().map(|(_, id)| id.clone()).collect();
+        assert_eq!(ids, want, "{scope:?}");
+    }
+}
+
 #[test]
 fn broken_config_writes_nothing() {
     let broken = "pins = [\n[oops";
@@ -228,8 +302,9 @@ fn pins_a() -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::Pin(PinEdit::Pin("apps/a".into()))])
 }
 
-/// Runs the action of a module that replies `Effect::Pin`, and returns the effects the UI gets.
-fn run_pin_reply(core: &mut Core) -> Vec<Effect> {
+/// Runs the action of a module that replies `Effect::Pin`, and returns the effects the UI gets
+/// and whether the items changed.
+fn run_pin_reply(core: &mut Core) -> (Vec<Effect>, bool) {
     core.register(Box::new(FakeModule::new(
         vec![Item {
             id: ItemId::new("fake", "a"),
@@ -255,7 +330,11 @@ fn run_pin_reply(core: &mut Core) -> Vec<Effect> {
         .unwrap();
     let ev = wait_event(&core.events());
     match core.apply(ev, now) {
-        CoreUpdate::ActionDone { effects, .. } => effects,
+        CoreUpdate::ActionDone {
+            effects,
+            items_changed,
+            ..
+        } => (effects, items_changed),
         _ => panic!("not an action reply"),
     }
 }
@@ -263,9 +342,11 @@ fn run_pin_reply(core: &mut Core) -> Vec<Effect> {
 #[test]
 fn pin_effect_writes_or_toasts_the_error() {
     let (mut core, path, _dir) = core_over("");
-    let effects = run_pin_reply(&mut core);
+    let (effects, items_changed) = run_pin_reply(&mut core);
     assert!(!effects.iter().any(|e| matches!(e, Effect::Pin(_))));
     assert_eq!(pins_of(&path), ["apps/a"]);
+    // The pins rank the root list: it is searched again.
+    assert!(items_changed);
 
     let mut bare = Core::new(
         Store::open_in_memory().unwrap(),
@@ -273,7 +354,8 @@ fn pin_effect_writes_or_toasts_the_error() {
         LocalNow::from_unix_with_offset(1_700_000_000, 0),
     )
     .unwrap();
-    let effects = run_pin_reply(&mut bare);
+    let (effects, items_changed) = run_pin_reply(&mut bare);
+    assert!(!items_changed);
     assert!(matches!(
         &effects[..],
         [Effect::Toast(t)] if t.kind == ToastKind::Error

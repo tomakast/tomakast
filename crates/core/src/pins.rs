@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
 
-use crate::index::{ItemId, is_valid_id};
+use crate::index::{Action, ItemId, is_valid_id};
 use crate::settings::Settings;
 use crate::settings_edit::{ListEdit, edit_list, set_item_hotkey, write_config};
 
@@ -21,6 +21,21 @@ pub const PIN_DOWN_ACTION: &str = "\u{1}pin-down";
 
 /// The prefix of a file entry: `file:/abs/path` or `file:~/path`.
 const FILE_PREFIX: &str = "file:";
+
+/// Whether `entry`, as written in the file, pins a file.
+pub fn is_file_entry(entry: &str) -> bool {
+    entry.starts_with(FILE_PREFIX)
+}
+
+/// Keeps of `actions` a Move Up or Move Down only where it moves the pin at `position` among
+/// `count` (`None`: not pinned): none up from the first, none down from the last.
+pub fn retain_possible_moves(actions: &mut Vec<Action>, position: Option<usize>, count: usize) {
+    actions.retain(|a| match a.id.as_str() {
+        PIN_UP_ACTION => position.is_some_and(|p| p > 0),
+        PIN_DOWN_ACTION => position.is_some_and(|p| p + 1 < count),
+        _ => true,
+    });
+}
 
 /// One pin: an item by id, or a file by its path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,16 +61,23 @@ impl PinEntry {
         (path.is_absolute() && path.as_os_str().len() > 1).then_some(PinEntry::File(path))
     }
 
-    /// The entry as written in the file: a path under `home` as `file:~/…`.
+    /// The entry as written in the file: a path under `home`, or under the folder `home`
+    /// resolves to ([`resolve_path`]), as `file:~/…`.
     pub fn to_config(&self, home: &Path) -> String {
         match self {
             PinEntry::Item(id) => id.as_str().to_owned(),
-            PinEntry::File(path) => match path.strip_prefix(home) {
-                Ok(rest) if !rest.as_os_str().is_empty() => {
-                    format!("{FILE_PREFIX}~/{}", rest.display())
+            PinEntry::File(path) => {
+                let under = |home: &Path| {
+                    path.strip_prefix(home)
+                        .ok()
+                        .filter(|rest| !rest.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                };
+                match under(home).or_else(|| under(&resolve_path(home.to_path_buf()))) {
+                    Some(rest) => format!("{FILE_PREFIX}~/{}", rest.display()),
+                    None => format!("{FILE_PREFIX}{}", path.display()),
                 }
-                _ => format!("{FILE_PREFIX}{}", path.display()),
-            },
+            }
         }
     }
 
@@ -233,34 +255,55 @@ fn edited_text(
                     PinScope::Files => matches!(e, PinEntry::File(_)),
                 })
             };
-            let at = |raw: &String| PinEntry::parse(raw, home).is_some_and(|e| e.item_id() == id);
-            let Some(i) = current.iter().position(at) else {
+            let ids: Vec<Option<ItemId>> = current
+                .iter()
+                .map(|raw| PinEntry::parse(raw, home).map(|e| e.item_id()))
+                .collect();
+            let is_moved = |k: usize| ids[k].as_ref() == Some(&id);
+            let Some(i) = (0..current.len()).find(|&k| is_moved(k)) else {
                 return Ok(text.to_owned());
             };
+            // An item's place is that of its first entry: another spelling of an item, the
+            // moved one's too, is no neighbour.
+            let first = |k: usize| !ids[..k].contains(&ids[k]);
+            let neighbour = |k: &usize| counted(&current[*k]) && first(*k);
             let neighbour = if up {
-                (0..i).rev().find(|&j| counted(&current[j]))
+                (0..i).rev().find(neighbour)
             } else {
-                (i + 1..current.len()).find(|&j| counted(&current[j]))
+                (i + 1..current.len()).find(neighbour)
             };
             let Some(j) = neighbour else {
                 return Ok(text.to_owned());
             };
-            let (moved, other) = (current[i].as_str(), current[j].as_str());
-            // Past the neighbour: before it going up, after it going down.
-            let past = if up {
-                ListEdit::MoveBefore {
-                    entry: moved,
-                    anchor: other,
-                }
+            let other = current[j].as_str();
+            // Past the neighbour: before it going up, after it going down. Going down, the
+            // item's other spellings before the neighbour go too (the last first, so they keep
+            // their order), or the item would stay where it is.
+            let mut out = if up {
+                list(
+                    text,
+                    ListEdit::MoveBefore {
+                        entry: &current[i],
+                        anchor: other,
+                    },
+                )?
             } else {
-                ListEdit::MoveAfter {
-                    entry: moved,
-                    anchor: other,
+                let mut out = text.to_owned();
+                for k in (i..j).rev().filter(|&k| is_moved(k)) {
+                    let past = ListEdit::MoveAfter {
+                        entry: &current[k],
+                        anchor: other,
+                    };
+                    out = list(&out, past)?;
                 }
+                out
             };
-            let mut out = list(text, past)?;
             // A swap: the neighbour takes the place the entry left, unless they were adjacent.
-            let behind = if up { i.checked_sub(1) } else { Some(i + 1) };
+            let behind = if up {
+                i.checked_sub(1)
+            } else {
+                (i + 1..j).find(|&k| !is_moved(k)).or(Some(j))
+            };
             if scope == PinScope::Files
                 && let Some(k) = behind.filter(|&k| k != j)
             {

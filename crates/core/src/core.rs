@@ -1113,15 +1113,15 @@ impl Core {
                         );
                     }
                 }
-                Effect::Pin(edit) => {
-                    if let Err(e) = self.edit_pins(edit) {
-                        rest.push(Effect::Toast(Toast {
-                            kind: ToastKind::Error,
-                            title: "Could not change the pins".into(),
-                            message: Some(e.to_string()),
-                        }));
-                    }
-                }
+                // The pins rank the root list: it is searched again.
+                Effect::Pin(edit) => match self.edit_pins(edit) {
+                    Ok(()) => changed = true,
+                    Err(e) => rest.push(Effect::Toast(Toast {
+                        kind: ToastKind::Error,
+                        title: "Could not change the pins".into(),
+                        message: Some(e.to_string()),
+                    })),
+                },
                 Effect::SearchAgain => self.search_again(provider),
                 Effect::RedrawWidget(id) => strip_changed |= self.widgets.mark_dirty(provider, &id),
                 Effect::SetWidgetImage(image) => {

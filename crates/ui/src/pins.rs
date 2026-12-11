@@ -1,7 +1,10 @@
 //! The launcher's own Pin, Unpin and Move Up/Down entries for indexed items. A module that
 //! offers them itself (the files module does) keeps them; the launcher adds nothing then.
 
-use tomakast_core::{Action, Hotkey, PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, UNPIN_ACTION};
+use tomakast_core::{
+    Action, Hotkey, PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, UNPIN_ACTION, is_file_entry,
+    retain_possible_moves,
+};
 
 const PIN_KEY: &str = "mod+shift+p";
 
@@ -23,7 +26,7 @@ pub(crate) fn is_pin_action(id: &str) -> bool {
 
 /// The entries the launcher adds to an item whose own actions are `own`. `entry` is the pin
 /// entry of the item (`None`: it cannot be pinned), `position` its place among `count` pins
-/// (`None`: not pinned), `hotkey` its item hotkey, which Unpin removes too.
+/// (`None`: not pinned), `hotkey` its item hotkey, which Unpin removes too for a file entry.
 pub(crate) fn pin_actions(
     own: &[Action],
     entry: Option<&str>,
@@ -41,15 +44,29 @@ pub(crate) fn pin_actions(
     let Some(position) = position else {
         return vec![action(PIN_ACTION, "Pin", Some(PIN_KEY))];
     };
-    let mut actions = vec![action(UNPIN_ACTION, "Unpin", Some(PIN_KEY))];
-    if position > 0 {
-        actions.push(action(PIN_UP_ACTION, "Move Up", None));
-    }
-    if position + 1 < count {
-        actions.push(action(PIN_DOWN_ACTION, "Move Down", None));
-    }
-    retitle_unpin(&mut actions, hotkey);
+    let mut actions = vec![
+        action(UNPIN_ACTION, "Unpin", Some(PIN_KEY)),
+        action(PIN_UP_ACTION, "Move Up", None),
+        action(PIN_DOWN_ACTION, "Move Down", None),
+    ];
+    retain_possible_moves(&mut actions, Some(position), count);
+    retitle_unpin(
+        &mut actions,
+        hotkey.filter(|_| entry.is_some_and(is_file_entry)),
+    );
     actions
+}
+
+/// A module's own pin entries on root item at pin `position` among `count`: a move only where
+/// it moves the pin, Unpin naming `hotkey`, which it removes too.
+pub(crate) fn fit_own(
+    own: &mut Vec<Action>,
+    position: Option<usize>,
+    count: usize,
+    hotkey: Option<&Hotkey>,
+) {
+    retain_possible_moves(own, position, count);
+    retitle_unpin(own, hotkey);
 }
 
 /// Names the hotkey an Unpin removes along with the pin.
@@ -91,6 +108,43 @@ mod tests {
     #[test]
     fn no_entry_no_pin() {
         assert!(pin_actions(&[], None, None, 0, None).is_empty());
+    }
+
+    /// Core removes an item's hotkey with its pin only for a file entry.
+    #[test]
+    fn unpin_names_a_hotkey_only_a_file_entry_removes() {
+        let hotkey = Hotkey::parse("ctrl+shift+r").unwrap();
+        let names = |entry: &str| {
+            let actions = pin_actions(&[], Some(entry), Some(0), 1, Some(&hotkey));
+            actions[0].title.contains(&hotkey.to_string())
+        };
+        assert!(!names("apps/x"));
+        assert!(names("file:~/a.pdf"));
+    }
+
+    /// A module's own moves are kept only where they move the pin.
+    #[test]
+    fn own_moves_only_where_they_move() {
+        let module = || {
+            let mut actions = own(UNPIN_ACTION);
+            actions.extend([
+                action(PIN_UP_ACTION, "x", None),
+                action(PIN_DOWN_ACTION, "x", None),
+            ]);
+            actions
+        };
+        for (position, want) in [
+            (0, &[UNPIN_ACTION, PIN_DOWN_ACTION][..]),
+            (1, &[UNPIN_ACTION, PIN_UP_ACTION, PIN_DOWN_ACTION][..]),
+            (2, &[UNPIN_ACTION, PIN_UP_ACTION][..]),
+        ] {
+            let mut actions = module();
+            fit_own(&mut actions, Some(position), 3, None);
+            assert_eq!(ids(&actions), want, "{position}");
+        }
+        let mut alone = module();
+        fit_own(&mut alone, Some(0), 1, None);
+        assert_eq!(ids(&alone), [UNPIN_ACTION]);
     }
 
     #[test]

@@ -36,7 +36,7 @@ use tomakast_core::{
     Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
     PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, PinEdit, PinEntry, PinScope,
     QueryReading, SearchAnswer, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent, ViewId,
-    modified_label, resolve_pin_path,
+    modified_label, resolve_pin_path, retain_possible_moves,
 };
 
 use crate::filter::{Admit, Clock, DateField, Filters, SortKey, Where};
@@ -669,6 +669,15 @@ impl FilesModule {
         actions
     }
 
+    /// The actions of the Search Files row of `path`, its own being `actions`: a move only
+    /// where it moves the pin among the file pins, which alone the screen's moves step over.
+    fn on_screen(&self, path: &Path, mut actions: Vec<Action>) -> Vec<Action> {
+        let id = item_id(path);
+        let position = self.pinned.iter().position(|(p, _)| *p == id);
+        retain_possible_moves(&mut actions, position, self.pinned.len());
+        actions
+    }
+
     /// Reads the pins as the config file last had them, and publishes the command and an item
     /// per file pin that exists now, when that differs from what was published. The open
     /// screen is sent again when either changed: its rows offer Pin or Unpin, and show a pin
@@ -1109,9 +1118,8 @@ impl FilesModule {
         };
         // The accessory shows what the rows are ordered by: the size, or the date the Date
         // switch reads (an empty field with a filter set lists the newest).
-        let newest = filters.sort.key == SortKey::Relevance
-            && query.trim().is_empty()
-            && filters.any_filter();
+        let newest =
+            filters.sort.key == SortKey::Relevance && is_blank(query) && filters.any_filter();
         let shows = match filters.sort.key {
             SortKey::Size => RowEnd::Size,
             SortKey::Date => RowEnd::Date(filters.date.field),
@@ -1242,7 +1250,7 @@ impl FilesModule {
         };
         Shown {
             id: local_part(&item_id(path)).to_string(),
-            actions: self.actions_of(path),
+            actions: self.on_screen(path, self.actions_of(path)),
             title: display_name(name),
             subtitle: places.shown_parent(path),
             icon: in_cloud(icon, dataless),
@@ -1269,7 +1277,7 @@ impl FilesModule {
         actions.retain(|a| is_pin_action(&a.id));
         let shown = Shown {
             id: local_part(&item_id(path)).to_string(),
-            actions,
+            actions: self.on_screen(path, actions),
             title: display_name(name),
             subtitle: screen::NOT_FOUND.to_string(),
             icon: self.icon_of(path, name, false, true),
@@ -3528,6 +3536,45 @@ mod tests {
             // The other layouts have none.
             let effects = module.choose(&local(&a), TOGGLE).unwrap();
             assert!(list(&effects[0]).rows.iter().all(|r| r.section.is_none()));
+        }
+
+        /// A row's moves step over the file pins only: the first file pin has no Move Up, the
+        /// last no Move Down, whatever other pins lie around them.
+        #[test]
+        fn screen_moves_only_where_they_move() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let mut module = start_pinned(
+                &env,
+                &["apps/x", "file:~/a.txt", "file:~/b.txt", "apps/y"],
+                &a,
+            );
+            wait_for("both files", || module.indexed(&b));
+            let shown = module.push_screen();
+            let moves = |path: &Path| {
+                let row = shown.rows.iter().find(|r| r.id == local(path)).unwrap();
+                let has = |id: &str| row.actions.iter().any(|a| a.id == id);
+                (has(PIN_UP_ACTION), has(PIN_DOWN_ACTION))
+            };
+            assert_eq!(moves(&a), (false, true));
+            assert_eq!(moves(&b), (true, false));
+        }
+
+        /// One file pinned under two spellings is one row.
+        #[test]
+        fn a_pin_under_two_spellings_is_one_row() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let full = format!("file:{}", a.display());
+            let mut module = start_pinned(&env, &["file:~/a.txt", &full], &a);
+            let shown = module.push_screen();
+            let rows = row_ids(&shown);
+            assert_eq!(
+                rows.iter().filter(|id| **id == local(&a)).count(),
+                1,
+                "{rows:?}"
+            );
         }
 
         /// A pin is kept by the screen's own match: a query typed on another keyboard layout,

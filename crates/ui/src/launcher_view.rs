@@ -1918,19 +1918,9 @@ impl LauncherView {
             return;
         };
         let has_preview = self.previews(&target, actions);
-        let mut own: Vec<Action> = actions.to_vec();
-        let extra = match &target {
-            PanelTarget::Root(item) => {
-                let extra = self.launcher_pin_actions(item);
-                let hotkeys = self.hotkeys.borrow();
-                pins::retitle_unpin(&mut own, hotkeys.table.of(item).map(|h| &h.hotkey));
-                extra
-            }
-            _ => Vec::new(),
-        };
-        let mut entries: Vec<PanelEntry> = own
+        let mut entries: Vec<PanelEntry> = self
+            .offered(&target, actions)
             .into_iter()
-            .chain(extra)
             .map(PanelEntry::Action)
             .collect();
         if let PanelTarget::Tile(key) = &target
@@ -2085,6 +2075,34 @@ impl LauncherView {
         self.hits.iter().find(|h| &h.hit.item.id == id)
     }
 
+    /// The actions `target` offers, its own being `own`: on a root item, a module's moves
+    /// only where they move the pin and the launcher's Pin, Unpin and moves last; an Unpin
+    /// names the item hotkey it removes.
+    fn offered(&self, target: &PanelTarget, own: &[Action]) -> Vec<Action> {
+        let mut own = own.to_vec();
+        let hotkeys = self.hotkeys.borrow();
+        match target {
+            PanelTarget::Root(id) => {
+                if let Ok(core) = self.core.try_borrow() {
+                    let hotkey = hotkeys.table.of(id).map(|h| &h.hotkey);
+                    pins::fit_own(&mut own, core.pin_position(id), core.pins().len(), hotkey);
+                }
+                drop(hotkeys);
+                own.extend(self.launcher_pin_actions(id));
+            }
+            PanelTarget::Row { instance, row_id } => {
+                if own.iter().any(|a| a.id == UNPIN_ACTION)
+                    && let Some(entry) = self.stack.get(*instance)
+                {
+                    let id = ItemId::new(&entry.provider, row_id);
+                    pins::retitle_unpin(&mut own, hotkeys.table.of(&id).map(|h| &h.hotkey));
+                }
+            }
+            _ => {}
+        }
+        own
+    }
+
     /// The Pin, Unpin and Move entries the launcher adds to root item `id`.
     fn launcher_pin_actions(&self, id: &ItemId) -> Vec<Action> {
         let Some(root) = self.hit_of(id) else {
@@ -2204,12 +2222,8 @@ impl LauncherView {
             Some(panel) => shortcut::find(panel.actions(), &event.keystroke)
                 .map(|action| (panel.target.clone(), action.id.clone())),
             None => self.selection().and_then(|(target, actions)| {
-                let extra = match &target {
-                    PanelTarget::Root(id) => self.launcher_pin_actions(id),
-                    _ => Vec::new(),
-                };
-                shortcut::find(actions.iter().chain(&extra), &event.keystroke)
-                    .map(|action| (target, action.id.clone()))
+                let offered = self.offered(&target, actions);
+                shortcut::find(&offered, &event.keystroke).map(|action| (target, action.id.clone()))
             }),
         };
         let Some((target, action_id)) = found else {

@@ -57,8 +57,8 @@ pub use module::{CoreEvent, HomeTile, Module, ModuleContext, RenderedAnswer, Req
 pub use paths::Paths;
 pub use pins::{
     PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PINS_KEY, PinEdit, PinEntry, PinScope,
-    PinWriteError, UNPIN_ACTION, edit_pins, file_item_id, path_bytes, resolve_path,
-    resolve_pin_path,
+    PinWriteError, UNPIN_ACTION, edit_pins, file_item_id, is_file_entry, path_bytes, resolve_path,
+    resolve_pin_path, retain_possible_moves,
 };
 pub use plugin_catalog::{
     CatalogCommand, CatalogPlugin, ParamTitle, PluginCatalog, PluginPreference, PluginState,
