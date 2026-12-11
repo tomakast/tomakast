@@ -139,6 +139,22 @@ fn pin_appends_and_dedupes() {
 }
 
 #[test]
+fn pinned_lists_one_pin_per_item() {
+    let home = std::env::home_dir().expect("a home folder");
+    let (mut core, _path, _dir) = core_over("");
+    core.set_pins(vec![
+        format!("file:{}/a.pdf", home.canonicalize().unwrap().display()),
+        "file:~/a.pdf".into(),
+        "apps/x".into(),
+    ]);
+    let ids: Vec<ItemId> = core.pinned().map(|(_, id)| id.clone()).collect();
+    assert_eq!(
+        ids,
+        [file_item_id(&home.join("a.pdf")), ItemId::new("apps", "x")]
+    );
+}
+
+#[test]
 fn unpin_removes_every_spelling_and_hotkey() {
     let home = std::env::home_dir().expect("a home folder");
     let id = file_item_id(&home.join("a.pdf"));
