@@ -22,7 +22,7 @@ use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, Gate, wait_event};
 use tomakast_core::{
     Core, Effect, FieldKind, FormField, FormView, Icon, Item, ItemId, ItemKind, ListRow, ListView,
-    LocalNow, RankWeights, SearchMode, View, ViewId,
+    LocalNow, PinsLayout, RankWeights, SearchMode, View, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
 
@@ -783,6 +783,52 @@ fn pinned_item_leads_suggestions(cx: &mut TestAppContext) {
 
     assert_eq!(section_labels(cx), ["Suggestions", "Commands"]);
     assert_eq!(row_titles(cx), ["Review plugin: Zed", "Beta", "Alpha"]);
+}
+
+/// The Pinned grid on Home: Left and Right step through its tiles, off its last tile down
+/// to the row under it and back up onto its last tile; Left off its first tile goes up as Up
+/// does, to the field (there is no strip), where Left and Right are the caret's again. Enter
+/// runs the selected tile's item.
+#[gpui_kit::test]
+fn the_pinned_grid_takes_the_arrows_and_enter(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), hide);
+    let calls = module.calls.clone();
+    let mut core = new_core();
+    core.register(Box::new(module));
+    core.set_pins(vec!["fake/terminal".into(), "fake/files".into()]);
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    install(cx, core.clone());
+    cx.update(|cx| {
+        cx.update_global::<LauncherController, _>(|c, _| c.set_pins_layout(PinsLayout::Grid))
+    });
+    show(cx);
+
+    let mut walk = Vec::new();
+    for key in ["right", "right", "up", "left", "left", "right"] {
+        press(cx, key);
+        walk.push(root_selection(cx).unwrap());
+    }
+    assert_eq!(
+        walk,
+        [
+            "Files", "Firefox", "Files", "Terminal", "Terminal", "Terminal"
+        ]
+    );
+
+    press(cx, "down");
+    press(cx, "right");
+    press(cx, "enter");
+    deliver(cx, &core);
+    let ran: Vec<_> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(ran, [ItemId::new("fake", "files")]);
 }
 
 fn query_selection(cx: &mut TestAppContext) -> std::ops::Range<usize> {

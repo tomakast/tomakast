@@ -9,15 +9,16 @@ use std::time::Instant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyContext, KeyDownEvent, ParentElement as _, Pixels,
-    Render, ScrollDelta, ScrollStrategy, Styled as _, Subscription, Task, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    InteractiveElement as _, IntoElement, KeyContext, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, ParentElement as _, Pixels, Render, ScrollDelta, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div, list, px,
 };
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
     Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, Item, ItemId,
-    LocalNow, PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinScope, RequestId,
-    SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent,
+    LocalNow, PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinScope, PinsLayout,
+    RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View,
+    ViewEvent,
 };
 
 use crate::chrome;
@@ -26,7 +27,9 @@ use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
 use crate::pins;
 use crate::preview::{self, PreviewPresenter, PreviewState};
-use crate::root_sections::{RootKey, RootRow, kind_label, missing_pin, root_rows};
+use crate::root_sections::{
+    GridStep, RootKey, RootRow, grid_step, kind_label, missing_pin, root_rows,
+};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
 use crate::strip::keys::{Focus, Key, Outcome};
@@ -36,6 +39,7 @@ use crate::toast::ToastBar;
 use crate::views::action_panel::{ActionPanel, PanelEntry, PanelTarget};
 use crate::views::filter_bar::BarKey;
 use crate::views::form::FormState;
+use crate::views::growth::Growth;
 use crate::views::hotkey_recorder::{HotkeyRecorder, RecorderStep};
 use crate::views::scratchpad::TEXT_DEBOUNCE;
 use crate::views::{self, ViewState};
@@ -76,6 +80,8 @@ pub(crate) const ROOT_KEY_CONTEXT: &str = "LauncherRoot";
 /// Shift+Tab move onto and along the bar.
 pub(crate) const BAR_KEY_CONTEXT: &str = "LauncherBar";
 const PLACEHOLDER: &str = "Search apps and commands…";
+/// How far past the root list's edges its rows are drawn, so a scroll does not pop them in.
+const ROOT_OVERDRAW: f32 = 200.;
 /// Dev-only: pre-fills the root query on show (see the crate docs).
 const DEV_QUERY_ENV: &str = "TOMAKAST_DEV_QUERY";
 
@@ -113,6 +119,8 @@ pub struct LauncherView {
     core: Rc<RefCell<Core>>,
     /// `[launcher] pins_on_home`, shared with the controller.
     pins_on_home: Rc<Cell<bool>>,
+    /// `[launcher] pins_layout`, shared with the controller.
+    pins_layout: Rc<Cell<PinsLayout>>,
     ledger: SharedLedger,
     /// This window's number in the ledger.
     window_number: u64,
@@ -138,11 +146,17 @@ pub struct LauncherView {
     query_empty: bool,
     /// The lines of the root list: section labels and `hits`, in the order shown.
     rows: Vec<RootRow>,
+    /// The items of the drawn list, `(row, line)`: a row each, a line of tiles each for a
+    /// [`RootRow::PinGrid`].
+    items: Vec<(usize, usize)>,
     /// Index into `hits`, never a label.
     selected: usize,
     /// The recalled query shown in the root field and not edited since.
     recall: Option<Recall>,
-    scroll: UniformListScrollHandle,
+    /// The drawn root list's items, `items`.
+    scroll: ListState,
+    /// The sizes of the Pinned grid's selected tile and of the one it left, by hit.
+    pin_growth: Growth,
     /// The widget strip above the root list.
     strip: StripState,
     /// The strip's own focus: a focused canvas has it, and takes the keys.
@@ -201,6 +215,7 @@ impl LauncherView {
     pub(crate) fn new(
         core: Rc<RefCell<Core>>,
         pins_on_home: Rc<Cell<bool>>,
+        pins_layout: Rc<Cell<PinsLayout>>,
         ledger: SharedLedger,
         window_number: u64,
         links: Rc<dyn LinkPolicy>,
@@ -230,6 +245,7 @@ impl LauncherView {
         let mut view = LauncherView {
             core,
             pins_on_home,
+            pins_layout,
             ledger,
             window_number,
             links,
@@ -242,9 +258,11 @@ impl LauncherView {
             hits: Vec::new(),
             query_empty: true,
             rows: Vec::new(),
+            items: Vec::new(),
             selected: 0,
             recall: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(ROOT_OVERDRAW)),
+            pin_growth: Growth::default(),
             strip: strip_state,
             strip_focus: cx.focus_handle(),
             pending: None,
@@ -625,7 +643,7 @@ impl LauncherView {
         self.root_busy = snapshot.busy;
         self.merge_hits();
         self.selected = self.first_row();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll.scroll_to(ListOffset::default());
         cx.notify();
     }
 
@@ -634,7 +652,8 @@ impl LauncherView {
     fn first_row(&self) -> usize {
         self.rows
             .iter()
-            .filter_map(|row| row.hit())
+            .flat_map(|row| row.hits())
+            .copied()
             .find(|&ix| !self.hits[ix].held)
             .unwrap_or(0)
     }
@@ -648,7 +667,7 @@ impl LauncherView {
         }
         self.selected = id
             .and_then(|id| self.hits.iter().position(|h| h.hit.item.id == id))
-            .or_else(|| self.rows.iter().find_map(|row| row.hit()))
+            .or_else(|| self.rows.iter().find_map(|row| row.hits().first().copied()))
             .unwrap_or(0);
     }
 
@@ -674,6 +693,8 @@ impl LauncherView {
         self.hits
             .sort_by(|a, b| b.hit.score.total_cmp(&a.hit.score));
         self.mark_pins();
+        // The hits are new: a tile at an index is another one now.
+        self.pin_growth.forget();
         let keys: Vec<_> = self
             .hits
             .iter()
@@ -685,7 +706,30 @@ impl LauncherView {
                 pin: h.pin,
             })
             .collect();
-        self.rows = root_rows(&keys, self.query_empty, self.pins_on_home.get());
+        self.rows = root_rows(
+            &keys,
+            self.query_empty,
+            self.pins_on_home.get(),
+            self.pins_layout.get(),
+        );
+        self.items = self
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, root_row)| {
+                let lines = match root_row {
+                    RootRow::PinGrid(tiles) => tiles.len().div_ceil(theme::PIN_TILES_PER_LINE),
+                    _ => 1,
+                };
+                (0..lines).map(move |line| (row, line))
+            })
+            .collect();
+        // New items, where the list was scrolled: a splice of them all would scroll it to
+        // the top.
+        let top = self.scroll.logical_scroll_top();
+        self.scroll
+            .splice(0..self.scroll.item_count(), self.items.len());
+        self.scroll.scroll_to(top);
     }
 
     /// Sets the pin place of the hits that are pinned; on the empty query with pins on Home,
@@ -1182,7 +1226,10 @@ impl LauncherView {
             cx.notify();
             return;
         }
-        if self.bar_key(BarKey::Up, window, cx) {
+        if self.bar_key(BarKey::Up, window, cx)
+            || matches!(self.pin_grid_step(Key::Up), Some(GridStep::To(_)))
+        {
+            cx.notify();
             return;
         }
         if !self.recalled_tile() && self.strip_key(Key::Up, "up", window, cx) != Outcome::Unhandled
@@ -1217,7 +1264,10 @@ impl LauncherView {
             cx.notify();
             return;
         }
-        if self.bar_key(BarKey::Down, window, cx) {
+        if self.bar_key(BarKey::Down, window, cx)
+            || matches!(self.pin_grid_step(Key::Down), Some(GridStep::To(_)))
+        {
+            cx.notify();
             return;
         }
         if !self.recalled_tile()
@@ -1281,6 +1331,7 @@ impl LauncherView {
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
         if self.bar_key(BarKey::Left, window, cx)
             || self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
+            || self.pin_grid_side(false, window, cx)
             || self.grid_list_step(false, cx)
         {
             return;
@@ -1301,6 +1352,7 @@ impl LauncherView {
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
         if self.bar_key(BarKey::Right, window, cx)
             || self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
+            || self.pin_grid_side(true, window, cx)
             || self.grid_list_step(true, cx)
         {
             return;
@@ -1323,10 +1375,11 @@ impl LauncherView {
         self.input.read(cx).value().to_string()
     }
 
-    /// Whether the root selection is the first listed hit, or nothing is listed.
+    /// Whether the root selection is on the first listed row (any tile of a Pinned grid
+    /// there: Up from one off its first line is the grid's), or nothing is listed.
     fn on_first_row(&self) -> bool {
-        match self.rows.iter().find_map(|row| row.hit()) {
-            Some(first) => first == self.selected,
+        match self.rows.iter().find(|row| !row.hits().is_empty()) {
+            Some(first) => first.hits().contains(&self.selected),
             None => true,
         }
     }
@@ -1403,34 +1456,108 @@ impl LauncherView {
     }
 
     /// Moves the root selection to the next (`forward`) or previous listed
-    /// hit, over section labels; it stays at either end.
+    /// row, over section labels; it stays at either end. Down onto a Pinned
+    /// grid selects its first tile, Up onto it its last.
     fn step_root(&mut self, forward: bool) {
         let Some(line) = self
             .rows
             .iter()
-            .position(|r| *r == RootRow::Hit(self.selected))
+            .position(|r| r.hits().contains(&self.selected))
         else {
             return;
         };
         let target = if forward {
             self.rows[line + 1..]
                 .iter()
-                .position(|r| r.hit().is_some())
+                .position(|r| !r.hits().is_empty())
                 .map(|offset| line + 1 + offset)
         } else {
-            self.rows[..line].iter().rposition(|r| r.hit().is_some())
+            self.rows[..line].iter().rposition(|r| !r.hits().is_empty())
         };
-        let Some((target, ix)) = target.and_then(|t| Some((t, self.rows[t].hit()?))) else {
+        let Some(target) = target else {
             return;
         };
+        let hits = self.rows[target].hits();
+        let Some(&ix) = (if forward { hits.first() } else { hits.last() }) else {
+            return;
+        };
+        let tile_line = match forward {
+            true => 0,
+            false => (hits.len() - 1) / theme::PIN_TILES_PER_LINE,
+        };
+        self.select_root(ix);
+        self.reveal(target, tile_line, !forward);
+    }
+
+    /// Moves the root selection to hit `ix`, moved by the keyboard. A tile of the Pinned
+    /// grid it leaves or reaches shrinks or grows; rows do not.
+    fn select_root(&mut self, ix: usize) {
+        let tile = |ix: usize| {
+            self.rows
+                .iter()
+                .any(|row| matches!(row, RootRow::PinGrid(tiles) if tiles.contains(&ix)))
+        };
+        if tile(self.selected) || tile(ix) {
+            self.pin_growth.moved(self.selected, ix);
+        }
         self.selected = ix;
         self.strip.moved = true;
-        // Going up onto the first row of a section brings its label into view too.
-        let reveal = match target.checked_sub(1) {
-            Some(above) if !forward && matches!(self.rows[above], RootRow::Label(_)) => above,
-            _ => target,
+    }
+
+    /// Scrolls the root list to show line `line` of row `row` (a row's only line, or a
+    /// line of a Pinned grid's tiles). Going `up` onto the first line of a section brings
+    /// its label into view too.
+    fn reveal(&mut self, row: usize, line: usize, up: bool) {
+        let shown = match row.checked_sub(1) {
+            Some(above) if up && line == 0 && matches!(self.rows[above], RootRow::Label(_)) => {
+                (above, 0)
+            }
+            _ => (row, line),
         };
-        self.scroll.scroll_to_item(reveal, ScrollStrategy::Nearest);
+        if let Some(item) = self.items.iter().position(|&item| item == shown) {
+            self.scroll.scroll_to_reveal_item(item);
+        }
+    }
+
+    /// Up, Down, Left or Right (`key`) while the root list has the selection on a tile of
+    /// the Pinned grid, with no panel open: where it goes (see [`grid_step`]). To another
+    /// tile, the selection moves there; off the grid, the caller moves it. `None` while the
+    /// selection is not on a tile.
+    fn pin_grid_step(&mut self, key: Key) -> Option<GridStep> {
+        if self.stack.top().is_some() || self.panel.is_some() || self.strip.focus != Focus::List {
+            return None;
+        }
+        let (row, tiles) = self.rows.iter().enumerate().find_map(|(row, r)| match r {
+            RootRow::PinGrid(tiles) => Some((row, tiles)),
+            _ => None,
+        })?;
+        let at = tiles.iter().position(|&ix| ix == self.selected)?;
+        let step = grid_step(tiles.len(), theme::PIN_TILES_PER_LINE, at, key);
+        if let GridStep::To(tile) = step {
+            let ix = tiles[tile];
+            self.select_root(ix);
+            self.reveal(row, tile / theme::PIN_TILES_PER_LINE, tile < at);
+        }
+        Some(step)
+    }
+
+    /// Left (`forward`: Right) on a tile of the Pinned grid: to the tile before (after) it;
+    /// from the first tile up as Up goes, from the last down as Down goes. `false` while the
+    /// selection is not on a tile.
+    fn pin_grid_side(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = if forward { Key::Right } else { Key::Left };
+        match self.pin_grid_step(key) {
+            None => return false,
+            Some(GridStep::To(_)) => cx.notify(),
+            Some(GridStep::Above) => self.select_prev(&SelectPrev, window, cx),
+            Some(GridStep::Below) => self.select_next(&SelectNext, window, cx),
+        }
+        true
     }
 
     /// Enter: the primary action of the selected row. Ignored while an action
@@ -2143,67 +2270,124 @@ impl LauncherView {
         });
     }
 
-    /// The root list below the header: section labels and hits.
-    fn render_root(&self, cx: &mut Context<Self>) -> AnyElement {
-        uniform_list(
-            "launcher-hits",
-            self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+    /// The root list below the header: section labels and hits, the Pinned grid a line of
+    /// tiles to an item.
+    fn render_root(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let on_list = self.strip.focus == Focus::List;
+        // No tile is selected while the selection is off the list.
+        let growth = self.pin_growth.frame(
+            if on_list { self.selected } else { usize::MAX },
+            cx.background_executor().now(),
+            self.strip.reduced_motion,
+        );
+        if growth.animating() {
+            window.request_animation_frame();
+        }
+        list(
+            self.scroll.clone(),
+            cx.processor(move |this, item: usize, _, cx| {
                 let palette = theme::palette(cx);
-                range
-                    .filter_map(|ix| match *this.rows.get(ix)? {
-                        RootRow::Label(text) => {
-                            Some(views::section_label(("section", ix).into(), text, &palette))
-                        }
-                        RootRow::Hit(hit) => {
-                            let root = this.hits.get(hit)?;
-                            let (item, missing) = (&root.hit.item, root.missing);
-                            // Where the item comes from (a plugin's name), else its kind.
-                            let source = item
-                                .source
-                                .clone()
-                                .unwrap_or_else(|| kind_label(item.kind).to_string());
-                            let kind = Accessory::Text(source);
-                            let accessories: &[Accessory] = if missing { &[] } else { &[kind] };
-                            // A plugin's rows share its letter; others show their own.
-                            let icon = IconSpec {
-                                icon: item.icon.as_ref(),
-                                monogram: item.source.as_deref().unwrap_or(&item.title),
-                            };
-                            let trailing = this
-                                .hotkeys
-                                .borrow()
-                                .table
-                                .of(&item.id)
-                                .map(|h| hotkeys::chips(ix, h, &palette));
-                            let row = views::row(
-                                ("hit", ix).into(),
-                                &item.title,
-                                item.subtitle.as_deref(),
-                                icon,
-                                accessories,
-                                trailing,
-                                // Not while the keyboard is on a tile.
-                                hit == this.selected && this.strip.focus == Focus::List,
-                                &palette,
-                            );
-                            Some(if missing {
-                                div()
-                                    .opacity(theme::MISSING_PIN_OPACITY)
-                                    .child(row)
-                                    .into_any_element()
-                            } else {
-                                row
-                            })
-                        }
-                    })
-                    .collect::<Vec<_>>()
+                let Some((row, line)) = this.items.get(item).copied() else {
+                    return div().into_any_element();
+                };
+                match this.rows.get(row) {
+                    None => div().into_any_element(),
+                    Some(RootRow::Label(text)) => {
+                        views::section_label(("section", row).into(), text, &palette)
+                    }
+                    Some(RootRow::Hit(hit)) => this.render_hit(row, *hit, on_list, &palette),
+                    Some(RootRow::PinGrid(tiles)) => {
+                        let per_line = theme::PIN_TILES_PER_LINE;
+                        let tiles = tiles.iter().skip(line * per_line).take(per_line);
+                        let shown = tiles.len();
+                        div()
+                            .px(px(theme::ROW_GUTTER))
+                            .pb(px(theme::STRIP_GAP))
+                            .flex()
+                            .gap(px(theme::STRIP_GAP))
+                            .children(tiles.filter_map(|&hit| {
+                                let root = this.hits.get(hit)?;
+                                let item = &root.hit.item;
+                                let tile = views::grid::tile(
+                                    hit,
+                                    item.icon.as_ref(),
+                                    &item.title,
+                                    None,
+                                    on_list && hit == this.selected,
+                                    growth.progress(hit),
+                                    &palette,
+                                );
+                                Some(match root.missing {
+                                    true => div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .opacity(theme::MISSING_PIN_OPACITY)
+                                        .child(tile)
+                                        .into_any_element(),
+                                    false => tile,
+                                })
+                            }))
+                            // A short last line is padded, so its tiles are as wide as the others.
+                            .children((shown..per_line).map(|_| views::grid::filler()))
+                            .into_any_element()
+                    }
+                }
             }),
         )
-        .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0()
         .into_any_element()
+    }
+
+    /// Root row `row`, of hit `hit`; highlighted when selected while the list has the
+    /// selection (`on_list`).
+    fn render_hit(
+        &self,
+        row: usize,
+        hit: usize,
+        on_list: bool,
+        palette: &theme::Palette,
+    ) -> AnyElement {
+        let Some(root) = self.hits.get(hit) else {
+            return div().into_any_element();
+        };
+        let (item, missing) = (&root.hit.item, root.missing);
+        // Where the item comes from (a plugin's name), else its kind.
+        let source = item
+            .source
+            .clone()
+            .unwrap_or_else(|| kind_label(item.kind).to_string());
+        let kind = Accessory::Text(source);
+        let accessories: &[Accessory] = if missing { &[] } else { &[kind] };
+        // A plugin's rows share its letter; others show their own.
+        let icon = IconSpec {
+            icon: item.icon.as_ref(),
+            monogram: item.source.as_deref().unwrap_or(&item.title),
+        };
+        let trailing = self
+            .hotkeys
+            .borrow()
+            .table
+            .of(&item.id)
+            .map(|h| hotkeys::chips(row, h, palette));
+        let element = views::row(
+            ("hit", row).into(),
+            &item.title,
+            item.subtitle.as_deref(),
+            icon,
+            accessories,
+            trailing,
+            // Not while the keyboard is on a tile.
+            hit == self.selected && on_list,
+            palette,
+        );
+        match missing {
+            true => div()
+                .opacity(theme::MISSING_PIN_OPACITY)
+                .child(element)
+                .into_any_element(),
+            false => element,
+        }
     }
 
     /// The header content of the root: the borderless search input, dimmed
@@ -2468,7 +2652,7 @@ impl Render for LauncherView {
                         cx,
                     ))
                     .into_any_element();
-                let list = self.render_root(cx);
+                let list = self.render_root(window, cx);
                 let focus = self.home_edit_focus().unwrap_or(&self.strip_focus);
                 let body = strip::root_body(
                     &self.strip,
