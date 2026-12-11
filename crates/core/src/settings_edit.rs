@@ -125,7 +125,7 @@ pub enum ListEdit<'a> {
 /// above it stay. When the file holds no list of strings there (none, or another kind of
 /// value), `default` is the list in effect: the edit applies to it and the result is
 /// written, so removing the last entry writes an empty list rather than the default again.
-/// A moved entry takes the comment on its line along; the comment lines above stay in place.
+/// A moved entry takes along the comment on its line and the comment lines directly above it.
 /// An edit that changes nothing (adding an entry the list has, removing one it lacks, moving
 /// a missing entry or one already there) leaves `text` as it is. Errors as [`set_key`] does.
 pub fn edit_list(
@@ -199,7 +199,7 @@ fn moved_order(
     let (entry, anchor, after) = match edit {
         ListEdit::MoveBefore { entry, anchor } => (entry, anchor, false),
         ListEdit::MoveAfter { entry, anchor } => (entry, anchor, true),
-        _ => return None,
+        ListEdit::Add(_) | ListEdit::Remove(_) => return None,
     };
     let (from, to) = (find(entry)?, find(anchor)?);
     if from == to {
@@ -220,26 +220,52 @@ fn split_line(text: &str) -> (String, String) {
     }
 }
 
-/// Reorders the entries of a list of several lines: each takes the text after it on its line
-/// (a comment) along, the lines' starts (indent, comment lines above) stay where they are.
-/// Needs the trailing comma [`with_trailing_comma`] gives.
+/// Reorders the entries of a list of several lines. An entry takes along the comment on its
+/// line and the own-line comments directly above it; the line breaks, indents and what
+/// closes the list stay where they are. Needs the trailing comma [`with_trailing_comma`]
+/// gives.
 fn reorder_lines(array: &mut Array, order: &[usize]) {
     let n = array.len();
     let values: Vec<Value> = array.iter().cloned().collect();
-    let mut heads = Vec::with_capacity(n);
-    let mut starts = vec![raw_text(values[0].decor().prefix())];
-    for next in values.iter().skip(1).map(|v| raw_text(v.decor().prefix())) {
-        let (head, start) = split_line(&next);
-        heads.push(head);
-        starts.push(start);
+    // Per entry: the comment lines above it (between its line break and its indent), and per
+    // slot the indent; `heads[i]` is the comment after entry i on its line.
+    let mut heads = Vec::with_capacity(n + 1);
+    let mut aboves: Vec<Option<String>> = Vec::with_capacity(n);
+    let mut indents = Vec::with_capacity(n);
+    let mut breaks = Vec::with_capacity(n);
+    let mut lead = String::new();
+    for (i, value) in values.iter().enumerate() {
+        let (head, rest) = split_line(&raw_text(value.decor().prefix()));
+        if i == 0 {
+            lead = head;
+        } else {
+            heads.push(head);
+        }
+        let (above, indent, broken) = match rest.strip_prefix('\n') {
+            Some(inner) => match inner.rsplit_once('\n') {
+                Some((above, indent)) => (Some(above.to_string()), indent.to_string(), true),
+                None => (None, inner.to_string(), true),
+            },
+            None => (None, rest, false),
+        };
+        aboves.push(above);
+        indents.push(indent);
+        breaks.push(broken);
     }
     let (head, end) = split_line(&raw_text(Some(array.trailing())));
     heads.push(head);
     for (slot, &from) in order.iter().enumerate() {
-        let prefix = match slot {
-            0 => starts[0].clone(),
-            _ => format!("{}{}", heads[order[slot - 1]], starts[slot]),
+        let mut prefix = if slot == 0 {
+            lead.clone()
+        } else {
+            heads[order[slot - 1]].clone()
         };
+        match &aboves[from] {
+            Some(above) => prefix.push_str(&format!("\n{above}\n")),
+            None if breaks[slot] => prefix.push('\n'),
+            None => {}
+        }
+        prefix.push_str(&indents[slot]);
         let mut value = values[from].clone();
         value.decor_mut().set_prefix(prefix);
         if let Some(target) = array.get_mut(slot) {
@@ -275,7 +301,8 @@ fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
     if !is_multiline(array) {
         match edit {
             ListEdit::Add(entry) => array.push(entry),
-            _ => array.retain(|v| v.as_str() != Some(entry)),
+            ListEdit::Remove(entry) => array.retain(|v| v.as_str() != Some(entry)),
+            ListEdit::MoveBefore { .. } | ListEdit::MoveAfter { .. } => unreachable!("moved above"),
         }
         array.fmt();
         return true;
@@ -283,12 +310,13 @@ fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
     with_trailing_comma(array);
     match edit {
         ListEdit::Add(entry) => add_line(array, entry),
-        _ => {
+        ListEdit::Remove(entry) => {
             let at = |array: &Array| array.iter().position(|v| v.as_str() == Some(entry));
             while let Some(ix) = at(array) {
                 remove_line(array, ix);
             }
         }
+        ListEdit::MoveBefore { .. } | ListEdit::MoveAfter { .. } => unreachable!("moved above"),
     }
     true
 }

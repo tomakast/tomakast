@@ -615,3 +615,39 @@ fn pins_added_above_tables() {
     assert_eq!(after.pins, ["apps/x"]);
     assert_eq!(after.hotkeys, before.hotkeys);
 }
+
+#[test]
+fn comments_above_an_entry_move_with_it() {
+    let text = "pins = [\n  # about a\n  \"apps/a\",\n  # about b\n  \"apps/b\", # b too\n  # about c\n  \"apps/c\",\n]\n";
+    let out = edit_list(
+        text,
+        &["pins"],
+        ListEdit::MoveBefore {
+            entry: "apps/c",
+            anchor: "apps/a",
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(pins_of(&out), ["apps/c", "apps/a", "apps/b"], "{out}");
+    let out = edit_list(
+        &out,
+        &["pins"],
+        ListEdit::MoveAfter {
+            entry: "apps/a",
+            anchor: "apps/b",
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(pins_of(&out), ["apps/c", "apps/b", "apps/a"], "{out}");
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    for x in ["a", "b", "c"] {
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with(&format!("\"apps/{x}\"")))
+            .unwrap();
+        assert_eq!(lines[at - 1], format!("# about {x}"), "{out}");
+    }
+    assert!(out.contains("\"apps/b\", # b too"), "{out}");
+}
