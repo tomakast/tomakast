@@ -16,9 +16,8 @@ use gpui_kit::{
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
     Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, Item, ItemId,
-    ItemKind, LocalNow, PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinEntry,
-    PinScope, RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View,
-    ViewEvent,
+    LocalNow, PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinScope, RequestId,
+    SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent,
 };
 
 use crate::chrome;
@@ -27,7 +26,7 @@ use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
 use crate::pins;
 use crate::preview::{self, PreviewPresenter, PreviewState};
-use crate::root_sections::{RootKey, RootRow, kind_label, pinned_keys, root_rows};
+use crate::root_sections::{RootKey, RootRow, kind_label, missing_pin, root_rows};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
 use crate::strip::keys::{Focus, Key, Outcome};
@@ -99,11 +98,7 @@ fn pin_entry(core: &Core, root: &RootHit) -> Option<String> {
     if !root.missing {
         return core.pin_entry_of(&root.hit.item);
     }
-    let home = std::env::home_dir().unwrap_or_default();
-    core.pins()
-        .iter()
-        .find(|e| e.item_id() == root.hit.item.id)
-        .map(|e| e.to_config(&home))
+    core.pin_config_entry(&root.hit.item.id)
 }
 
 /// A query recalled from the history into the root field by up/down.
@@ -696,38 +691,29 @@ impl LauncherView {
     /// Sets the pin place of the hits that are pinned; on the empty query with pins on Home,
     /// a pin that is not indexed joins them as a missing hit.
     fn mark_pins(&mut self) {
+        // A typed query lists the hits by rank; the engine ranks the pins.
+        if !self.query_empty {
+            return;
+        }
         let Ok(core) = self.core.try_borrow() else {
             return;
         };
-        let keys = pinned_keys(core.pins(), |id| core.is_indexed(id));
-        let show_missing = self.query_empty && self.pins_on_home.get();
-        for (pin, (id, present)) in keys.into_iter().enumerate() {
-            if present {
+        let show_missing = self.pins_on_home.get();
+        for (pin, (entry, id)) in core.pinned().enumerate() {
+            if core.is_indexed(id) {
                 if let Some(root) = self
                     .hits
                     .iter_mut()
-                    .find(|h| !h.held && h.hit.item.id == id)
+                    .find(|h| !h.held && h.hit.item.id == *id)
                 {
                     root.pin = Some(pin);
                 }
             } else if show_missing {
-                let Some(entry) = core.pins().iter().find(|e| e.item_id() == id) else {
-                    continue;
-                };
-                let (title, kind) = match entry {
-                    PinEntry::File(path) => (
-                        path.file_name().map_or_else(
-                            || id.fallback_title(),
-                            |n| n.to_string_lossy().into_owned(),
-                        ),
-                        ItemKind::File,
-                    ),
-                    PinEntry::Item(_) => (id.fallback_title(), ItemKind::Command),
-                };
+                let (title, kind) = missing_pin(entry, id);
                 self.hits.push(RootHit {
                     hit: Hit {
                         item: Arc::new(Item {
-                            id,
+                            id: id.clone(),
                             title,
                             subtitle: Some("Not found".to_string()),
                             keywords: Vec::new(),

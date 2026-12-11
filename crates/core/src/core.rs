@@ -386,6 +386,19 @@ impl Core {
         &self.pins
     }
 
+    /// The pins with the item ids cached when they were set, in pin order.
+    pub fn pinned(&self) -> impl Iterator<Item = (&PinEntry, &ItemId)> {
+        self.pins.iter().zip(&self.pin_ids)
+    }
+
+    /// The `pins` entry of pinned item `id`, as written in the file.
+    pub fn pin_config_entry(&self, id: &ItemId) -> Option<String> {
+        let home = std::env::home_dir().unwrap_or_default();
+        self.pinned()
+            .find(|(_, pinned)| *pinned == id)
+            .map(|(entry, _)| entry.to_config(&home))
+    }
+
     /// Where item `id` is pinned.
     pub fn pin_position(&self, id: &ItemId) -> Option<usize> {
         self.pin_ids.iter().position(|p| p == id)

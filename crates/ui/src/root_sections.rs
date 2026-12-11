@@ -105,21 +105,17 @@ pub(crate) fn root_rows(hits: &[RootKey], query_empty: bool, pins_on_home: bool)
     rows
 }
 
-/// The items `pins` pin, one per item in pin order (of several entries for one item the first
-/// stays), each with whether it is `indexed` now.
-pub(crate) fn pinned_keys(
-    pins: &[PinEntry],
-    indexed: impl Fn(&ItemId) -> bool,
-) -> Vec<(ItemId, bool)> {
-    let mut keys: Vec<(ItemId, bool)> = Vec::with_capacity(pins.len());
-    for pin in pins {
-        let id = pin.item_id();
-        if !keys.iter().any(|(seen, _)| *seen == id) {
-            let present = indexed(&id);
-            keys.push((id, present));
-        }
+/// The title and kind of the row that stands for a pin whose item is not indexed: a file's
+/// name and kind File, else the id's fallback title.
+pub(crate) fn missing_pin(entry: &PinEntry, id: &ItemId) -> (String, ItemKind) {
+    match entry {
+        PinEntry::File(path) => (
+            path.file_name()
+                .map_or_else(|| id.fallback_title(), |n| n.to_string_lossy().into_owned()),
+            ItemKind::File,
+        ),
+        PinEntry::Item(_) => (id.fallback_title(), ItemKind::Command),
     }
-    keys
 }
 
 const PINNED: &str = "Pinned";
@@ -316,16 +312,17 @@ mod tests {
     }
 
     #[test]
-    fn pinned_keys_one_per_item() {
-        let path = std::path::PathBuf::from("/tomakast-no-such-dir/f");
-        let same = file_item_id(&path);
-        let other = ItemId::parse("apps/gone.desktop").unwrap();
-        let pins = [
-            PinEntry::File(path),
-            PinEntry::Item(same.clone()),
-            PinEntry::Item(other.clone()),
-        ];
-        let keys = pinned_keys(&pins, |id| *id == same);
-        assert_eq!(keys, vec![(same, true), (other, false)]);
+    fn a_missing_pin_is_named_after_its_file_or_its_id() {
+        let path = std::path::PathBuf::from("/tomakast-no-such-dir/notes.txt");
+        let id = file_item_id(&path);
+        assert_eq!(
+            missing_pin(&PinEntry::File(path), &id),
+            ("notes.txt".to_string(), File)
+        );
+        let id = ItemId::parse("apps/gone.desktop").unwrap();
+        assert_eq!(
+            missing_pin(&PinEntry::Item(id.clone()), &id),
+            (id.fallback_title(), Cmd)
+        );
     }
 }
