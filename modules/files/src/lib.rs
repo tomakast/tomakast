@@ -39,7 +39,7 @@ use tomakast_core::{
     modified_label, resolve_pin_path,
 };
 
-use crate::filter::{Admit, Clock, DateField, Filters, SortKey, Where, Words};
+use crate::filter::{Admit, Clock, DateField, Filters, SortKey, Where};
 use crate::index::{EntryView, FileIndex, Meta};
 use crate::kinds::{FileKind, kind_of_name};
 use crate::live::{Live, Options};
@@ -48,7 +48,7 @@ pub use crate::names::PROVIDER;
 use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
 use crate::screen::{Choice, Shown, WhereChoices};
-use crate::search::{Scope, Signals, search};
+use crate::search::{Scope, Signals, is_blank, search, strict_keeps};
 use crate::state::{Layout, State};
 
 /// Root answers only for queries of at least this many characters.
@@ -1120,7 +1120,7 @@ impl FilesModule {
         };
         let layout = self.state.layout;
         // The pins first, in pin order, as the field and the filters keep them; then the rest.
-        let pins = self.screen_pins(query, filters, &pin_scope, &clock);
+        let pins = self.screen_pins(query, filters, &pin_scope, &clock, &places);
         let shown_pins = pins.len();
         let pin_ids: HashSet<ItemId> = pins.iter().map(|(path, _)| item_id(path)).collect();
         let rest = hits
@@ -1144,23 +1144,23 @@ impl FilesModule {
                 row
             })
             .collect();
-        screen::sections(&mut rows, shown_pins, query.trim().is_empty(), layout);
+        screen::sections(&mut rows, shown_pins, is_blank(query), layout);
         rows
     }
 
-    /// The pins the screen shows for `query` and `filters`, in pin order: those whose name
-    /// matches the field strictly (any, when it is blank) and that pass the filters, `scope`
-    /// for Where, as the disk says now; with the field blank and no filter set, the pins whose
-    /// file is gone too (with no entry).
+    /// The pins the screen shows for `query` and `filters`, in pin order: those the search's
+    /// strict match keeps for the field (any, when it is blank; parents read as `places`
+    /// shows them) and that pass the filters, `scope` for Where, as the disk says now; with
+    /// the field blank and no filter set, the pins whose file is gone too (with no entry).
     fn screen_pins(
         &self,
         query: &str,
         filters: &Filters,
         scope: &Scope,
         clock: &Clock,
+        places: &Places,
     ) -> Vec<(PathBuf, Option<(OsString, EntryInfo)>)> {
-        let blank = query.trim().is_empty();
-        let words = Words::new(query, false);
+        let blank = is_blank(query);
         self.pinned
             .iter()
             .filter_map(|(_, path)| {
@@ -1169,7 +1169,7 @@ impl FilesModule {
                     return (blank && !filters.any_filter()).then(|| (path.clone(), None));
                 };
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
-                if !blank && !filter::strict_match(&words, &name.to_string_lossy()) {
+                if !strict_keeps(query, &name, path, places) {
                     return None;
                 }
                 if !scope.holds(path) {
@@ -1248,6 +1248,9 @@ impl FilesModule {
             icon: in_cloud(icon, dataless),
             aspect,
             accessory: match shows {
+                // A folder's or a package's size is unknown: a pinned one is listed under a
+                // size sort all the same.
+                RowEnd::Size if is_dir => String::new(),
                 RowEnd::Size => screen::size_label(size),
                 RowEnd::Date(DateField::Modified) => modified_label(mtime, now, &chrono::Local),
                 RowEnd::Date(DateField::Created) => {
@@ -3449,6 +3452,8 @@ mod tests {
             let shown = module.pick(screen::SORT, "sort:name");
             let ids = row_ids(&shown);
             assert_eq!(ids[..2], [local(&b), local(&a)], "{ids:?}");
+            let pinned: Vec<bool> = shown.rows.iter().map(|r| r.pinned).collect();
+            assert!(pinned[..2].iter().all(|p| *p) && !pinned[2..].iter().any(|p| *p));
             // The sort orders the rows below the pins, which are not among them.
             let rest = &shown.rows[2..];
             assert!(rest.iter().any(|r| r.id == local(&c)), "{ids:?}");
@@ -3518,9 +3523,66 @@ mod tests {
             let pushed = module.push_screen();
             assert!(pushed.rows.len() > 1);
             assert!(pushed.rows.iter().all(|r| r.section.is_some()));
+            // The pin under one, the rest under another.
+            assert_ne!(pushed.rows[0].section, pushed.rows[1].section);
             // The other layouts have none.
             let effects = module.choose(&local(&a), TOGGLE).unwrap();
             assert!(list(&effects[0]).rows.iter().all(|r| r.section.is_none()));
+        }
+
+        /// A pin is kept by the screen's own match: a query typed on another keyboard layout,
+        /// a parent part, and `/` alone as a blank field.
+        #[test]
+        fn pins_kept_by_the_screens_own_match() {
+            let env = Env::new();
+            let notes = env.touch("docs/notes.txt");
+            let first = env.touch("docs/no0.txt");
+            let other = env.touch("a.txt");
+            let mut module =
+                start_pinned(&env, &["file:~/docs/notes.txt", "file:~/gone.txt"], &notes);
+            wait_for("every file", || {
+                module.indexed(&first) && module.indexed(&other)
+            });
+            module.push_screen();
+            // `no0.txt` sorts first, unless the pin leads.
+            module.pick(screen::SORT, "sort:name");
+            let lifted = [local(&notes), local(&first)];
+            // "no" on the Russian layout.
+            assert_eq!(row_ids(&module.type_in(1, "тщ")), lifted);
+            assert_eq!(row_ids(&module.type_in(2, "docs/no")), lifted);
+            // Blank: every pin, the missing one too.
+            let blank = module.type_in(3, "/");
+            let gone = local(&env.home.join("gone.txt"));
+            assert_eq!(row_ids(&blank)[..2], [local(&notes), gone]);
+            assert!(blank.rows[1].missing);
+        }
+
+        #[test]
+        fn where_filter_applies_to_pins() {
+            let env = Env::new();
+            let inside = env.touch("docs/a.txt");
+            let outside = env.touch("b.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/docs/a.txt"], &inside);
+            wait_for("both files", || module.indexed(&outside));
+            module.push_screen();
+            let docs = env.home.join("docs");
+            let shown = module.pick(screen::WHERE, docs.to_str().unwrap());
+            assert_eq!(row_ids(&shown), [local(&inside)]);
+        }
+
+        /// A folder's size is unknown: a pinned one under a size sort shows none.
+        #[test]
+        fn a_pinned_folder_shows_no_size() {
+            let env = Env::new();
+            let a = env.touch("dir/a.txt");
+            let mut module = start_pinned(&env, &["file:~/dir"], &a);
+            module.push_screen();
+            let largest = module.pick(screen::SORT, "sort:largest");
+            let dir = local(&env.home.join("dir"));
+            assert_eq!(largest.rows[0].id, dir);
+            assert!(largest.rows[0].accessories.is_empty());
+            // A file shows its size.
+            assert!(largest.rows.iter().any(|r| !r.accessories.is_empty()));
         }
 
         #[test]

@@ -326,7 +326,42 @@ impl Scope {
             && !under(&self.exclude)
             && self.top.as_deref() != Some(path)
     }
+}
 
+/// Whether `query` is blank as a search reads it: no parent part (`/` alone is none) and
+/// nothing but spaces in the name part.
+pub(crate) fn is_blank(query: &str) -> bool {
+    let (parent, name) = split(query);
+    parent.is_none() && name.trim().is_empty()
+}
+
+/// Whether the file or folder at `path`, named `name`, is kept by the strict text match of
+/// a search for `query` (as under a sort other than Relevance): some reading of the name
+/// part (typed, keyboard layout, transliteration) in its name, and of a parent part in its
+/// parent as shown (`places`). For a path tested outside a search, a pinned file. A blank
+/// query keeps every path.
+pub(crate) fn strict_keeps(query: &str, name: &OsStr, path: &Path, places: &Places) -> bool {
+    let query = composed(query);
+    if is_blank(&query) {
+        return true;
+    }
+    let (parent_part, name_part) = split(&query);
+    let text = match_text(name);
+    let parent = composed(&slashed(&places.shown_parent(path))).into_owned();
+    let (name_scripts, parent_scripts) = (Scripts::of(&text), Scripts::of(&parent));
+    // The layout readings the texts' scripts may need.
+    let scripts = name_scripts.union(parent_scripts);
+    MATCHER.with_borrow_mut(|m| {
+        let q = Query::new(name_part, scripts, m);
+        Strict::new(name_part, &q, false).matches(&text, name_scripts, || None)
+            && parent_part.is_none_or(|p| {
+                let q = Query::new(p, scripts, m);
+                Strict::new(p, &q, true).matches(&parent, parent_scripts, || None)
+            })
+    })
+}
+
+impl Scope {
     /// Where each folder of `index` lies, worked out once per search: an entry is then tested
     /// by its folder's id, with no path built.
     fn resolve(&self, index: &FileIndex) -> InScope {
