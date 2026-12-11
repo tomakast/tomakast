@@ -130,7 +130,13 @@ pub enum PinWriteError {
 }
 
 impl PinWriteError {
+    /// An error that already says what it is about.
     fn broken(e: impl std::fmt::Display) -> PinWriteError {
+        PinWriteError::Broken(format!("{e:#}"))
+    }
+
+    /// A read or parse error, which does not name the file.
+    fn in_config(e: impl std::fmt::Display) -> PinWriteError {
         PinWriteError::Broken(format!("config.toml: {e:#}"))
     }
 }
@@ -146,16 +152,18 @@ pub fn edit_pins(
     let text = match std::fs::read_to_string(config_file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(PinWriteError::broken(e)),
+        Err(e) => return Err(PinWriteError::in_config(e)),
     };
-    let current = Settings::parse(&text).map_err(PinWriteError::broken)?.pins;
+    let current = Settings::parse(&text)
+        .map_err(PinWriteError::in_config)?
+        .pins;
     let edited = edited_text(&text, &current, home, edit)?;
     if edited == text {
         return Ok(current);
     }
     write_config(config_file, &edited).map_err(PinWriteError::broken)?;
     Ok(Settings::parse(&edited)
-        .map_err(PinWriteError::broken)?
+        .map_err(PinWriteError::in_config)?
         .pins)
 }
 

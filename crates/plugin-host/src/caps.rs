@@ -1558,6 +1558,10 @@ mod tests {
             ),
             (usage, "record-usage is not a plugin effect"),
             (Effect::SearchAgain, "search-again is not a plugin effect"),
+            (
+                Effect::Pin(tomakast_core::PinEdit::Pin("p/x".into())),
+                "pin is not a plugin effect",
+            ),
         ] {
             let checked = gate(
                 &all(),

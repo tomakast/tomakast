@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use tomakast_core::index::Action;
 use tomakast_core::store::Store;
+use tomakast_core::testing::{FakeModule, wait_event};
 use tomakast_core::{
-    Core, ItemId, LocalNow, PinEdit, PinEntry, PinScope, PinWriteError, PinsLayout, RankWeights,
-    Settings, file_item_id,
+    Core, CoreUpdate, Effect, Item, ItemId, ItemKind, LocalNow, PinEdit, PinEntry, PinScope,
+    PinWriteError, PinsLayout, RankWeights, Settings, ToastKind, file_item_id,
 };
 
 const HOME: &str = "/home/u";
@@ -100,7 +102,9 @@ fn launcher_pin_keys() {
 /// A core writing `config`, and the config file's path.
 fn core_over(config: &str) -> (Core, std::path::PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("config.toml");
     std::fs::write(&path, config).unwrap();
     let mut core = Core::new(
         Store::open_in_memory().unwrap(),
@@ -121,7 +125,7 @@ fn pins_of(path: &Path) -> Vec<String> {
 #[test]
 fn pin_appends_and_dedupes() {
     let (mut core, path, dir) = core_over("");
-    let file = format!("file:{}/x", dir.path().display());
+    let file = format!("file:{}/x", dir.path().canonicalize().unwrap().display());
     for entry in ["apps/a", &file, &file] {
         core.edit_pins(PinEdit::Pin(entry.into())).unwrap();
     }
@@ -134,23 +138,21 @@ fn pin_appends_and_dedupes() {
 fn unpin_removes_every_spelling_and_hotkey() {
     let home = std::env::home_dir().expect("a home folder");
     let id = file_item_id(&home.join("a.pdf"));
-    let (mut core, path, _dir) = core_over(&format!(
-        "pins = [\"file:{}/a.pdf\", \"apps/keep\", \"file:~/a.pdf\"]\n\n[hotkeys]\n\"alt+1\" = \"{}\"\n\"alt+2\" = \"apps/keep\"\n",
-        home.display(),
-        id.as_str(),
-    ));
-    core.edit_pins(PinEdit::Unpin("file:~/a.pdf".into()))
-        .unwrap();
-    assert_eq!(pins_of(&path), ["apps/keep"]);
-    let settings = Settings::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(
-        settings
-            .hotkeys
-            .iter()
-            .map(|(_, i)| i.as_str())
-            .collect::<Vec<_>>(),
-        ["apps/keep"]
-    );
+    for spelling in [
+        format!("file:{}/a.pdf", home.display()),
+        "file:~/a.pdf".into(),
+    ] {
+        let (mut core, path, _dir) = core_over(&format!(
+            "pins = [\"file:{}/a.pdf\", \"apps/keep\", \"file:~/a.pdf\"]\n\n[hotkeys]\n\"alt+1\" = \"{}\"\n\"alt+2\" = \"apps/keep\"\n",
+            home.display(),
+            id.as_str(),
+        ));
+        core.edit_pins(PinEdit::Unpin(spelling.clone())).unwrap();
+        assert_eq!(pins_of(&path), ["apps/keep"], "{spelling}");
+        let settings = Settings::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let bound: Vec<&str> = settings.hotkeys.iter().map(|(_, i)| i.as_str()).collect();
+        assert_eq!(bound, ["apps/keep"], "{spelling}");
+    }
 }
 
 #[test]
@@ -200,4 +202,60 @@ fn broken_config_writes_nothing() {
     let err = core.edit_pins(PinEdit::Pin("apps/a".into())).unwrap_err();
     assert!(matches!(err, PinWriteError::Broken(_)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+}
+
+fn pins_a() -> anyhow::Result<Vec<Effect>> {
+    Ok(vec![Effect::Pin(PinEdit::Pin("apps/a".into()))])
+}
+
+/// Runs the action of a module that replies `Effect::Pin`, and returns the effects the UI gets.
+fn run_pin_reply(core: &mut Core) -> Vec<Effect> {
+    core.register(Box::new(FakeModule::new(
+        vec![Item {
+            id: ItemId::new("fake", "a"),
+            title: "A".into(),
+            subtitle: None,
+            keywords: Vec::new(),
+            icon: None,
+            kind: ItemKind::Command,
+            source: None,
+            actions: vec![Action {
+                id: "run".into(),
+                title: "Run".into(),
+                shortcut: None,
+            }],
+        }],
+        pins_a,
+    )));
+    core.start_modules();
+    let now = LocalNow::from_unix_with_offset(1_700_000_000, 0);
+    let ev = wait_event(&core.events());
+    core.apply(ev, now);
+    core.request_action(&ItemId::new("fake", "a"), "run", "")
+        .unwrap();
+    let ev = wait_event(&core.events());
+    match core.apply(ev, now) {
+        CoreUpdate::ActionDone { effects, .. } => effects,
+        _ => panic!("not an action reply"),
+    }
+}
+
+#[test]
+fn pin_effect_writes_or_toasts_the_error() {
+    let (mut core, path, _dir) = core_over("");
+    let effects = run_pin_reply(&mut core);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Pin(_))));
+    assert_eq!(pins_of(&path), ["apps/a"]);
+
+    let mut bare = Core::new(
+        Store::open_in_memory().unwrap(),
+        RankWeights::default(),
+        LocalNow::from_unix_with_offset(1_700_000_000, 0),
+    )
+    .unwrap();
+    let effects = run_pin_reply(&mut bare);
+    assert!(matches!(
+        &effects[..],
+        [Effect::Toast(t)] if t.kind == ToastKind::Error
+    ));
 }
