@@ -557,9 +557,9 @@ pub fn view(
     }
 }
 
-/// The actions of a file or folder row on the screen: those of every file row, then the
-/// cycle (`ctrl+g`, named for the layout it leads to), then the other two layouts.
-pub(crate) fn row_actions(layout: Layout) -> Vec<Action> {
+/// The actions of a file or folder row on the screen: the path's own, then the cycle
+/// (`ctrl+g`, named for the layout it leads to), then the other two layouts.
+pub(crate) fn row_actions(layout: Layout, path_actions: Vec<Action>) -> Vec<Action> {
     let show = |layout: Layout, shortcut: Option<&str>| {
         let (id, name) = match layout {
             Layout::List => (SHOW_LIST, "List"),
@@ -574,7 +574,7 @@ pub(crate) fn row_actions(layout: Layout) -> Vec<Action> {
         }
     };
     let next = layout.next();
-    let mut actions = crate::path_actions();
+    let mut actions = path_actions;
     actions.push(show(next, Some("ctrl+g")));
     actions.extend(
         [Layout::List, Layout::Grid, Layout::Rows, Layout::Columns]
@@ -589,6 +589,8 @@ pub(crate) fn row_actions(layout: Layout) -> Vec<Action> {
 pub(crate) struct Shown {
     /// The local part of the item id.
     pub id: String,
+    /// The file or folder's own actions (see `crate::path_actions`).
+    pub actions: Vec<Action>,
     pub title: String,
     pub subtitle: String,
     /// The type icon; outside the list, the thumbnail when there is one.
@@ -616,7 +618,7 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
         detail_markdown: None,
         detail_fields: Vec::new(),
         aspect: shown.aspect,
-        actions: row_actions(layout),
+        actions: row_actions(layout, shown.actions),
     }
 }
 

@@ -48,6 +48,11 @@ const CLOCK_SLACK: Duration = Duration::from_secs(2);
 /// Never watch more folders than this, whatever the system allows.
 const MOST_WATCHES: usize = 200_000;
 
+/// Told the paths of a change: see [`Options::on_change`].
+pub(crate) type OnChange = Box<dyn Fn(Option<&[PathBuf]>) + Send>;
+/// Told the `[files]` table and the `pins` list: see [`Live::start`].
+type OnSettings = Box<dyn Fn(&FilesSettings, &[String]) + Send>;
+
 /// How the thread works; production values by default, tests shorten or hook them.
 pub(crate) struct Options {
     /// Honour the user's global gitignore (tests turn it off: it is the machine's git config).
@@ -72,6 +77,10 @@ pub(crate) struct Options {
     /// Called once, on the thread, right after the first index is in place: the snapshot
     /// read back, or the first walk.
     pub on_first_walk: Option<Box<dyn FnOnce() + Send>>,
+    /// Called on the thread with every path of a batch of watcher events once it is applied
+    /// (those the index leaves out too), and with `None` right before a walk is swapped in:
+    /// anything may have changed.
+    pub on_change: Option<OnChange>,
     /// The snapshot file: read at start, written after every walk. `None`: none is kept.
     pub snapshot: Option<PathBuf>,
     /// Pretends the system has watches for only this many folders.
@@ -94,6 +103,7 @@ impl Default for Options {
             watch_config: true,
             walk: Box::new(FileIndex::walk),
             on_first_walk: None,
+            on_change: None,
             snapshot: None,
             #[cfg(test)]
             fake_watch_limit: None,
@@ -181,11 +191,12 @@ impl Drop for Shared {
 impl Live {
     /// Spawns the `files-index` thread: first walk, then watch + re-walks; watches
     /// `config_file` and re-walks when `[files]` roots/exclude/hidden change. `on_settings`
-    /// gets the `[files]` table once at start and again on every readable change of the file.
+    /// gets the `[files]` table and the `pins` list once at start and again on every readable
+    /// change of the file.
     pub fn start(
         config_file: PathBuf,
         home: PathBuf,
-        on_settings: impl Fn(&FilesSettings) + Send + 'static,
+        on_settings: impl Fn(&FilesSettings, &[String]) + Send + 'static,
     ) -> Live {
         Live::start_with(config_file, home, Options::default(), on_settings)
     }
@@ -195,7 +206,7 @@ impl Live {
         config_file: PathBuf,
         home: PathBuf,
         opts: Options,
-        on_settings: impl Fn(&FilesSettings) + Send + 'static,
+        on_settings: impl Fn(&FilesSettings, &[String]) + Send + 'static,
     ) -> Live {
         // A run with no watch at all asks nothing of fseventsd.
         #[cfg(all(test, target_os = "macos"))]
@@ -378,7 +389,7 @@ struct Worker {
     config_file: PathBuf,
     home: PathBuf,
     opts: Options,
-    on_settings: Box<dyn Fn(&FilesSettings) + Send>,
+    on_settings: OnSettings,
     /// The `[files]` table the rules were built from.
     files: FilesSettings,
     /// The iCloud roots the rules were built with, looked for again before every full walk.
@@ -413,7 +424,7 @@ impl Worker {
         if let Some(err) = err {
             tracing::warn!("files: using the default coverage, the config is unreadable: {err:#}");
         }
-        self.set_files(settings.files);
+        self.set_settings(settings);
         // Before the snapshot: its coverage includes them.
         self.find_cloud_roots();
         self.watcher = self.folder_watcher();
@@ -483,15 +494,24 @@ impl Worker {
             self.next_walk = self.next_walk.min(self.last_walk + self.opts.poll_every);
         }
         if !batch.paths.is_empty() {
-            self.apply(batch.paths.into_iter().collect());
+            let paths: Vec<(PathBuf, bool)> = batch.paths.into_iter().collect();
+            let reported: Option<Vec<PathBuf>> = self
+                .opts
+                .on_change
+                .is_some()
+                .then(|| paths.iter().map(|(p, _)| p.clone()).collect());
+            self.apply(paths);
+            if let (Some(changed), Some(paths)) = (&self.opts.on_change, reported) {
+                changed(Some(&paths));
+            }
         }
     }
 
-    /// Reads the config file again and passes `[files]` on; true when the coverage changed.
-    /// An unreadable file (an editor half-way through saving) changes nothing.
+    /// Reads the config file again and passes `[files]` and `pins` on; true when the coverage
+    /// changed. An unreadable file (an editor half-way through saving) changes nothing.
     fn reload_config(&mut self) -> bool {
         match Settings::load(&self.config_file) {
-            Ok(settings) => self.set_files(settings.files),
+            Ok(settings) => self.set_settings(settings),
             Err(err) => {
                 tracing::warn!("files: keeping the coverage, the config is unreadable: {err:#}");
                 false
@@ -499,9 +519,11 @@ impl Worker {
         }
     }
 
-    /// Takes the `[files]` table; true when the coverage changed (and the rules with it).
-    fn set_files(&mut self, files: FilesSettings) -> bool {
-        (self.on_settings)(&files);
+    /// Takes the `[files]` table and passes it on with `pins`; true when the coverage changed
+    /// (and the rules with it).
+    fn set_settings(&mut self, settings: Settings) -> bool {
+        (self.on_settings)(&settings.files, &settings.pins);
+        let files = settings.files;
         let changed = files.roots != self.files.roots
             || files.exclude != self.files.exclude
             || files.hidden != self.files.hidden
@@ -556,6 +578,9 @@ impl Worker {
         let newly = self.sync_watches(&fresh);
         self.catch_up(&mut fresh, newly, since);
         self.publish();
+        if let Some(changed) = &self.opts.on_change {
+            changed(None);
+        }
         let (entries, folders) = (fresh.len(), fresh.folders().len());
         let old = std::mem::replace(&mut *self.write(), fresh);
         // Freed after the lock is released.
@@ -1229,7 +1254,7 @@ mod tests {
         }
 
         fn start(&self, opts: Options) -> Live {
-            Live::start_with(self.config.clone(), self.home.clone(), opts, |_| {})
+            Live::start_with(self.config.clone(), self.home.clone(), opts, |_, _| {})
         }
     }
 
@@ -1555,7 +1580,7 @@ mod tests {
         };
         let live = Live::start_with(env.config.clone(), env.home.clone(), opts, {
             let seen = seen.clone();
-            move |files: &FilesSettings| seen.lock().unwrap().push(files.in_root)
+            move |files: &FilesSettings, _: &[String]| seen.lock().unwrap().push(files.in_root)
         });
         wait_for("first walk", || has(&live, &env.path("seed.txt")));
         assert_eq!(*seen.lock().unwrap(), [true], "called once at start");
@@ -1580,7 +1605,9 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let live = Live::start_with(env.config.clone(), env.home.clone(), config_watched(), {
             let seen = seen.clone();
-            move |files: &FilesSettings| seen.lock().unwrap().push(files.roots.clone())
+            move |files: &FilesSettings, _: &[String]| {
+                seen.lock().unwrap().push(files.roots.clone())
+            }
         });
         wait_for("first walk", || has(&live, &env.path("a/one.txt")));
 

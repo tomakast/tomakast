@@ -56,8 +56,8 @@ pub use matcher::{
 pub use module::{CoreEvent, HomeTile, Module, ModuleContext, RenderedAnswer, RequestId};
 pub use paths::Paths;
 pub use pins::{
-    PINS_KEY, PinEdit, PinEntry, PinScope, PinWriteError, edit_pins, file_item_id, path_bytes,
-    resolve_path,
+    PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PINS_KEY, PinEdit, PinEntry, PinScope,
+    PinWriteError, UNPIN_ACTION, edit_pins, file_item_id, path_bytes, resolve_path,
 };
 pub use plugin_catalog::{
     CatalogCommand, CatalogPlugin, ParamTitle, PluginCatalog, PluginPreference, PluginState,

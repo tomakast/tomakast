@@ -25,7 +25,7 @@ pub mod search;
 pub mod state;
 pub mod thumbs;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,8 +34,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
     Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
-    PREVIEW_ACTION, QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
-    modified_label,
+    PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, PinEdit, PinEntry, PinScope,
+    QueryReading, SearchAnswer, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent, ViewId,
+    modified_label, resolve_path,
 };
 
 use crate::filter::{Clock, DateField, Filters, SortKey, Where};
@@ -69,6 +70,11 @@ const ICONS_DIR: &str = "icons";
 const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
+/// The wake-up token of a republish of the pins: the config file was read, a watcher batch
+/// touched a pinned path or its folder, or a walk is in.
+const PINS: u64 = 2;
+/// Toggles Pin and Unpin on the selected file or folder.
+const PIN_KEY: &str = "mod+shift+p";
 /// A folder walk asks for a screen refresh at most this often while it goes on.
 const WALK_REFRESH_EVERY: Duration = Duration::from_millis(150);
 /// The screen's title when the folder chosen cannot be read (the footer shows it).
@@ -315,6 +321,18 @@ pub struct FilesModule {
     /// own preview rather than Quick Look.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     builtin_preview: Arc<AtomicBool>,
+    /// `pins` of the config file, as the index thread last read it.
+    pins_read: Arc<Mutex<Vec<String>>>,
+    /// The file pins as last published, resolved, in the file's order, one per item.
+    pinned: Vec<(ItemId, PathBuf)>,
+    /// The pinned paths and their folders: a watcher batch with one of them republishes.
+    pin_watch: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Asks the worker to publish the pins again.
+    pins_changed: Arc<Refresh>,
+    /// The module's items as last published: the command, and the file pins that exist.
+    published: Vec<Item>,
+    /// Replaces the module's items: through the context, once started.
+    publish: Box<dyn Fn(Vec<Item>) + Send>,
     handed: Handed,
     /// The screen's layout and the paths opened through the launcher, kept in
     /// `<data_dir>/state.json`.
@@ -429,6 +447,12 @@ impl FilesModule {
             roots: Arc::new(Mutex::new(vec!["~".to_string()])),
             hidden: Arc::new(AtomicBool::new(false)),
             builtin_preview: Arc::new(AtomicBool::new(false)),
+            pins_read: Arc::new(Mutex::new(Vec::new())),
+            pinned: Vec::new(),
+            pin_watch: Arc::new(Mutex::new(HashSet::new())),
+            pins_changed: Arc::new(Refresh::new(Box::new(|| {}))),
+            published: Vec::new(),
+            publish: Box::new(|_| {}),
             handed: Handed::default(),
             state: State::default(),
             recent,
@@ -453,10 +477,16 @@ impl FilesModule {
         }
     }
 
-    /// `Module::start` with the index thread's options given: publishes the command, wires
-    /// the refresh to the worker and begins.
+    /// `Module::start` with the index thread's options given: publishes the command (the
+    /// pins follow once the config file is read), wires the refreshes to the worker and
+    /// begins.
     pub(crate) fn start_with(&mut self, ctx: ModuleContext, opts: Options) {
-        ctx.replace_items(vec![command_item()]);
+        self.published = vec![command_item()];
+        ctx.replace_items(self.published.clone());
+        let publish = ctx.clone();
+        self.publish = Box::new(move |items| publish.replace_items(items));
+        let pins = ctx.clone();
+        self.pins_changed = Arc::new(Refresh::new(Box::new(move || pins.wake(PINS))));
         self.refresh = Arc::new(Refresh::new(Box::new(move || ctx.wake(REFRESH))));
         self.begin(opts);
     }
@@ -484,9 +514,21 @@ impl FilesModule {
             self.roots.clone(),
         );
         let refresh = self.refresh.clone();
+        let (pins_read, pin_watch) = (self.pins_read.clone(), self.pin_watch.clone());
+        let (pins_changed, pin_touched) = (self.pins_changed.clone(), self.pins_changed.clone());
         // A screen opened before the first walk ended is empty until then.
         let opts = Options {
             on_first_walk: Some(Box::new(move || refresh.ask())),
+            // Pins outside the watched folders are looked at again with every walk.
+            on_change: Some(Box::new(move |paths| {
+                let watch = pin_watch.lock().unwrap_or_else(PoisonError::into_inner);
+                let touched = !watch.is_empty()
+                    && paths.is_none_or(|paths| paths.iter().any(|p| watch.contains(p)));
+                drop(watch);
+                if touched {
+                    pin_touched.ask();
+                }
+            })),
             snapshot: Some(self.config.data_dir.join(INDEX_FILE)),
             ..opts
         };
@@ -494,7 +536,9 @@ impl FilesModule {
             self.config.config_file.clone(),
             self.config.home.clone(),
             opts,
-            move |files| {
+            move |files, pins| {
+                pins.clone_into(&mut pins_read.lock().unwrap_or_else(PoisonError::into_inner));
+                pins_changed.ask();
                 in_root.store(files.in_root, Ordering::Relaxed);
                 hidden.store(files.hidden, Ordering::Relaxed);
                 builtin_preview.store(files.builtin_preview, Ordering::Relaxed);
@@ -605,17 +649,120 @@ impl FilesModule {
             } else {
                 ItemKind::Folder
             },
-            actions: path_actions(),
+            actions: self.actions_of(&path),
             source: None,
         };
         self.handed.remember(item.id.clone(), path);
         item
     }
 
-    /// The path of an item handed out, or of a file opened before.
+    /// The actions of the file or folder at `path`: with Unpin and the moves when it is
+    /// pinned, with Pin when not, and with neither when `config.toml` cannot hold the path (it
+    /// is not UTF-8).
+    fn actions_of(&self, path: &Path) -> Vec<Action> {
+        let id = item_id(path);
+        let mut actions = path_actions(self.pinned.iter().any(|(p, _)| *p == id));
+        if path.to_str().is_none() {
+            actions.retain(|a| !is_pin_action(&a.id));
+        }
+        actions
+    }
+
+    /// Reads the pins as the config file last had them, and publishes the command and an item
+    /// per file pin that exists now, when that differs from what was published. The open
+    /// screen is sent again when the pins changed: its rows offer Pin or Unpin.
+    fn publish_pins(&mut self) -> Vec<Effect> {
+        self.pins_changed.served();
+        let read = self
+            .pins_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let home = &self.config.home;
+        let mut pinned: Vec<(ItemId, PathBuf)> = Vec::new();
+        for entry in read.iter().filter_map(|r| PinEntry::parse(r, home)) {
+            let PinEntry::File(path) = entry else {
+                continue;
+            };
+            // As the index holds it, so the item is the one a search finds.
+            let path = resolve_path(path);
+            let id = item_id(&path);
+            if !pinned.iter().any(|(p, _)| *p == id) {
+                pinned.push((id, path));
+            }
+        }
+        let watch: HashSet<PathBuf> = pinned
+            .iter()
+            .flat_map(|(_, path)| [Some(path.as_path()), path.parent()])
+            .flatten()
+            .map(Path::to_path_buf)
+            .collect();
+        *self
+            .pin_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = watch;
+        let changed = pinned != self.pinned;
+        self.pinned = pinned;
+        let places = self.places();
+        let mut items = vec![command_item()];
+        for (_, path) in self.pinned.clone() {
+            // Not `exists`: that follows symbolic links, and the index holds the links.
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+            let cloud = self.live.as_ref().is_some_and(|live| {
+                live.read(|index| index.id_of(&path).is_some_and(|id| index.entry(id).cloud))
+            });
+            items.push(self.path_item(path, &name, meta.is_dir(), cloud, &places));
+        }
+        if items != self.published {
+            (self.publish)(items.clone());
+            self.published = items;
+        }
+        if changed && self.screen.is_some() {
+            vec![Effect::UpdateView(self.screen_view())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The reply to the pin action `action_id` on `path`: the edit of the `pins` list, the
+    /// entry written `file:~/…` under the home folder. A move steps over every pin from the
+    /// root list, over the file pins only from the Search Files screen (`on_screen`).
+    fn pin_reply(
+        &self,
+        path: &Path,
+        action_id: &str,
+        on_screen: bool,
+    ) -> anyhow::Result<Vec<Effect>> {
+        if path.to_str().is_none() {
+            anyhow::bail!("This path cannot be pinned: config.toml holds only UTF-8 paths");
+        }
+        let entry = PinEntry::File(path.to_path_buf()).to_config(&self.config.home);
+        let edit = match action_id {
+            PIN_ACTION => PinEdit::Pin(entry),
+            UNPIN_ACTION => PinEdit::Unpin(entry),
+            _ => PinEdit::Move {
+                entry,
+                up: action_id == PIN_UP_ACTION,
+                scope: if on_screen {
+                    PinScope::Files
+                } else {
+                    PinScope::All
+                },
+            },
+        };
+        Ok(vec![Effect::Pin(edit)])
+    }
+
+    /// The path of an item handed out, of a file pin, or of a file opened before.
     fn path_of(&self, id: &ItemId) -> Option<PathBuf> {
         if let Some(path) = self.handed.get(id) {
             return Some(path.to_path_buf());
+        }
+        if let Some((_, path)) = self.pinned.iter().find(|(p, _)| p == id) {
+            return Some(path.clone());
         }
         self.state
             .opened
@@ -991,6 +1138,7 @@ impl FilesModule {
                 };
                 let shown = Shown {
                     id: local_part(&id).to_string(),
+                    actions: self.actions_of(&path),
                     title: display_name(&name),
                     subtitle: places.shown_parent(&path),
                     icon: in_cloud(icon, dataless),
@@ -1134,6 +1282,7 @@ impl FilesModule {
         let _ = screen_query;
         match action_id {
             "open" | "reveal" | "copy-path" => {}
+            PIN_ACTION | UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION => {}
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             PREVIEW_ACTION => {}
             #[cfg(target_os = "linux")]
@@ -1143,6 +1292,10 @@ impl FilesModule {
         let path = self
             .path_of(id)
             .ok_or_else(|| anyhow::anyhow!("files: unknown item {}", id.as_str()))?;
+        // A pin of a file gone since is unpinned and moved all the same.
+        if matches!(action_id, UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION) {
+            return self.pin_reply(&path, action_id, screen_query.is_some());
+        }
         // Not `exists`: that follows symbolic links, and the index holds the links themselves.
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             if let Some(live) = &self.live {
@@ -1161,6 +1314,7 @@ impl FilesModule {
                 self.opener.reveal(&path)?;
                 Ok(vec![Effect::CloseWindow])
             }
+            PIN_ACTION => self.pin_reply(&path, action_id, screen_query.is_some()),
             // The window stays: the preview is shown over the results.
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             PREVIEW_ACTION => Ok(vec![Effect::Preview(Box::new(self.preview(path, &meta)))]),
@@ -1265,8 +1419,9 @@ fn local_part(id: &ItemId) -> &str {
     id.as_str().split_once('/').map_or("", |(_, local)| local)
 }
 
-/// The actions of every file and folder row, in this order.
-pub(crate) fn path_actions() -> Vec<Action> {
+/// The actions of every file and folder row, in this order; last Pin, or when `pinned` Unpin,
+/// Move Up and Move Down.
+pub(crate) fn path_actions(pinned: bool) -> Vec<Action> {
     let action = |id: &str, title: &str, shortcut: Option<&str>| Action {
         id: id.to_string(),
         title: title.to_string(),
@@ -1286,7 +1441,24 @@ pub(crate) fn path_actions() -> Vec<Action> {
     if cfg!(target_os = "linux") {
         actions.push(action("open-with", "Open With…", Some("ctrl+o")));
     }
+    if pinned {
+        actions.extend([
+            action(UNPIN_ACTION, "Unpin", Some(PIN_KEY)),
+            action(PIN_UP_ACTION, "Move Up", None),
+            action(PIN_DOWN_ACTION, "Move Down", None),
+        ]);
+    } else {
+        actions.push(action(PIN_ACTION, "Pin", Some(PIN_KEY)));
+    }
     actions
+}
+
+/// Pin, Unpin, Move Up or Move Down.
+fn is_pin_action(id: &str) -> bool {
+    matches!(
+        id,
+        PIN_ACTION | UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION
+    )
 }
 
 /// The root list's fallback for `query`: the core keeps it only when every other hit is a
@@ -1473,6 +1645,9 @@ impl Module for FilesModule {
     /// for its current field and layout (the core applies it to the screen's stack entry
     /// and drops it once the screen is gone, or the field has moved on to a newer revision).
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {
+        if token == PINS {
+            return Ok(self.publish_pins());
+        }
         if token != REFRESH {
             return Ok(Vec::new());
         }
@@ -1626,6 +1801,10 @@ mod tests {
         recorder: Recorder,
         /// Wake-ups the module asked for.
         wakes: Arc<AtomicUsize>,
+        /// Republishes of the pins the module asked for.
+        pin_wakes: Arc<AtomicUsize>,
+        /// The items the module published last.
+        published: Arc<Mutex<Vec<Item>>>,
     }
 
     impl Env {
@@ -1639,7 +1818,13 @@ mod tests {
                 home,
                 recorder: Recorder::default(),
                 wakes: Arc::new(AtomicUsize::new(0)),
+                pin_wakes: Arc::new(AtomicUsize::new(0)),
+                published: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn published(&self) -> Vec<Item> {
+            self.published.lock().unwrap().clone()
         }
 
         fn config_file(&self) -> PathBuf {
@@ -1705,6 +1890,12 @@ mod tests {
             module.refresh = Arc::new(Refresh::new(Box::new(move || {
                 wakes.fetch_add(1, Ordering::SeqCst);
             })));
+            let pin_wakes = self.pin_wakes.clone();
+            module.pins_changed = Arc::new(Refresh::new(Box::new(move || {
+                pin_wakes.fetch_add(1, Ordering::SeqCst);
+            })));
+            let published = self.published.clone();
+            module.publish = Box::new(move |items| *published.lock().unwrap() = items);
             module
         }
 
@@ -1831,6 +2022,7 @@ mod tests {
         if cfg!(target_os = "linux") {
             expected.push("open-with");
         }
+        expected.push(PIN_ACTION);
         assert_eq!(action_ids(item), expected);
         let shortcuts: Vec<Option<&str>> =
             item.actions.iter().map(|a| a.shortcut.as_deref()).collect();
@@ -1838,7 +2030,13 @@ mod tests {
         if cfg!(target_os = "linux") {
             keys.push(Some("ctrl+o"));
         }
+        keys.push(Some("mod+shift+p"));
         assert_eq!(shortcuts, keys);
+        assert!(
+            item.actions
+                .iter()
+                .all(|a| a.hotkey().is_none_or(|k| k.is_ok()))
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -2122,6 +2320,110 @@ mod tests {
         let opened = env.recorder.opened.lock().unwrap();
         assert_eq!(opened.len(), 1);
         assert_eq!(opened[0].as_os_str().as_bytes(), odd.as_os_str().as_bytes());
+    }
+
+    /// The module with `pins` written in the config file, started on `ready`, and the pins
+    /// it read published.
+    fn start_pinned(env: &Env, pins: &[&str], ready: &Path) -> FilesModule {
+        let list: Vec<String> = pins.iter().map(|p| format!("{p:?}")).collect();
+        fs::write(env.config_file(), format!("pins = [{}]\n", list.join(", "))).unwrap();
+        let mut module = env.start(ready);
+        module.on_wake(PINS).unwrap();
+        module
+    }
+
+    #[test]
+    fn publishes_existing_file_pins() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt", "file:~/gone.txt"], &a);
+        let published = env.published();
+        assert_eq!(ids(&published), ["files/search", item_id(&a).as_str()]);
+        // The pin is the item a search finds, pinned.
+        assert_eq!(published[1], module.root("a.txt")[0]);
+        assert!(action_ids(&published[1]).contains(&UNPIN_ACTION));
+    }
+
+    #[test]
+    fn deleted_pin_unpublished() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        assert_eq!(
+            ids(&env.published()),
+            ["files/search", item_id(&a).as_str()]
+        );
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::remove_file(&a).unwrap();
+        // No folder is watched: the batch the watcher would report.
+        module.live.as_ref().unwrap().recheck(&a);
+        wait_for("a republish", || {
+            env.pin_wakes.load(Ordering::SeqCst) > asked
+        });
+        module.on_wake(PINS).unwrap();
+        assert_eq!(ids(&env.published()), ["files/search"]);
+    }
+
+    #[test]
+    fn pin_action_replies_effect() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = env.start(&a);
+        let item = module.root("a.txt").remove(0);
+        assert_eq!(
+            module.run_action(&item, PIN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Pin("file:~/a.txt".to_string()))]
+        );
+    }
+
+    #[test]
+    fn a_move_steps_over_every_pin_in_the_root_list_and_files_on_the_screen() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        let entry = "file:~/a.txt".to_string();
+        let item = module.root("a.txt").remove(0);
+        assert_eq!(
+            module.run_action(&item, PIN_UP_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Move {
+                entry: entry.clone(),
+                up: true,
+                scope: PinScope::All
+            })]
+        );
+        module.run_action(&command_item(), "open").unwrap();
+        let effects = module
+            .on_view_event(
+                &ViewId(screen::VIEW_ID.to_string()),
+                ViewEvent::ActionChosen {
+                    row_id: local_part(&item.id).to_string(),
+                    action_id: PIN_DOWN_ACTION.to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            effects,
+            [Effect::Pin(PinEdit::Move {
+                entry,
+                up: false,
+                scope: PinScope::Files
+            })]
+        );
+    }
+
+    /// `config.toml` cannot hold such a path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf8_offers_no_pin() {
+        use std::os::unix::ffi::OsStrExt;
+        let env = Env::new();
+        let odd = env.home.join(OsStr::from_bytes(b"fire\xff.txt"));
+        fs::write(&odd, b"x").unwrap();
+        let mut module = env.start(&odd);
+        let item = module.root("fire").remove(0);
+        assert_eq!(item.id, item_id(&odd));
+        assert!(!action_ids(&item).iter().any(|id| id.starts_with('\u{1}')));
+        assert!(module.run_action(&item, PIN_ACTION).is_err());
     }
 
     #[test]
@@ -3796,6 +4098,33 @@ mod tests {
                 [fire.clone(), fire.clone(), fire.clone()]
             );
             assert_eq!(titles(&settle(&mut core, "fire")), ["fire.txt", "Firefox"]);
+        }
+
+        #[test]
+        fn pinned_file_answers_once() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let other = env.touch("b/a.txt");
+            // `~` of the core is the user's own: it reads the pin by its full path.
+            fs::write(env.config_file(), "pins = [\"file:~/a.txt\"]\n").unwrap();
+            let mut core = core(&env, Vec::new(), true);
+            core.set_pins(vec![format!("file:{}", a.display())]);
+            let id = item_id(&a);
+            let deadline = Instant::now() + PATIENCE;
+            while !core.is_indexed(&id) {
+                assert!(Instant::now() < deadline, "the pin was never published");
+                core.apply(next_event(&core), now());
+            }
+            // The module's own answer holds the file too once the walk is in, with the other.
+            let hits = loop {
+                let hits = settle(&mut core, "a.txt");
+                if hits.iter().any(|h| h.item.id == item_id(&other)) {
+                    break hits;
+                }
+                assert!(Instant::now() < deadline, "a.txt was never answered");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!(hits.iter().filter(|h| h.item.id == id).count(), 1);
         }
 
         /// The UI thread's time per keystroke, measured with the thread clock (Linux).

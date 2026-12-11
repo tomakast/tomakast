@@ -12,6 +12,13 @@ use crate::settings_edit::{ListEdit, edit_list, set_item_hotkey, write_config};
 /// The `pins` key of `config.toml`.
 pub const PINS_KEY: &[&str] = &["pins"];
 
+/// The ids of the Pin, Unpin, Move Up and Move Down actions a module gives its own items (the
+/// files module's files and folders). `\u{1}` keeps them apart from the ids modules choose.
+pub const PIN_ACTION: &str = "\u{1}pin";
+pub const UNPIN_ACTION: &str = "\u{1}unpin";
+pub const PIN_UP_ACTION: &str = "\u{1}pin-up";
+pub const PIN_DOWN_ACTION: &str = "\u{1}pin-down";
+
 /// The prefix of a file entry: `file:/abs/path` or `file:~/path`.
 const FILE_PREFIX: &str = "file:";
 
