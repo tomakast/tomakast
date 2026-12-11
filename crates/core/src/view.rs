@@ -116,8 +116,8 @@ pub struct ListRow {
     /// The row is pinned: it shows the pin mark. Internal, like `detail_fields`: a plugin's
     /// rows are never pinned.
     pub pinned: bool,
-    /// A pin whose file is gone: drawn dimmed, and Enter does nothing (its actions are only
-    /// the pin's own). Internal, like `pinned`.
+    /// A pin whose file is gone: drawn dimmed, and Enter does nothing (its first action is no
+    /// open but Unpin). Internal, like `pinned`.
     pub missing: bool,
 }
 

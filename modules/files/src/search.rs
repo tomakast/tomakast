@@ -2151,6 +2151,28 @@ mod tests {
         }
     }
 
+    /// The path test of a pin agrees with the search's: inside, not the folder itself, not
+    /// under iCloud for Home, nothing for iCloud without iCloud roots.
+    #[test]
+    fn scope_holds_by_path() {
+        let home = Path::new("/h");
+        let cloud = [CloudRoot {
+            path: "/h/Cloud".into(),
+            shown: "iCloud Drive".into(),
+        }];
+        let folder = Scope::of(&Where::Folder("/h/a".into()), &cloud, home);
+        assert!(folder.holds(Path::new("/h/a/x.txt")));
+        assert!(!folder.holds(Path::new("/h/a")));
+        assert!(!folder.holds(Path::new("/h/ab/x.txt")));
+        let home_scope = Scope::of(&Where::Home, &cloud, home);
+        assert!(home_scope.holds(Path::new("/h/x.txt")));
+        assert!(!home_scope.holds(Path::new("/h/Cloud/x.txt")));
+        assert!(!home_scope.holds(Path::new("/elsewhere/x.txt")));
+        assert!(Scope::of(&Where::ICloud, &cloud, home).holds(Path::new("/h/Cloud/x.txt")));
+        assert!(!Scope::of(&Where::ICloud, &[], home).holds(Path::new("/h/Cloud/x.txt")));
+        assert!(Scope::of(&Where::Everywhere, &cloud, home).holds(Path::new("/elsewhere")));
+    }
+
     #[test]
     fn size_filter_with_text_under_relevance() {
         let idx = mem_index(&[
