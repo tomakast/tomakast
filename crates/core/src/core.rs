@@ -10,14 +10,15 @@ use std::time::Instant;
 
 use anyhow::{Context, anyhow};
 
-use crate::effect::{Effect, PREVIEW_ACTION};
+use crate::effect::{Effect, PREVIEW_ACTION, Toast, ToastKind};
 use crate::engine::{Hit, SearchEngine};
 use crate::history::{QueryHistory, recordable};
 use crate::home_file::{HomeEdit, HomeWriteError, Removed, add_home, edit_home, read_home};
 use crate::host::ModuleHost;
-use crate::index::{Action, Item, ItemId};
+use crate::index::{Action, Item, ItemId, ItemKind};
 use crate::matcher::Pattern;
 use crate::module::{CoreEvent, HomeTile, Module, RequestId, own_valid_items};
+use crate::pins::{PinEdit, PinEntry, PinWriteError, edit_pins};
 use crate::readings::{QueryReading, query_readings};
 use crate::settings::HomeEntry;
 use crate::store::Store;
@@ -162,6 +163,10 @@ pub struct Core {
     /// The `config.toml` [`add_to_home`](Self::add_to_home) and
     /// [`edit_home`](Self::edit_home) write.
     config_file: Option<PathBuf>,
+    /// The pins, in order, one per item.
+    pins: Vec<PinEntry>,
+    /// The item ids of `pins`, in the same order.
+    pin_ids: Vec<ItemId>,
     /// A [`CoreEvent::StripChanged`] is queued and not yet applied.
     strip_change_queued: bool,
 }
@@ -194,6 +199,8 @@ impl Core {
             widgets: WidgetStore::default(),
             home_told: HashMap::new(),
             config_file: None,
+            pins: Vec::new(),
+            pin_ids: Vec::new(),
             strip_change_queued: false,
         })
     }
@@ -356,6 +363,51 @@ impl Core {
         let (home, removed) = edit_home(&config, self.widgets.home(), edit)?;
         self.set_home(home);
         Ok(removed)
+    }
+
+    /// Sets the pins from the raw entries of `config.toml` (`~` is the home folder): entries
+    /// that do not parse are dropped, and of several for one item the first stays.
+    pub fn set_pins(&mut self, raw: Vec<String>) {
+        let home = std::env::home_dir().unwrap_or_default();
+        self.pins.clear();
+        self.pin_ids.clear();
+        for entry in raw.iter().filter_map(|r| PinEntry::parse(r, &home)) {
+            let id = entry.item_id();
+            if !self.pin_ids.contains(&id) {
+                self.pin_ids.push(id);
+                self.pins.push(entry);
+            }
+        }
+    }
+
+    /// The pins, in order.
+    pub fn pins(&self) -> &[PinEntry] {
+        &self.pins
+    }
+
+    /// Where item `id` is pinned.
+    pub fn pin_position(&self, id: &ItemId) -> Option<usize> {
+        self.pin_ids.iter().position(|p| p == id)
+    }
+
+    /// The pin entry that pins `item`: its id, for an indexed item that is not a fallback;
+    /// `None` for any other. A file's entry comes from the files module.
+    pub fn pin_entry_of(&self, item: &Item) -> Option<String> {
+        (item.kind != ItemKind::Fallback && self.engine.index().get(&item.id).is_some())
+            .then(|| item.id.as_str().to_owned())
+    }
+
+    /// Applies `edit` to the `pins` of the config file, then takes the pins as the file reads
+    /// after the write.
+    pub fn edit_pins(&mut self, edit: PinEdit) -> Result<(), PinWriteError> {
+        let config = self
+            .config_file
+            .clone()
+            .ok_or(PinWriteError::NoConfigFile)?;
+        let home = std::env::home_dir().unwrap_or_default();
+        let pins = edit_pins(&config, &home, edit)?;
+        self.set_pins(pins);
+        Ok(())
     }
 
     /// The index in [`home`](Self::home) of the entry Home tile `key` shows; `None` for a search
@@ -1045,6 +1097,15 @@ impl Core {
                             item = %item.as_str(),
                             "dropping record-usage for another provider's item"
                         );
+                    }
+                }
+                Effect::Pin(edit) => {
+                    if let Err(e) = self.edit_pins(edit) {
+                        rest.push(Effect::Toast(Toast {
+                            kind: ToastKind::Error,
+                            title: "Could not change the pins".into(),
+                            message: Some(e.to_string()),
+                        }));
                     }
                 }
                 Effect::SearchAgain => self.search_again(provider),

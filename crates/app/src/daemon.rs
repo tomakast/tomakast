@@ -752,6 +752,7 @@ fn apply_preferences(settings: &Settings, core: &Rc<RefCell<Core>>, cx: &mut App
     tomakast_ui::set_text_preference(&settings.text, cx);
     core.borrow_mut()
         .set_history_enabled(settings.launcher.history);
+    core.borrow_mut().set_pins(settings.pins.clone());
     let (pop_to_root, screen) = (settings.launcher.pop_to_root, settings.launcher.screen);
     if cx.has_global::<LauncherController>() {
         cx.update_global::<LauncherController, _>(|c, cx| {

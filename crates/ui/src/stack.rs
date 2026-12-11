@@ -604,6 +604,7 @@ fn apply_effects(
             other @ (Effect::RedrawWidget(_)
             | Effect::SetWidgetImage(_)
             | Effect::RecordUsage { .. }
+            | Effect::Pin(_)
             | Effect::SearchAgain
             | Effect::PreferenceDefault { .. }) => {
                 tracing::debug!(effect = name(&other), "effect reached the UI; ignored");
@@ -674,6 +675,7 @@ fn apply_unsolicited(
             // them from replies, as `ReplaceItems`.
             other @ (Effect::RedrawWidget(_)
             | Effect::SetWidgetImage(_)
+            | Effect::Pin(_)
             | Effect::PreferenceDefault { .. }) => {
                 tracing::debug!(effect = name(&other), "effect reached the UI; ignored");
             }
@@ -720,6 +722,7 @@ fn name(effect: &Effect) -> &'static str {
         Effect::EditHome => "EditHome",
         Effect::OpenSettings(_) => "OpenSettings",
         Effect::RecordUsage { .. } => "RecordUsage",
+        Effect::Pin(_) => "Pin",
         Effect::SearchAgain => "SearchAgain",
         Effect::RedrawWidget(_) => "RedrawWidget",
         Effect::SetWidgetImage(_) => "SetWidgetImage",

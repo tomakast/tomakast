@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use tomakast_core::{ItemId, PinEntry, PinsLayout, Settings, file_item_id};
+use tomakast_core::store::Store;
+use tomakast_core::{
+    Core, ItemId, LocalNow, PinEdit, PinEntry, PinScope, PinWriteError, PinsLayout, RankWeights,
+    Settings, file_item_id,
+};
 
 const HOME: &str = "/home/u";
 
@@ -91,4 +95,109 @@ fn launcher_pin_keys() {
     assert_eq!(defaults.pins_layout, PinsLayout::List);
     let grid = Settings::parse("[launcher]\npins_layout = \"grid\"\n").unwrap();
     assert_eq!(grid.launcher.pins_layout, PinsLayout::Grid);
+}
+
+/// A core writing `config`, and the config file's path.
+fn core_over(config: &str) -> (Core, std::path::PathBuf, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, config).unwrap();
+    let mut core = Core::new(
+        Store::open_in_memory().unwrap(),
+        RankWeights::default(),
+        LocalNow::from_unix_with_offset(1_700_000_000, 0),
+    )
+    .unwrap();
+    core.set_config_file(path.clone());
+    (core, path, dir)
+}
+
+fn pins_of(path: &Path) -> Vec<String> {
+    Settings::parse(&std::fs::read_to_string(path).unwrap())
+        .unwrap()
+        .pins
+}
+
+#[test]
+fn pin_appends_and_dedupes() {
+    let (mut core, path, dir) = core_over("");
+    let file = format!("file:{}/x", dir.path().display());
+    for entry in ["apps/a", &file, &file] {
+        core.edit_pins(PinEdit::Pin(entry.into())).unwrap();
+    }
+    assert_eq!(pins_of(&path), ["apps/a", file.as_str()]);
+    assert_eq!(core.pins().len(), 2);
+    assert_eq!(core.pin_position(&ItemId::new("apps", "a")), Some(0));
+}
+
+#[test]
+fn unpin_removes_every_spelling_and_hotkey() {
+    let home = std::env::home_dir().expect("a home folder");
+    let id = file_item_id(&home.join("a.pdf"));
+    let (mut core, path, _dir) = core_over(&format!(
+        "pins = [\"file:{}/a.pdf\", \"apps/keep\", \"file:~/a.pdf\"]\n\n[hotkeys]\n\"alt+1\" = \"{}\"\n\"alt+2\" = \"apps/keep\"\n",
+        home.display(),
+        id.as_str(),
+    ));
+    core.edit_pins(PinEdit::Unpin("file:~/a.pdf".into()))
+        .unwrap();
+    assert_eq!(pins_of(&path), ["apps/keep"]);
+    let settings = Settings::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        settings
+            .hotkeys
+            .iter()
+            .map(|(_, i)| i.as_str())
+            .collect::<Vec<_>>(),
+        ["apps/keep"]
+    );
+}
+
+#[test]
+fn move_files_scope_skips_items() {
+    let start = "pins = [\"file:/a\", \"apps/x\", \"file:/b\"]\n";
+    for (entry, scope, up, want) in [
+        (
+            "file:/b",
+            PinScope::Files,
+            true,
+            ["file:/b", "apps/x", "file:/a"],
+        ),
+        (
+            "file:/a",
+            PinScope::Files,
+            false,
+            ["file:/b", "apps/x", "file:/a"],
+        ),
+        (
+            "file:/b",
+            PinScope::All,
+            true,
+            ["file:/a", "file:/b", "apps/x"],
+        ),
+        (
+            "file:/b",
+            PinScope::Files,
+            false,
+            ["file:/a", "apps/x", "file:/b"],
+        ),
+    ] {
+        let (mut core, path, _dir) = core_over(start);
+        let edit = PinEdit::Move {
+            entry: entry.into(),
+            up,
+            scope,
+        };
+        core.edit_pins(edit).unwrap();
+        assert_eq!(pins_of(&path), want, "{entry} {scope:?} up={up}");
+    }
+}
+
+#[test]
+fn broken_config_writes_nothing() {
+    let broken = "pins = [\n[oops";
+    let (mut core, path, _dir) = core_over(broken);
+    let err = core.edit_pins(PinEdit::Pin("apps/a".into())).unwrap_err();
+    assert!(matches!(err, PinWriteError::Broken(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 }

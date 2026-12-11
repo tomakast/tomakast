@@ -576,6 +576,7 @@ pub fn check_effects(
             Effect::EditHome => Some("edit-home is not a plugin effect"),
             Effect::OpenSettings(_) => Some("open-settings is not a plugin effect"),
             Effect::RecordUsage { .. } => Some("record-usage is not a plugin effect"),
+            Effect::Pin(_) => Some("pin is not a plugin effect"),
             Effect::SearchAgain => Some("search-again is not a plugin effect"),
             Effect::Preview(_) => Some("preview is not a plugin effect"),
             Effect::PushView(_) if widget_event => {
@@ -689,6 +690,7 @@ pub(crate) fn for_each_icon(effect: &mut Effect, f: &mut impl FnMut(&mut Option<
         | Effect::EditHome
         | Effect::OpenSettings(_)
         | Effect::RecordUsage { .. }
+        | Effect::Pin(_)
         | Effect::SearchAgain
         | Effect::RedrawWidget(_)
         | Effect::SetWidgetImage(_)
