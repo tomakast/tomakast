@@ -1,7 +1,7 @@
 //! The sections of the root list: which section labels and hits it shows, in
 //! which order. Pure, so it is unit-tested apart from the view.
 
-use tomakast_core::ItemKind;
+use tomakast_core::{ItemId, ItemKind, PinEntry};
 
 use crate::theme::SUGGESTIONS_MAX;
 
@@ -24,16 +24,27 @@ impl RootRow {
     }
 }
 
-/// The root list for `hits` (kind, title, whether the item has usage; in rank
-/// order).
+/// What the root list reads of a hit.
+pub(crate) struct RootKey<'a> {
+    pub(crate) kind: ItemKind,
+    pub(crate) title: &'a str,
+    /// Whether the item has usage.
+    pub(crate) used: bool,
+    /// Its place among the pins; `None`: not pinned.
+    pub(crate) pin: Option<usize>,
+}
+
+/// The root list for `hits` (in rank order).
 ///
 /// A typed query is one "Results" section in rank order. The empty query
-/// shows "Suggestions": up to
-/// [`SUGGESTIONS_MAX`] hits with any usage, by rank; then one section per
-/// kind for the other hits, by lowercase title. No hit is listed twice, and
-/// empty sections are left out.
-pub(crate) fn root_rows(hits: &[(ItemKind, &str, bool)], query_empty: bool) -> Vec<RootRow> {
-    let mut rows = Vec::with_capacity(hits.len() + 3);
+/// shows, with `pins_on_home`, "Pinned": the pinned hits in pin order. Then
+/// "Suggestions": up to [`SUGGESTIONS_MAX`] hits with any usage, by rank; then
+/// one section per kind for the other hits, by lowercase title. No hit is
+/// listed twice, and empty sections are left out. A pinned hit is in "Pinned"
+/// only; with pins off, a pinned file or folder is not listed on the empty
+/// query at all.
+pub(crate) fn root_rows(hits: &[RootKey], query_empty: bool, pins_on_home: bool) -> Vec<RootRow> {
+    let mut rows = Vec::with_capacity(hits.len() + 4);
     if !query_empty {
         if !hits.is_empty() {
             rows.push(RootRow::Label(RESULTS));
@@ -41,17 +52,37 @@ pub(crate) fn root_rows(hits: &[(ItemKind, &str, bool)], query_empty: bool) -> V
         }
         return rows;
     }
-    let mut suggested = vec![false; hits.len()];
+    let mut taken: Vec<bool> = hits
+        .iter()
+        .map(|h| {
+            h.pin.is_some() && (pins_on_home || matches!(h.kind, ItemKind::File | ItemKind::Folder))
+        })
+        .collect();
+    if pins_on_home {
+        let mut pinned: Vec<(usize, usize)> = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, h)| h.pin.map(|pin| (pin, ix)))
+            .collect();
+        pinned.sort_unstable();
+        if !pinned.is_empty() {
+            rows.push(RootRow::Label(PINNED));
+            rows.extend(pinned.into_iter().map(|(_, ix)| RootRow::Hit(ix)));
+        }
+    }
+    let first_suggestion = rows.len();
     let suggestions = hits
         .iter()
         .enumerate()
-        .filter(|(_, (_, _, used))| *used)
-        .take(SUGGESTIONS_MAX);
-    for (ix, _) in suggestions {
-        if rows.is_empty() {
+        .filter(|(ix, h)| h.used && !taken[*ix])
+        .take(SUGGESTIONS_MAX)
+        .map(|(ix, _)| ix)
+        .collect::<Vec<_>>();
+    for ix in suggestions {
+        if rows.len() == first_suggestion {
             rows.push(RootRow::Label(SUGGESTIONS));
         }
-        suggested[ix] = true;
+        taken[ix] = true;
         rows.push(RootRow::Hit(ix));
     }
     // The rest by kind section, then by title; the lowercase title is
@@ -59,8 +90,8 @@ pub(crate) fn root_rows(hits: &[(ItemKind, &str, bool)], query_empty: bool) -> V
     let mut rest: Vec<((u8, &'static str), String, usize)> = hits
         .iter()
         .enumerate()
-        .filter(|(ix, _)| !suggested[*ix])
-        .map(|(ix, (kind, title, _))| (kind_section(*kind), title.to_lowercase(), ix))
+        .filter(|(ix, _)| !taken[*ix])
+        .map(|(ix, h)| (kind_section(h.kind), h.title.to_lowercase(), ix))
         .collect();
     rest.sort_unstable();
     let mut section = None;
@@ -74,6 +105,24 @@ pub(crate) fn root_rows(hits: &[(ItemKind, &str, bool)], query_empty: bool) -> V
     rows
 }
 
+/// The items `pins` pin, one per item in pin order (of several entries for one item the first
+/// stays), each with whether it is `indexed` now.
+pub(crate) fn pinned_keys(
+    pins: &[PinEntry],
+    indexed: impl Fn(&ItemId) -> bool,
+) -> Vec<(ItemId, bool)> {
+    let mut keys: Vec<(ItemId, bool)> = Vec::with_capacity(pins.len());
+    for pin in pins {
+        let id = pin.item_id();
+        if !keys.iter().any(|(seen, _)| *seen == id) {
+            let present = indexed(&id);
+            keys.push((id, present));
+        }
+    }
+    keys
+}
+
+const PINNED: &str = "Pinned";
 const RESULTS: &str = "Results";
 const SUGGESTIONS: &str = "Suggestions";
 const APPLICATIONS: &str = "Applications";
@@ -105,6 +154,19 @@ mod tests {
     use super::*;
     use ItemKind::{Application as App, Command as Cmd};
     use RootRow::{Hit, Label};
+
+    fn key(kind: ItemKind, title: &str, used: bool, pin: Option<usize>) -> RootKey<'_> {
+        RootKey {
+            kind,
+            title,
+            used,
+            pin,
+        }
+    }
+
+    fn keys<'a>(hits: &[(ItemKind, &'a str, bool)]) -> Vec<RootKey<'a>> {
+        hits.iter().map(|&(k, t, u)| key(k, t, u, None)).collect()
+    }
 
     /// A typed query is one "Results" section; the empty query shows the used items as
     /// "Suggestions" (at most 8; a dynamic hit has no usage, the caller passes `false`), then
@@ -192,7 +254,7 @@ mod tests {
             ),
         ];
         for (name, hits, query_empty, rows) in cases {
-            assert_eq!(root_rows(&hits, query_empty), rows, "{name}");
+            assert_eq!(root_rows(&keys(&hits), query_empty, true), rows, "{name}");
         }
         assert_eq!(kind_section(ItemKind::File), (2, "Files"));
         assert_eq!(kind_section(ItemKind::Folder), (2, "Files"));
@@ -208,7 +270,7 @@ mod tests {
             .collect();
 
         for query_empty in [true, false] {
-            let mut listed: Vec<usize> = root_rows(&hits, query_empty)
+            let mut listed: Vec<usize> = root_rows(&keys(&hits), query_empty, true)
                 .into_iter()
                 .filter_map(|row| match row {
                     Hit(ix) => Some(ix),
@@ -218,5 +280,52 @@ mod tests {
             listed.sort_unstable();
             assert_eq!(listed, (0..20).collect::<Vec<_>>());
         }
+    }
+
+    use ItemKind::File;
+    use tomakast_core::file_item_id;
+
+    fn pin_hits() -> Vec<RootKey<'static>> {
+        vec![
+            key(App, "A", true, None),
+            key(File, "F", false, Some(1)),
+            key(App, "B", false, Some(0)),
+        ]
+    }
+
+    #[test]
+    fn pinned_section_first_in_pin_order() {
+        assert_eq!(
+            root_rows(&pin_hits(), true, true),
+            vec![
+                Label("Pinned"),
+                Hit(2),
+                Hit(1),
+                Label("Suggestions"),
+                Hit(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn pins_off_drops_pinned_files() {
+        let rows = root_rows(&pin_hits(), true, false);
+        assert!(!rows.contains(&Hit(1)));
+        assert!(rows.contains(&Hit(2)));
+        assert!(!rows.contains(&Label("Pinned")));
+    }
+
+    #[test]
+    fn pinned_keys_one_per_item() {
+        let path = std::path::PathBuf::from("/tomakast-no-such-dir/f");
+        let same = file_item_id(&path);
+        let other = ItemId::parse("apps/gone.desktop").unwrap();
+        let pins = [
+            PinEntry::File(path),
+            PinEntry::Item(same.clone()),
+            PinEntry::Item(other.clone()),
+        ];
+        let keys = pinned_keys(&pins, |id| *id == same);
+        assert_eq!(keys, vec![(same, true), (other, false)]);
     }
 }

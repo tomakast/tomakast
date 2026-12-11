@@ -16,10 +16,11 @@ use super::error_line;
 use super::general::{launcher_hotkey, leader_key, leader_mode, switch_row};
 use crate::settings::SettingsPage;
 use crate::settings::layout::{Group, Page, PageIcon, Row, Section, control_button};
-use crate::settings::window::{HISTORY_CLEAR, POP_TO_ROOT, SCREEN, SettingsWindow};
+use crate::settings::window::{HISTORY_CLEAR, PINS_LAYOUT, POP_TO_ROOT, SCREEN, SettingsWindow};
 use crate::theme::{self, Palette};
 
 const HISTORY: &[&str] = &["launcher", "history"];
+const PINS_ON_HOME: &[&str] = &["launcher", "pins_on_home"];
 
 pub(super) fn page(
     view: &SettingsWindow,
@@ -34,6 +35,10 @@ pub(super) fn page(
     if !view.screen_choices().is_empty() {
         showing = showing.row(choice_row(view, this, SCREEN));
     }
+    let pins = Group::new()
+        .title("Pinned")
+        .row(switch_row(view, this, PINS_ON_HOME))
+        .row(choice_row(view, this, PINS_LAYOUT));
     let history = Group::new()
         .title("History")
         .row(switch_row(view, this, HISTORY))
@@ -46,6 +51,7 @@ pub(super) fn page(
     )
     .group(showing)
     .group(history)
+    .group(pins)
 }
 
 /// The number of saved searches, and a button that clears them after asking. Not tied to the

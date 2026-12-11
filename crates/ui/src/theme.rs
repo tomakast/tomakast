@@ -198,6 +198,8 @@ pub(crate) const EDIT_WOBBLE_PERIOD: Duration = Duration::from_millis(300);
 /// Opacity of the search field while the Home edit mode lasts: dimmed, as it
 /// takes no typing then.
 pub(crate) const EDIT_DIM_OPACITY: f32 = 0.4;
+/// A pinned item that is not found, on Home.
+pub(crate) const MISSING_PIN_OPACITY: f32 = 0.5;
 /// Size of the remove badge on a tile in the Home edit mode.
 pub(crate) const EDIT_BADGE_SIZE: f32 = 18.;
 /// Distance of the remove badge from the tile's top and left edges.

@@ -1,8 +1,9 @@
 //! The launcher view: the root search list, with module-owned views pushed
 //! above it on a [`ViewStack`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -14,9 +15,10 @@ use gpui_kit::{
 };
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
-    Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, ItemId, LocalNow,
-    PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinScope, RequestId, SearchMode,
-    SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent,
+    Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, Item, ItemId,
+    ItemKind, LocalNow, PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinEntry,
+    PinScope, RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View,
+    ViewEvent,
 };
 
 use crate::chrome;
@@ -25,7 +27,7 @@ use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
 use crate::pins;
 use crate::preview::{self, PreviewPresenter, PreviewState};
-use crate::root_sections::{RootRow, kind_label, root_rows};
+use crate::root_sections::{RootKey, RootRow, kind_label, pinned_keys, root_rows};
 use crate::shortcut;
 use crate::stack::{Issuer, RequestKind, SharedLedger, StackEntry, Updated, ViewStack};
 use crate::strip::keys::{Focus, Key, Outcome};
@@ -84,6 +86,24 @@ struct RootHit {
     /// A dynamic answer to the previous query, shown until the current
     /// query's answers arrive (see [`LauncherView::search`]).
     held: bool,
+    /// A pin whose item is not indexed now (the file was deleted): drawn dimmed, with only
+    /// Unpin and Move to offer.
+    missing: bool,
+    /// Its place among the pins.
+    pin: Option<usize>,
+}
+
+/// The pin entry of root hit `root`: a missing pin's own entry from the pins, else the one
+/// that would pin its item.
+fn pin_entry(core: &Core, root: &RootHit) -> Option<String> {
+    if !root.missing {
+        return core.pin_entry_of(&root.hit.item);
+    }
+    let home = std::env::home_dir().unwrap_or_default();
+    core.pins()
+        .iter()
+        .find(|e| e.item_id() == root.hit.item.id)
+        .map(|e| e.to_config(&home))
 }
 
 /// A query recalled from the history into the root field by up/down.
@@ -96,6 +116,8 @@ struct Recall {
 
 pub struct LauncherView {
     core: Rc<RefCell<Core>>,
+    /// `[launcher] pins_on_home`, shared with the controller.
+    pins_on_home: Rc<Cell<bool>>,
     ledger: SharedLedger,
     /// This window's number in the ledger.
     window_number: u64,
@@ -183,6 +205,7 @@ impl LauncherView {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         core: Rc<RefCell<Core>>,
+        pins_on_home: Rc<Cell<bool>>,
         ledger: SharedLedger,
         window_number: u64,
         links: Rc<dyn LinkPolicy>,
@@ -211,6 +234,7 @@ impl LauncherView {
         let subscriptions = vec![cx.on_release(|this, cx| this.close_all(cx))];
         let mut view = LauncherView {
             core,
+            pins_on_home,
             ledger,
             window_number,
             links,
@@ -642,27 +666,85 @@ impl LauncherView {
             .map(|hit| RootHit {
                 hit: hit.clone(),
                 held: true,
+                missing: false,
+                pin: None,
             });
         let current = self.snapshot.iter().map(|hit| RootHit {
             hit: hit.clone(),
             held: false,
+            missing: false,
+            pin: None,
         });
         self.hits = held.chain(current).collect();
         self.hits
             .sort_by(|a, b| b.hit.score.total_cmp(&a.hit.score));
+        self.mark_pins();
         let keys: Vec<_> = self
             .hits
             .iter()
-            .map(|h| {
-                (
-                    h.hit.item.kind,
-                    h.hit.item.title.as_str(),
-                    // A dynamic or held answer is not an item with usage.
-                    !h.hit.dynamic && !h.held && h.hit.score > 0.,
-                )
+            .map(|h| RootKey {
+                kind: h.hit.item.kind,
+                title: h.hit.item.title.as_str(),
+                // A dynamic or held answer is not an item with usage.
+                used: !h.hit.dynamic && !h.held && h.hit.score > 0.,
+                pin: h.pin,
             })
             .collect();
-        self.rows = root_rows(&keys, self.query_empty);
+        self.rows = root_rows(&keys, self.query_empty, self.pins_on_home.get());
+    }
+
+    /// Sets the pin place of the hits that are pinned; on the empty query with pins on Home,
+    /// a pin that is not indexed joins them as a missing hit.
+    fn mark_pins(&mut self) {
+        let Ok(core) = self.core.try_borrow() else {
+            return;
+        };
+        let keys = pinned_keys(core.pins(), |id| core.is_indexed(id));
+        let show_missing = self.query_empty && self.pins_on_home.get();
+        for (pin, (id, present)) in keys.into_iter().enumerate() {
+            if present {
+                if let Some(root) = self
+                    .hits
+                    .iter_mut()
+                    .find(|h| !h.held && h.hit.item.id == id)
+                {
+                    root.pin = Some(pin);
+                }
+            } else if show_missing {
+                let Some(entry) = core.pins().iter().find(|e| e.item_id() == id) else {
+                    continue;
+                };
+                let (title, kind) = match entry {
+                    PinEntry::File(path) => (
+                        path.file_name().map_or_else(
+                            || id.fallback_title(),
+                            |n| n.to_string_lossy().into_owned(),
+                        ),
+                        ItemKind::File,
+                    ),
+                    PinEntry::Item(_) => (id.fallback_title(), ItemKind::Command),
+                };
+                self.hits.push(RootHit {
+                    hit: Hit {
+                        item: Arc::new(Item {
+                            id,
+                            title,
+                            subtitle: Some("Not found".to_string()),
+                            keywords: Vec::new(),
+                            icon: None,
+                            kind,
+                            actions: Vec::new(),
+                            source: None,
+                        }),
+                        score: 0.,
+                        dynamic: false,
+                    },
+                    held: false,
+                    missing: true,
+                    pin: Some(pin),
+                });
+            }
+        }
     }
 
     /// Pushes a module-owned view; it takes the focus. A push onto a full stack
@@ -1542,9 +1624,15 @@ impl LauncherView {
     }
 
     fn confirm_root(&mut self, cx: &mut Context<Self>) {
-        let Some(RootHit { hit, held }) = self.hits.get(self.selected) else {
+        let Some(RootHit {
+            hit, held, missing, ..
+        }) = self.hits.get(self.selected)
+        else {
             return;
         };
+        if *missing {
+            return;
+        }
         if *held {
             // The answer to the previous query; the core no longer knows it.
             tracing::debug!("Enter on a held answer ignored");
@@ -1660,7 +1748,7 @@ impl LauncherView {
                 Some((target, actions))
             }
             None => {
-                let RootHit { hit, held } = self.hits.get(self.selected)?;
+                let RootHit { hit, held, .. } = self.hits.get(self.selected)?;
                 (!held).then(|| {
                     (
                         PanelTarget::Root(hit.item.id.clone()),
@@ -1669,7 +1757,12 @@ impl LauncherView {
                 })
             }
         }
-        .filter(|(_, actions)| !actions.is_empty())
+        // A missing pin has no actions of its own, but the launcher's Unpin and Move.
+        .filter(|(target, actions)| {
+            !actions.is_empty()
+                || matches!(target, PanelTarget::Root(id)
+                    if self.hit_of(id).is_some_and(|h| h.missing))
+        })
     }
 
     /// Ctrl+, (Cmd+, on macOS): opens the settings window and hides the launcher, as the
@@ -1878,7 +1971,7 @@ impl LauncherView {
         };
         pins::pin_actions(
             &root.hit.item.actions,
-            core.pin_entry_of(&root.hit.item).as_deref(),
+            pin_entry(&core, root).as_deref(),
             core.pin_position(id),
             core.pins().len(),
             self.hotkeys.borrow().table.of(id).map(|h| &h.hotkey),
@@ -1893,10 +1986,10 @@ impl LauncherView {
                 self.show_error_toast("the core is busy".to_string(), cx);
                 return;
             };
-            let Some(item) = self.hit_of(id).map(|h| &h.hit.item) else {
+            let Some(root) = self.hit_of(id) else {
                 return;
             };
-            let Some(entry) = core.pin_entry_of(item) else {
+            let Some(entry) = pin_entry(&core, root) else {
                 return;
             };
             match action_id {
@@ -2077,13 +2170,15 @@ impl LauncherView {
                             Some(views::section_label(("section", ix).into(), text, &palette))
                         }
                         RootRow::Hit(hit) => {
-                            let item = &this.hits.get(hit)?.hit.item;
+                            let root = this.hits.get(hit)?;
+                            let (item, missing) = (&root.hit.item, root.missing);
                             // Where the item comes from (a plugin's name), else its kind.
                             let source = item
                                 .source
                                 .clone()
                                 .unwrap_or_else(|| kind_label(item.kind).to_string());
                             let kind = Accessory::Text(source);
+                            let accessories: &[Accessory] = if missing { &[] } else { &[kind] };
                             // A plugin's rows share its letter; others show their own.
                             let icon = IconSpec {
                                 icon: item.icon.as_ref(),
@@ -2095,17 +2190,25 @@ impl LauncherView {
                                 .table
                                 .of(&item.id)
                                 .map(|h| hotkeys::chips(ix, h, &palette));
-                            Some(views::row(
+                            let row = views::row(
                                 ("hit", ix).into(),
                                 &item.title,
                                 item.subtitle.as_deref(),
                                 icon,
-                                &[kind],
+                                accessories,
                                 trailing,
                                 // Not while the keyboard is on a tile.
                                 hit == this.selected && this.strip.focus == Focus::List,
                                 &palette,
-                            ))
+                            );
+                            Some(if missing {
+                                div()
+                                    .opacity(theme::MISSING_PIN_OPACITY)
+                                    .child(row)
+                                    .into_any_element()
+                            } else {
+                                row
+                            })
                         }
                     })
                     .collect::<Vec<_>>()
