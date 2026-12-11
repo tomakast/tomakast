@@ -523,3 +523,95 @@ fn list_entries_with_quotes_backslashes_and_non_ascii_are_written_as_toml() {
     let out = edit_list(&out, path, ListEdit::Remove("ünïcödé"), &[]).unwrap();
     assert_eq!(out, "[files]\nexclude = [\n  'C:\\Users\\Zoë\\Games',\n]\n");
 }
+
+fn pins_of(text: &str) -> Vec<String> {
+    Settings::parse(text).unwrap().pins
+}
+
+#[test]
+fn move_keeps_comments() {
+    let text =
+        "pins = [\n  \"apps/a\", # about a\n  \"apps/b\", # about b\n  \"apps/c\" # about c\n]\n";
+    let out = edit_list(
+        text,
+        &["pins"],
+        ListEdit::MoveBefore {
+            entry: "apps/c",
+            anchor: "apps/a",
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(pins_of(&out), ["apps/c", "apps/a", "apps/b"], "{out}");
+    for (entry, comment) in [
+        ("apps/a", "about a"),
+        ("apps/b", "about b"),
+        ("apps/c", "about c"),
+    ] {
+        let line = out.lines().find(|l| l.contains(comment)).unwrap();
+        assert!(line.contains(&format!("\"{entry}\"")), "{out}");
+    }
+    let out = edit_list(
+        &out,
+        &["pins"],
+        ListEdit::MoveAfter {
+            entry: "apps/c",
+            anchor: "apps/b",
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(pins_of(&out), ["apps/a", "apps/b", "apps/c"], "{out}");
+    let line = out.lines().find(|l| l.contains("about c")).unwrap();
+    assert!(line.contains("\"apps/c\""), "{out}");
+}
+
+#[test]
+fn move_on_one_line_and_missing_is_noop() {
+    let text = "pins = [\"apps/a\", \"apps/b\", \"apps/c\"]\n";
+    let out = edit_list(
+        text,
+        &["pins"],
+        ListEdit::MoveAfter {
+            entry: "apps/a",
+            anchor: "apps/c",
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(pins_of(&out), ["apps/b", "apps/c", "apps/a"]);
+    let multi = "# top\npins = [\n  \"apps/a\", # x\n  \"apps/b\",\n]\n";
+    for edit in [
+        ListEdit::MoveBefore {
+            entry: "apps/zz",
+            anchor: "apps/a",
+        },
+        ListEdit::MoveAfter {
+            entry: "apps/a",
+            anchor: "apps/zz",
+        },
+        ListEdit::MoveBefore {
+            entry: "apps/a",
+            anchor: "apps/a",
+        },
+        ListEdit::MoveBefore {
+            entry: "apps/a",
+            anchor: "apps/b",
+        },
+    ] {
+        assert_eq!(edit_list(multi, &["pins"], edit, &[]).unwrap(), multi);
+        assert_eq!(edit_list(text, &["pins"], edit, &[]).unwrap(), text);
+    }
+}
+
+#[test]
+fn pins_added_above_tables() {
+    let text = "[launcher]\nhotkey = \"Alt+Space\"\n\n[hotkeys]\n\"Ctrl+Alt+T\" = \"apps/kitty\"\n";
+    let out = edit_list(text, &["pins"], ListEdit::Add("apps/x"), &[]).unwrap();
+    let (before, after) = (
+        Settings::parse(text).unwrap(),
+        Settings::parse(&out).unwrap(),
+    );
+    assert_eq!(after.pins, ["apps/x"]);
+    assert_eq!(after.hotkeys, before.hotkeys);
+}

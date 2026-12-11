@@ -112,6 +112,10 @@ pub enum ListEdit<'a> {
     Add(&'a str),
     /// Removes every entry of this text.
     Remove(&'a str),
+    /// Moves the first `entry` to just before the first `anchor`.
+    MoveBefore { entry: &'a str, anchor: &'a str },
+    /// Moves the first `entry` to just after the first `anchor`.
+    MoveAfter { entry: &'a str, anchor: &'a str },
 }
 
 /// `text` with `edit` applied to the list of strings at `path`. A list the file holds is
@@ -121,8 +125,9 @@ pub enum ListEdit<'a> {
 /// above it stay. When the file holds no list of strings there (none, or another kind of
 /// value), `default` is the list in effect: the edit applies to it and the result is
 /// written, so removing the last entry writes an empty list rather than the default again.
-/// An edit that changes nothing (adding an entry the list has, removing one it lacks) leaves
-/// `text` as it is. Errors as [`set_key`] does.
+/// A moved entry takes the comment on its line along; the comment lines above stay in place.
+/// An edit that changes nothing (adding an entry the list has, removing one it lacks, moving
+/// a missing entry or one already there) leaves `text` as it is. Errors as [`set_key`] does.
 pub fn edit_list(
     text: &str,
     path: &[&str],
@@ -173,29 +178,104 @@ fn edit_strings<'a>(list: &mut Vec<&'a str>, edit: ListEdit<'a>) -> bool {
             list.retain(|e| *e != entry);
             list.len() != before
         }
+        ListEdit::MoveBefore { .. } | ListEdit::MoveAfter { .. } => {
+            let Some(order) = moved_order(list.len(), |e| list.iter().position(|x| *x == e), edit)
+            else {
+                return false;
+            };
+            *list = order.into_iter().map(|i| list[i]).collect();
+            true
+        }
     }
+}
+
+/// The new order (indices into the old one) after a move edit, `None` when it changes
+/// nothing: an entry or anchor missing, the same one, or the entry already in place.
+fn moved_order(
+    len: usize,
+    find: impl Fn(&str) -> Option<usize>,
+    edit: ListEdit<'_>,
+) -> Option<Vec<usize>> {
+    let (entry, anchor, after) = match edit {
+        ListEdit::MoveBefore { entry, anchor } => (entry, anchor, false),
+        ListEdit::MoveAfter { entry, anchor } => (entry, anchor, true),
+        _ => return None,
+    };
+    let (from, to) = (find(entry)?, find(anchor)?);
+    if from == to {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..len).filter(|&i| i != from).collect();
+    let at = order.iter().position(|&i| i == to)? + usize::from(after);
+    order.insert(at, from);
+    (order.iter().copied().ne(0..len)).then_some(order)
+}
+
+/// Splits decor text at its first line break: what ends the previous entry's line (its
+/// comment), and the rest (comment lines above the next entry, its indent).
+fn split_line(text: &str) -> (String, String) {
+    match text.split_once('\n') {
+        Some((head, rest)) => (head.to_string(), format!("\n{rest}")),
+        None => (String::new(), text.to_string()),
+    }
+}
+
+/// Reorders the entries of a list of several lines: each takes the text after it on its line
+/// (a comment) along, the lines' starts (indent, comment lines above) stay where they are.
+/// Needs the trailing comma [`with_trailing_comma`] gives.
+fn reorder_lines(array: &mut Array, order: &[usize]) {
+    let n = array.len();
+    let values: Vec<Value> = array.iter().cloned().collect();
+    let mut heads = Vec::with_capacity(n);
+    let mut starts = vec![raw_text(values[0].decor().prefix())];
+    for next in values.iter().skip(1).map(|v| raw_text(v.decor().prefix())) {
+        let (head, start) = split_line(&next);
+        heads.push(head);
+        starts.push(start);
+    }
+    let (head, end) = split_line(&raw_text(Some(array.trailing())));
+    heads.push(head);
+    for (slot, &from) in order.iter().enumerate() {
+        let prefix = match slot {
+            0 => starts[0].clone(),
+            _ => format!("{}{}", heads[order[slot - 1]], starts[slot]),
+        };
+        let mut value = values[from].clone();
+        value.decor_mut().set_prefix(prefix);
+        if let Some(target) = array.get_mut(slot) {
+            *target = value;
+        }
+    }
+    array.set_trailing(format!("{}{end}", heads[order[n - 1]]));
 }
 
 /// Applies `edit` to `array` (strings only) in place; `false` when it changes nothing. A list
 /// on one line stays on one line, spaced as the editor spaces it.
 fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
     let has = |array: &Array, entry: &str| array.iter().any(|v| v.as_str() == Some(entry));
-    let entry = match edit {
-        ListEdit::Add(entry) | ListEdit::Remove(entry) => entry,
+    let find = |array: &Array, entry: &str| array.iter().position(|v| v.as_str() == Some(entry));
+    let (ListEdit::Add(entry) | ListEdit::Remove(entry)) = edit else {
+        let Some(order) = moved_order(array.len(), |e| find(array, e), edit) else {
+            return false;
+        };
+        if is_multiline(array) {
+            with_trailing_comma(array);
+            reorder_lines(array, &order);
+        } else {
+            let values: Vec<Value> = array.iter().cloned().collect();
+            array.clear();
+            array.extend(order.into_iter().map(|i| values[i].clone()));
+            array.fmt();
+        }
+        return true;
     };
     if has(array, entry) == matches!(edit, ListEdit::Add(_)) {
         return false;
     }
-    let multiline = array
-        .iter()
-        .flat_map(|v| [v.decor().prefix(), v.decor().suffix()])
-        .chain([Some(array.trailing())])
-        .flatten()
-        .any(|raw| raw.as_str().is_some_and(|s| s.contains('\n')));
-    if !multiline {
+    if !is_multiline(array) {
         match edit {
             ListEdit::Add(entry) => array.push(entry),
-            ListEdit::Remove(entry) => array.retain(|v| v.as_str() != Some(entry)),
+            _ => array.retain(|v| v.as_str() != Some(entry)),
         }
         array.fmt();
         return true;
@@ -203,7 +283,7 @@ fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
     with_trailing_comma(array);
     match edit {
         ListEdit::Add(entry) => add_line(array, entry),
-        ListEdit::Remove(entry) => {
+        _ => {
             let at = |array: &Array| array.iter().position(|v| v.as_str() == Some(entry));
             while let Some(ix) = at(array) {
                 remove_line(array, ix);
@@ -211,6 +291,16 @@ fn edit_array(array: &mut Array, edit: ListEdit<'_>) -> bool {
         }
     }
     true
+}
+
+/// Whether the list spreads over several lines.
+fn is_multiline(array: &Array) -> bool {
+    array
+        .iter()
+        .flat_map(|v| [v.decor().prefix(), v.decor().suffix()])
+        .chain([Some(array.trailing())])
+        .flatten()
+        .any(|raw| raw.as_str().is_some_and(|s| s.contains('\n')))
 }
 
 /// The decor text of `raw`, or none.
