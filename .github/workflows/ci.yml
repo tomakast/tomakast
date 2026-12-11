@@ -39,12 +39,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The .deb files are cached: they are about 8 MB, yet a slow mirror has taken minutes.
+      # ImageOS and ImageVersion are the runner's environment, not the workflow's `env`.
+      - name: Runner image (Linux)
+        id: image
+        if: runner.os == 'Linux'
+        run: echo "key=apt-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Cache system libraries (Linux)
         if: runner.os == 'Linux'
         uses: actions/cache@v4
         with:
           path: ~/apt-archives
-          key: apt-${{ env.ImageOS }}-${{ env.ImageVersion }}
+          key: ${{ steps.image.outputs.key }}
+      # apt leaves a root-only lock and partial/ there, which the cache's tar cannot read.
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -52,6 +58,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-archives" \
             libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
+          sudo rm -rf ~/apt-archives/lock ~/apt-archives/partial
+          sudo chown -R "$USER" ~/apt-archives
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98"
@@ -103,12 +111,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The .deb files are cached: they are about 8 MB, yet a slow mirror has taken minutes.
+      # ImageOS and ImageVersion are the runner's environment, not the workflow's `env`.
+      - name: Runner image (Linux)
+        id: image
+        if: runner.os == 'Linux' && matrix.group != 'plugins'
+        run: echo "key=apt-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Cache system libraries (Linux)
         if: runner.os == 'Linux' && matrix.group != 'plugins'
         uses: actions/cache@v4
         with:
           path: ~/apt-archives
-          key: apt-${{ env.ImageOS }}-${{ env.ImageVersion }}
+          key: ${{ steps.image.outputs.key }}
+      # apt leaves a root-only lock and partial/ there, which the cache's tar cannot read.
       - name: Install system libraries (Linux)
         if: runner.os == 'Linux' && matrix.group != 'plugins'
         run: |
@@ -116,6 +130,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-archives" \
             libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev clang
+          sudo rm -rf ~/apt-archives/lock ~/apt-archives/partial
+          sudo chown -R "$USER" ~/apt-archives
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98"
