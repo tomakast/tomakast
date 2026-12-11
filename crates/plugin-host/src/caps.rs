@@ -865,6 +865,8 @@ mod tests {
             detail_fields: Vec::new(),
             aspect: None,
             actions: vec![],
+            pinned: false,
+            missing: false,
         }
     }
 

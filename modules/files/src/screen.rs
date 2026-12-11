@@ -31,6 +31,13 @@ pub const SHOW_LIST: &str = "show-list";
 pub const SHOW_GRID: &str = "show-grid";
 pub const SHOW_ROWS: &str = "show-rows";
 pub const SHOW_COLUMNS: &str = "show-columns";
+/// The subtitle of a pin whose file is gone.
+pub(crate) const NOT_FOUND: &str = "Not found";
+/// The List sections, while a pin is shown: the pins, then the recent files (a blank field) or
+/// the files found.
+const PINNED: &str = "Pinned";
+const RECENT: &str = "Recent";
+const FILES: &str = "Files";
 
 /// The filter bar's buttons, in their order: `mod+1` … `mod+5`.
 pub(crate) const WHERE: &str = "filter-where";
@@ -602,7 +609,8 @@ pub(crate) struct Shown {
     pub accessory: String,
 }
 
-pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
+/// The row of `shown` in `layout`, with the pin mark when `pinned`.
+pub(crate) fn row(shown: Shown, layout: Layout, pinned: bool) -> ListRow {
     ListRow {
         id: shown.id,
         section: None,
@@ -619,6 +627,21 @@ pub(crate) fn row(shown: Shown, layout: Layout) -> ListRow {
         detail_fields: Vec::new(),
         aspect: shown.aspect,
         actions: row_actions(layout, shown.actions),
+        pinned,
+        missing: false,
+    }
+}
+
+/// Sections the screen's `rows`, of which the first `pins` are pins, in List: "Pinned" over
+/// the pins, the rest under "Recent" for a `blank` field and "Files" for a query. None
+/// without a pin shown, and none in the other layouts.
+pub(crate) fn sections(rows: &mut [ListRow], pins: usize, blank: bool, layout: Layout) {
+    if pins == 0 || layout != Layout::List {
+        return;
+    }
+    let rest = if blank { RECENT } else { FILES };
+    for (ix, row) in rows.iter_mut().enumerate() {
+        row.section = Some(if ix < pins { PINNED } else { rest }.to_string());
     }
 }
 

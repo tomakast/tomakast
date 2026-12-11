@@ -1798,6 +1798,10 @@ impl LauncherView {
         let Some(entry) = self.stack.get(instance) else {
             return;
         };
+        // A pin whose file is gone: its actions are only the pin's own, none of them Enter's.
+        if selects_missing(entry) {
+            return;
+        }
         let Some((row_id, actions)) = selected_target(entry) else {
             return;
         };
@@ -2315,11 +2319,13 @@ impl LauncherView {
                             .children(tiles.filter_map(|&hit| {
                                 let root = this.hits.get(hit)?;
                                 let item = &root.hit.item;
+                                // The section says they are pinned: no mark.
                                 let tile = views::grid::tile(
                                     hit,
                                     item.icon.as_ref(),
                                     &item.title,
                                     None,
+                                    false,
                                     on_list && hit == this.selected,
                                     growth.progress(hit),
                                     &palette,
@@ -2520,6 +2526,16 @@ fn selected_target(entry: &StackEntry) -> Option<(&str, &[Action])> {
     }
 }
 
+/// Whether the selection of `entry` is a list row of a pin whose file is gone.
+fn selects_missing(entry: &StackEntry) -> bool {
+    match (&entry.view, &entry.state) {
+        (View::List(view), ViewState::List(state)) => {
+            state.selected_row(view).is_some_and(|row| row.missing)
+        }
+        _ => false,
+    }
+}
+
 fn view_title(view: &View) -> &str {
     match view {
         View::List(v) => &v.title,
@@ -2561,8 +2577,10 @@ impl Render for LauncherView {
         // without actions of its own has the launcher's "Add to Home" or
         // "Edit Home". The Home edit mode has a footer of its own.
         let mut has_panel = selection.is_some();
+        // Enter does nothing on a missing pin: no hint either.
         let mut primary = selection
             .as_ref()
+            .filter(|_| !self.stack.top().is_some_and(selects_missing))
             .and_then(|(_, actions)| actions.first().map(|a| a.title.clone()));
         // A pad: its first action runs on Ctrl+Enter (Cmd+Enter), and Ctrl+K has them all.
         let mut primary_keys = Vec::new();

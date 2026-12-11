@@ -317,6 +317,16 @@ impl Scope {
         self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
+    /// Whether `path` lies in the scope, tested by its path: for a path outside a search, a
+    /// pinned file.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        let under = |ps: &[PathBuf]| ps.iter().any(|p| path.starts_with(p));
+        !self.nothing
+            && (self.prefixes.is_empty() || under(&self.prefixes))
+            && !under(&self.exclude)
+            && self.top.as_deref() != Some(path)
+    }
+
     /// Where each folder of `index` lies, worked out once per search: an entry is then tested
     /// by its folder's id, with no path built.
     fn resolve(&self, index: &FileIndex) -> InScope {

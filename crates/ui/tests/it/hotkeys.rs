@@ -92,6 +92,8 @@ fn push_sub() -> anyhow::Result<Vec<Effect>> {
             detail_fields: Vec::new(),
             aspect: None,
             actions: vec![action("pick", "Pick")],
+            pinned: false,
+            missing: false,
         }],
         show_detail: false,
         layout: tomakast_core::ListLayout::Rows,

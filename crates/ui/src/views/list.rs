@@ -444,7 +444,7 @@ impl ListState {
             }
             Line::Row(visible_ix) => {
                 let row = view.rows.get(*self.visible.get(*visible_ix)?)?;
-                Some(views::row(
+                let element = views::row(
                     ("row", ix).into(),
                     &row.title,
                     row.subtitle.as_deref(),
@@ -453,10 +453,18 @@ impl ListState {
                         monogram: &row.title,
                     },
                     &row.accessories,
-                    None,
+                    row.pinned.then(|| views::pin_glyph(palette)),
                     *visible_ix == self.selected,
                     palette,
-                ))
+                );
+                // Dimmed as a missing pin on Home is.
+                Some(match row.missing {
+                    true => div()
+                        .opacity(theme::MISSING_PIN_OPACITY)
+                        .child(element)
+                        .into_any_element(),
+                    false => element,
+                })
             }
         }
     }
@@ -488,15 +496,26 @@ fn render_grid(
                 .children(rows.iter().enumerate().filter_map(|(col, &row_ix)| {
                     let row = view.rows.get(row_ix)?;
                     let ix = tile_row * columns + col;
-                    Some(views::grid::tile(
+                    let tile = views::grid::tile(
                         ix,
                         row.icon.as_ref(),
                         &row.title,
                         row.aspect,
+                        row.pinned,
                         ix == state.selected,
                         growth.progress(ix),
                         palette,
-                    ))
+                    );
+                    // In a box that takes the tile's share of the line, as the tile itself does.
+                    Some(match row.missing {
+                        true => div()
+                            .flex_1()
+                            .min_w_0()
+                            .opacity(theme::MISSING_PIN_OPACITY)
+                            .child(tile)
+                            .into_any_element(),
+                        false => tile,
+                    })
                 }))
                 // The last row is padded, so its tiles are as wide as the others.
                 .children((rows.len()..columns).map(|_| views::grid::filler()))

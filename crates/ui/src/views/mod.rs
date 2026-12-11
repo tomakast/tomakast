@@ -291,6 +291,10 @@ pub(crate) fn detail_fields(
 const IN_CLOUD_LABEL: &str = "Not downloaded";
 /// The bundled (Lucide) glyph of the cloud mark.
 const CLOUD_GLYPH: &str = "icons/cloud.svg";
+/// What the pin mark of a pinned row reads as.
+const PINNED_LABEL: &str = "Pinned";
+/// The bundled (Lucide) glyph of the pin mark.
+const PIN_GLYPH: &str = "icons/pin.svg";
 
 /// The colour a bundled (monochrome) glyph is drawn in: the theme's text colour, so it is dark
 /// on the light theme and light on the dark one.
@@ -478,33 +482,68 @@ fn cloud_layers() -> Vec<(f32, f32, Hsla)> {
 /// The cloud mark of a file not downloaded, `size` square, at its parent's bottom-right
 /// corner (the parent is `relative`): [`cloud_layers`].
 pub(crate) fn cloud_mark(size: f32) -> AnyElement {
-    let glyph = size * theme::GLYPH_FRACTION;
-    let inset = (size - glyph) / 2.;
+    corner_mark(CLOUD_GLYPH, "in-cloud", IN_CLOUD_LABEL, size)
+        .right_0()
+        .bottom_0()
+        .into_any_element()
+}
+
+/// The pin mark of a pinned tile, `size` square, at its parent's top-left corner (the parent
+/// is `relative`), drawn as the cloud mark is: the cloud mark has the other corner.
+pub(crate) fn pin_mark(size: f32) -> AnyElement {
+    corner_mark(PIN_GLYPH, "pinned", PINNED_LABEL, size)
+        .left_0()
+        .top_0()
+        .into_any_element()
+}
+
+/// The pin mark of a pinned row, at its end: the glyph in the muted colour, as large as the
+/// accessory text.
+pub(crate) fn pin_glyph(palette: &Palette) -> AnyElement {
+    svg()
+        .path(PIN_GLYPH)
+        .id("pinned")
+        .role(Role::Image)
+        .aria_label(PINNED_LABEL)
+        .test_support()
+        .flex_none()
+        .size(theme::text(theme::ACCESSORY_TEXT_SIZE))
+        .text_color(palette.muted)
+        .into_any_element()
+}
+
+/// `glyph` as a mark over a picture, `size` square and absolutely placed (the caller puts it
+/// in a corner), labelled `label`: the white glyph over its halo, [`cloud_layers`].
+fn corner_mark(
+    glyph: &'static str,
+    id: &'static str,
+    label: &'static str,
+    size: f32,
+) -> impl gpui_kit::IntoElement + gpui_kit::Styled {
+    let side = size * theme::GLYPH_FRACTION;
+    let inset = (size - side) / 2.;
     let layers = cloud_layers()
         .into_iter()
         .enumerate()
         .map(|(ix, (dx, dy, color))| {
             svg()
-                .path(CLOUD_GLYPH)
+                .path(glyph)
                 .absolute()
                 .left(px(inset + dx))
                 .top(px(inset + dy))
-                .size(px(glyph))
+                .size(px(side))
                 .text_color(color)
-                .id(("in-cloud-glyph", ix))
+                .id((id, ix))
                 .test_support()
         });
     div()
-        .id("in-cloud")
+        .id(id)
         .role(Role::Image)
-        .aria_label(IN_CLOUD_LABEL)
+        .aria_label(label)
         .test_support()
         .absolute()
-        .right_0()
-        .bottom_0()
         .size(px(size))
         .children(layers)
-        .into_any_element()
 }
 
 /// A monogram, `size` square: `letter` in the muted text colour on a neutral

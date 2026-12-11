@@ -103,11 +103,14 @@ impl GridState {
 /// as a grid, whose thumbnails have an `aspect`. The selected tile's image is drawn
 /// [`theme::SELECTED_TILE_SCALE`] times larger about its centre, over the tile's padding, so
 /// nothing else moves (`progress`: 0 at rest .. 1 grown); a thumbnail's has a shadow too.
+/// A `pinned` tile has the pin mark on its image's top-left corner.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tile(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
     aspect: Option<f32>,
+    pinned: bool,
     selected: bool,
     progress: f32,
     palette: &Palette,
@@ -117,7 +120,12 @@ pub(crate) fn tile(
         .relative()
         .flex_none()
         .size(px(theme::IMAGE_SIZE))
-        .child(picture);
+        .child(picture)
+        .when(pinned, |image| {
+            image.child(views::pin_mark(
+                theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
+            ))
+        });
     div()
         .id(("tile", ix))
         .role(Role::ListItem)
@@ -260,6 +268,7 @@ pub(crate) fn render(
                     t.image.as_ref(),
                     &t.caption,
                     None,
+                    false,
                     ix == selected,
                     growth.progress(ix),
                     &palette,

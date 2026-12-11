@@ -641,6 +641,8 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
             action("copy", "Copy", Some("ctrl+shift+c")),
             action("bad", "Bad", Some("ctrl+k")),
         ],
+        pinned: false,
+        missing: false,
     };
     Ok(vec![Effect::PushView(View::List(ListView {
         filters: Vec::new(),

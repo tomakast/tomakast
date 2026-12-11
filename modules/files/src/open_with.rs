@@ -75,6 +75,8 @@ pub fn rows(found: &[(Item, AppEntry)]) -> Vec<ListRow> {
                 title: "Open".to_string(),
                 shortcut: None,
             }],
+            pinned: false,
+            missing: false,
         })
         .collect()
 }

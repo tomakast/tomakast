@@ -39,8 +39,9 @@ use tomakast_core::{
     modified_label, resolve_pin_path,
 };
 
-use crate::filter::{Clock, DateField, Filters, SortKey, Where};
-use crate::index::FileIndex;
+use crate::filter::{Admit, Clock, DateField, Filters, SortKey, Where, Words};
+use crate::index::{EntryView, FileIndex, Meta};
+use crate::kinds::{FileKind, kind_of_name};
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
@@ -670,7 +671,8 @@ impl FilesModule {
 
     /// Reads the pins as the config file last had them, and publishes the command and an item
     /// per file pin that exists now, when that differs from what was published. The open
-    /// screen is sent again when the pins changed: its rows offer Pin or Unpin.
+    /// screen is sent again when either changed: its rows offer Pin or Unpin, and show a pin
+    /// whose file is gone.
     fn publish_pins(&mut self) -> Vec<Effect> {
         self.pins_changed.served();
         let read = self
@@ -716,11 +718,14 @@ impl FilesModule {
             });
             items.push(self.path_item(path, &name, meta.is_dir(), cloud, &places));
         }
-        if items != self.published {
+        // A pin's file gone or back changes the items alone: its screen row is then shown
+        // missing, or no longer.
+        let republished = items != self.published;
+        if republished {
             (self.publish)(items.clone());
             self.published = items;
         }
-        if changed && self.screen.is_some() {
+        if (changed || republished) && self.screen.is_some() {
             vec![Effect::UpdateView(self.screen_view())]
         } else {
             Vec::new()
@@ -1071,6 +1076,8 @@ impl FilesModule {
                 })
                 .collect::<Vec<(PathBuf, OsString, EntryInfo)>>()
         };
+        // Where a pin must lie, tested by its path: it is not searched for.
+        let pin_scope = live.read(|index| Scope::of(&filters.where_, index.cloud(), home));
         let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
         let (places, hits) = match walk {
             // A folder the index does not hold: its own index, all of it (an empty scope builds
@@ -1112,50 +1119,164 @@ impl FilesModule {
             _ => RowEnd::Date(DateField::Modified),
         };
         let layout = self.state.layout;
-        hits.into_iter()
-            .map(|(path, name, info)| {
-                let EntryInfo {
-                    is_dir,
-                    mtime,
-                    cloud,
-                    size,
-                    created,
-                } = info;
-                let dataless = self.is_dataless(&path, cloud);
+        // The pins first, in pin order, as the field and the filters keep them; then the rest.
+        let pins = self.screen_pins(query, filters, &pin_scope, &clock);
+        let shown_pins = pins.len();
+        let pin_ids: HashSet<ItemId> = pins.iter().map(|(path, _)| item_id(path)).collect();
+        let rest = hits
+            .into_iter()
+            .filter(|(path, _, _)| !pin_ids.contains(&item_id(path)))
+            .map(|(path, name, info)| (path, Some((name, info))));
+        let mut rows: Vec<ListRow> = pins
+            .into_iter()
+            .chain(rest)
+            .map(|(path, found)| {
                 let id = item_id(&path);
-                // A package shows as a file, with its thumbnail; not one that is not
-                // downloaded, which asking might download.
-                let thumbed = layout != Layout::List
-                    && shown_as_file(&path, is_dir, dataless)
-                    && !(is_dir && dataless);
-                let thumb = thumbed.then(|| self.thumbnail(&path, mtime)).flatten();
-                let (icon, aspect) = match thumb {
-                    Some(thumb) => {
-                        let aspect = thumbs::png_aspect(&thumb);
-                        (Icon::File(thumb), aspect)
+                let pinned = self.pinned.iter().any(|(p, _)| *p == id);
+                let row = match found {
+                    Some((name, info)) => {
+                        let shown = self.shown(&path, &name, info, shows, now, &places);
+                        screen::row(shown, layout, pinned)
                     }
-                    None => (self.icon_of(&path, &name, is_dir, dataless), None),
-                };
-                let shown = Shown {
-                    id: local_part(&id).to_string(),
-                    actions: self.actions_of(&path),
-                    title: display_name(&name),
-                    subtitle: places.shown_parent(&path),
-                    icon: in_cloud(icon, dataless),
-                    aspect,
-                    accessory: match shows {
-                        RowEnd::Size => screen::size_label(size),
-                        RowEnd::Date(DateField::Modified) => {
-                            modified_label(mtime, now, &chrono::Local)
-                        }
-                        RowEnd::Date(DateField::Created) => created
-                            .map_or(String::new(), |t| modified_label(t, now, &chrono::Local)),
-                    },
+                    None => self.missing_row(&path, layout),
                 };
                 self.handed.remember(id, path);
-                screen::row(shown, layout)
+                row
+            })
+            .collect();
+        screen::sections(&mut rows, shown_pins, query.trim().is_empty(), layout);
+        rows
+    }
+
+    /// The pins the screen shows for `query` and `filters`, in pin order: those whose name
+    /// matches the field strictly (any, when it is blank) and that pass the filters, `scope`
+    /// for Where, as the disk says now; with the field blank and no filter set, the pins whose
+    /// file is gone too (with no entry).
+    fn screen_pins(
+        &self,
+        query: &str,
+        filters: &Filters,
+        scope: &Scope,
+        clock: &Clock,
+    ) -> Vec<(PathBuf, Option<(OsString, EntryInfo)>)> {
+        let blank = query.trim().is_empty();
+        let words = Words::new(query, false);
+        self.pinned
+            .iter()
+            .filter_map(|(_, path)| {
+                // Not `metadata`: the pin of a link is the link.
+                let Ok(meta) = std::fs::symlink_metadata(path) else {
+                    return (blank && !filters.any_filter()).then(|| (path.clone(), None));
+                };
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+                if !blank && !filter::strict_match(&words, &name.to_string_lossy()) {
+                    return None;
+                }
+                if !scope.holds(path) {
+                    return None;
+                }
+                let meta = Meta::of(&meta);
+                let view = EntryView {
+                    name: &name,
+                    is_dir: meta.is_dir,
+                    mtime: meta.mtime,
+                    size: meta.size,
+                    created: meta.created,
+                    kind: if meta.is_dir {
+                        FileKind::Folder
+                    } else {
+                        kind_of_name(&name)
+                    },
+                    depth: 0,
+                    cloud: meta.cloud,
+                };
+                let admitted = match filter::admits(filters, &view, clock) {
+                    Admit::No => false,
+                    Admit::Yes => true,
+                    Admit::IfPackage(want) => shown_as_file(path, true, meta.cloud) == want,
+                };
+                let info = EntryInfo {
+                    is_dir: meta.is_dir,
+                    mtime: meta.mtime,
+                    cloud: meta.cloud,
+                    size: meta.size,
+                    created: meta.created,
+                };
+                admitted.then(|| (path.clone(), Some((name, info))))
             })
             .collect()
+    }
+
+    /// What the screen's row of the file or folder at `path`, named `name`, shows: its
+    /// accessory as `shows` says, its dates read at `now`.
+    fn shown(
+        &mut self,
+        path: &Path,
+        name: &OsStr,
+        info: EntryInfo,
+        shows: RowEnd,
+        now: i64,
+        places: &Places,
+    ) -> Shown {
+        let EntryInfo {
+            is_dir,
+            mtime,
+            cloud,
+            size,
+            created,
+        } = info;
+        let layout = self.state.layout;
+        let dataless = self.is_dataless(path, cloud);
+        // A package shows as a file, with its thumbnail; not one that is not downloaded,
+        // which asking might download.
+        let thumbed = layout != Layout::List
+            && shown_as_file(path, is_dir, dataless)
+            && !(is_dir && dataless);
+        let thumb = thumbed.then(|| self.thumbnail(path, mtime)).flatten();
+        let (icon, aspect) = match thumb {
+            Some(thumb) => {
+                let aspect = thumbs::png_aspect(&thumb);
+                (Icon::File(thumb), aspect)
+            }
+            None => (self.icon_of(path, name, is_dir, dataless), None),
+        };
+        Shown {
+            id: local_part(&item_id(path)).to_string(),
+            actions: self.actions_of(path),
+            title: display_name(name),
+            subtitle: places.shown_parent(path),
+            icon: in_cloud(icon, dataless),
+            aspect,
+            accessory: match shows {
+                RowEnd::Size => screen::size_label(size),
+                RowEnd::Date(DateField::Modified) => modified_label(mtime, now, &chrono::Local),
+                RowEnd::Date(DateField::Created) => {
+                    created.map_or(String::new(), |t| modified_label(t, now, &chrono::Local))
+                }
+            },
+        }
+    }
+
+    /// The screen's row of a pin whose file at `path` is gone: dimmed, "Not found", its type's
+    /// icon by its name (the disk is not asked), and of the path's actions only Unpin and the
+    /// moves.
+    fn missing_row(&mut self, path: &Path, layout: Layout) -> ListRow {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let mut actions = path_actions(true);
+        actions.retain(|a| is_pin_action(&a.id));
+        let shown = Shown {
+            id: local_part(&item_id(path)).to_string(),
+            actions,
+            title: display_name(name),
+            subtitle: screen::NOT_FOUND.to_string(),
+            icon: self.icon_of(path, name, false, true),
+            aspect: None,
+            accessory: String::new(),
+        };
+        ListRow {
+            missing: true,
+            ..screen::row(shown, layout, true)
+        }
     }
 
     /// The cached thumbnail of the file at `path`. Without one, or with one smaller than
@@ -3309,6 +3430,136 @@ mod tests {
             // Another key starts unreversed.
             let name = module.pick(screen::SORT, "sort:name");
             assert_eq!(row_ids(&name), [local(&new), local(&old)]);
+        }
+
+        // Pins on the screen.
+
+        #[test]
+        fn pins_lead_screen() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let c = env.touch("c.txt");
+            let d = env.touch("d.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/a.txt"], &a);
+            wait_for("every file", || {
+                [&b, &c, &d].iter().all(|p| module.indexed(p))
+            });
+            module.push_screen();
+            let shown = module.pick(screen::SORT, "sort:name");
+            let ids = row_ids(&shown);
+            assert_eq!(ids[..2], [local(&b), local(&a)], "{ids:?}");
+            // The sort orders the rows below the pins, which are not among them.
+            let rest = &shown.rows[2..];
+            assert!(rest.iter().any(|r| r.id == local(&c)), "{ids:?}");
+            let titles: Vec<&str> = rest.iter().map(|r| r.title.as_str()).collect();
+            assert!(titles.is_sorted(), "{titles:?}");
+            assert!(!rest.iter().any(|r| r.id == local(&a) || r.id == local(&b)));
+        }
+
+        #[test]
+        fn query_filters_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let first = env.touch("0a.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/a.txt"], &a);
+            wait_for("every file", || {
+                module.indexed(&b) && module.indexed(&first)
+            });
+            module.push_screen();
+            module.pick(screen::SORT, "sort:name");
+            // `0a.txt` sorts first, but the pin that matches leads; the one that does not goes.
+            assert_eq!(row_ids(&module.type_in(1, "a")), [local(&a), local(&first)]);
+        }
+
+        #[test]
+        fn kind_filter_applies_to_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let pinned = env.home.join("zdir");
+            let other = env.home.join("adir");
+            fs::create_dir_all(&pinned).unwrap();
+            fs::create_dir_all(&other).unwrap();
+            let mut module = start_pinned(&env, &["file:~/a.txt", "file:~/zdir"], &a);
+            wait_for("both folders", || {
+                module.indexed(&pinned) && module.indexed(&other)
+            });
+            module.push_screen();
+            module.pick(screen::SORT, "sort:name");
+            let folders = module.pick(screen::KIND, "kind:folder");
+            let ids = row_ids(&folders);
+            assert_eq!(ids[0], local(&pinned), "{ids:?}");
+            assert!(ids.contains(&local(&other).as_str()), "{ids:?}");
+            assert!(!ids.contains(&local(&a).as_str()), "{ids:?}");
+        }
+
+        #[test]
+        fn sections_only_with_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let mut module = env.start(&a);
+            let pushed = module.push_screen();
+            assert!(!pushed.rows.is_empty());
+            assert!(pushed.rows.iter().all(|r| r.section.is_none()));
+            assert!(
+                module
+                    .type_in(1, "a")
+                    .rows
+                    .iter()
+                    .all(|r| r.section.is_none())
+            );
+
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+            wait_for("both files", || module.indexed(&b));
+            let pushed = module.push_screen();
+            assert!(pushed.rows.len() > 1);
+            assert!(pushed.rows.iter().all(|r| r.section.is_some()));
+            // The other layouts have none.
+            let effects = module.choose(&local(&a), TOGGLE).unwrap();
+            assert!(list(&effects[0]).rows.iter().all(|r| r.section.is_none()));
+        }
+
+        #[test]
+        fn missing_pin_only_on_the_empty_field() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let gone = env.home.join("gone.txt");
+            let mut module = start_pinned(&env, &["file:~/gone.txt"], &a);
+            let pushed = module.push_screen();
+            let row = &pushed.rows[0];
+            assert_eq!(row.id, local(&gone));
+            assert!(row.missing);
+            // Nothing to open: Enter does nothing, and it can still be unpinned.
+            let actions: Vec<&str> = row.actions.iter().map(|a| a.id.as_str()).collect();
+            assert!(!actions.contains(&"open"), "{actions:?}");
+            assert_eq!(
+                module.choose(&row.id, UNPIN_ACTION).unwrap(),
+                [Effect::Pin(PinEdit::Unpin("file:~/gone.txt".to_string()))]
+            );
+            // A query or a filter hides it.
+            let typed = module.type_in(1, "g");
+            assert!(!row_ids(&typed).contains(&local(&gone).as_str()));
+            module.type_in(2, "");
+            let filtered = module.pick(screen::KIND, "kind:text");
+            assert!(!row_ids(&filtered).contains(&local(&gone).as_str()));
+        }
+
+        #[test]
+        fn a_pin_deleted_under_the_open_screen_shows_missing() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+            assert!(!module.push_screen().rows[0].missing);
+            fs::remove_file(&a).unwrap();
+            // The republish a watcher batch with the file asks for.
+            let effects = module.on_wake(PINS).unwrap();
+            let row = &list(&effects[0]).rows[0];
+            assert_eq!(row.id, local(&a));
+            assert!(row.missing);
         }
 
         #[test]

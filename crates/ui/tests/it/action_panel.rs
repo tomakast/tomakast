@@ -79,10 +79,26 @@ fn row(id: &str, title: &str) -> ListRow {
         detail_fields: Vec::new(),
         aspect: None,
         actions: vec![action("pick", "Pick"), action("drop", "Drop")],
+        pinned: false,
+        missing: false,
     }
 }
 
 fn push_sub() -> anyhow::Result<Vec<Effect>> {
+    sub(vec![row("alpha", "Alpha"), row("beta", "Beta")])
+}
+
+/// The sub list, its first row a pin whose file is gone.
+fn push_sub_missing_first() -> anyhow::Result<Vec<Effect>> {
+    let gone = ListRow {
+        pinned: true,
+        missing: true,
+        ..row("alpha", "Alpha")
+    };
+    sub(vec![gone, row("beta", "Beta")])
+}
+
+fn sub(rows: Vec<ListRow>) -> anyhow::Result<Vec<Effect>> {
     Ok(vec![Effect::PushView(View::List(ListView {
         filters: Vec::new(),
         id: ViewId("fake/sub".into()),
@@ -91,7 +107,7 @@ fn push_sub() -> anyhow::Result<Vec<Effect>> {
         search: SearchMode::CoreFilter,
         query: String::new(),
         revision: 0,
-        rows: vec![row("alpha", "Alpha"), row("beta", "Beta")],
+        rows,
         show_detail: false,
         layout: tomakast_core::ListLayout::Rows,
         footer_action: None,
@@ -331,6 +347,32 @@ fn toggle_closes_the_panel(cx: &mut TestAppContext) {
     press(cx, TOGGLE);
 
     assert!(!panel_open(cx));
+}
+
+/// Enter runs nothing on a missing pin: its first action is Unpin, which is not Enter's.
+#[gpui_kit::test]
+fn enter_on_a_missing_pin_does_nothing(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), push_sub_missing_first).with_view_events(nothing);
+    let events = module.view_events.clone();
+    let core = setup(cx, module);
+    press(cx, "enter");
+    deliver(cx, &core);
+
+    press(cx, "enter");
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        [(
+            ViewId("fake/sub".into()),
+            ViewEvent::ActionChosen {
+                row_id: "beta".into(),
+                action_id: "pick".into()
+            }
+        )]
+    );
 }
 
 #[gpui_kit::test]
