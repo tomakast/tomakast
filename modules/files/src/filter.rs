@@ -908,11 +908,15 @@ mod tests {
 
     #[test]
     fn strict_match_is_not_exponential() {
-        let name = vec!["a"; 100].join("_");
-        let words = Words::new("aaaaaaaaaaaaaaaab", false);
-        let t = std::time::Instant::now();
-        assert!(!strict_match(&words, &name));
-        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+        // Tried every way, 16 of the 100 parts make C(100, 16) orders: it would never end.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let name = vec!["a"; 100].join("_");
+            let words = Words::new("aaaaaaaaaaaaaaaab", false);
+            let _ = tx.send(strict_match(&words, &name));
+        });
+        let matched = rx.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(matched, Ok(false));
     }
 
     #[test]

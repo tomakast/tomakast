@@ -1507,28 +1507,57 @@ mod tests {
         assert!(!paths(&idx).contains(&other));
     }
 
+    /// An upsert reads the one path, never its folder again, and costs no more in a folder of
+    /// 20 000 files than in one of a single file. Timed against itself: each upsert in the
+    /// big folder is paired with one in the small folder, so a busy machine slows both alike.
     #[test]
     fn upsert_many_in_one_folder_is_fast() {
+        const MANY: usize = 20_000;
+        const ADDED: usize = 200;
         let tmp = crate::tempdir();
-        let dir = tmp.path().join("big");
-        fs::create_dir_all(&dir).unwrap();
-        for i in 0..20_000 {
-            fs::write(dir.join(format!("f{i}.dat")), b"").unwrap();
-        }
+        let (small, big) = (tmp.path().join("small"), tmp.path().join("big"));
+        touch(&small.join("a.txt"));
+        touch(&big.join("a.txt"));
         let rules = rules_for(tmp.path(), &[], false);
         let mut idx = FileIndex::walk(&rules);
-        assert_eq!(idx.len(), 20_002);
-        let new: Vec<PathBuf> = (0..2_000).map(|i| dir.join(format!("n{i}.dat"))).collect();
-        for p in &new {
-            fs::write(p, b"").unwrap();
+        // As far as the index knows, `big` holds 20 000 files more.
+        let file = Meta {
+            is_dir: false,
+            mtime: 1,
+            size: 0,
+            created: None,
+            cloud: false,
+        };
+        let many: Vec<Found> = (0..MANY)
+            .map(|i| (big.join(format!("f{i}.dat")), file))
+            .collect();
+        idx.insert_found(&many);
+        let before = idx.len();
+        // Made after the walk and never upserted: a re-read of the folder would find it.
+        let unseen = big.join("unseen.txt");
+        touch(&unseen);
+
+        let (mut in_small, mut in_big) = (Vec::new(), Vec::new());
+        for i in 0..ADDED {
+            for (dir, took) in [(&small, &mut in_small), (&big, &mut in_big)] {
+                let new = dir.join(format!("n{i}.dat"));
+                fs::write(&new, b"").unwrap();
+                let started = std::time::Instant::now();
+                idx.upsert(&new, &rules);
+                took.push(started.elapsed());
+            }
         }
-        let started = std::time::Instant::now();
-        for p in &new {
-            idx.upsert(p, &rules);
-        }
-        let took = started.elapsed();
-        assert_eq!(idx.len(), 22_002);
-        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        assert_eq!(idx.len(), before + 2 * ADDED);
+        assert!(idx.id_of(&unseen).is_none());
+        let median = |took: &mut Vec<std::time::Duration>| {
+            took.sort_unstable();
+            took[took.len() / 2]
+        };
+        let (small, big) = (median(&mut in_small), median(&mut in_big));
+        assert!(
+            big < small * 3,
+            "an upsert took {big:?} in the big folder, {small:?} in the small one"
+        );
     }
 
     #[test]

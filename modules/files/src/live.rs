@@ -63,6 +63,10 @@ pub(crate) struct Options {
     pub poll_every: Duration,
     /// A batch of watcher events is applied once none has come for this long.
     pub debounce: Duration,
+    /// See `READERS_TURN`.
+    pub readers_turn: Duration,
+    /// Follow changes of the config file (tests that never change it turn it off).
+    pub watch_config: bool,
     /// Builds a fresh index (a test may hold it back to look at the old one meanwhile).
     pub walk: Box<dyn Fn(&Rules) -> FileIndex + Send>,
     /// Called once, on the thread, right after the first index is in place: the snapshot
@@ -73,6 +77,9 @@ pub(crate) struct Options {
     /// Pretends the system has watches for only this many folders.
     #[cfg(test)]
     pub fake_watch_limit: Option<usize>,
+    /// Called with each chunk's number of a large insert while it holds the write lock.
+    #[cfg(test)]
+    pub in_chunk: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 impl Default for Options {
@@ -83,11 +90,15 @@ impl Default for Options {
             rewalk_every: Duration::from_secs(30 * 60),
             poll_every: Duration::from_secs(30 * 60),
             debounce: Duration::from_millis(200),
+            readers_turn: READERS_TURN,
+            watch_config: true,
             walk: Box::new(FileIndex::walk),
             on_first_walk: None,
             snapshot: None,
             #[cfg(test)]
             fake_watch_limit: None,
+            #[cfg(test)]
+            in_chunk: None,
         }
     }
 }
@@ -186,8 +197,11 @@ impl Live {
         opts: Options,
         on_settings: impl Fn(&FilesSettings) + Send + 'static,
     ) -> Live {
+        // A run with no watch at all asks nothing of fseventsd.
         #[cfg(all(test, target_os = "macos"))]
-        fsevents_gate::enter();
+        if opts.watch_config || opts.watch_cap > 0 {
+            fsevents_gate::enter();
+        }
         let index = Arc::new(RwLock::new(FileIndex::default()));
         let ready = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -391,7 +405,10 @@ impl Worker {
         // download an iCloud file.
         forbid_downloads_on_this_thread();
         // Watched before it is read, so no change in between is missed.
-        let _config_watch = watch_config(&self.config_file, self.tx.clone());
+        let _config_watch = self
+            .opts
+            .watch_config
+            .then(|| watch_config(&self.config_file, self.tx.clone()));
         let (settings, err) = Settings::load_or_default(&self.config_file);
         if let Some(err) = err {
             tracing::warn!("files: using the default coverage, the config is unreadable: {err:#}");
@@ -702,9 +719,11 @@ impl Worker {
                     self.write().remove(path);
                 }
                 Upsert::Insert(found) => {
-                    for chunk in found.chunks(INSERT_CHUNK) {
+                    for (n, chunk) in found.chunks(INSERT_CHUNK).enumerate() {
                         self.let_readers_in();
-                        self.write().insert_found(chunk);
+                        let mut index = self.write();
+                        self.in_chunk(n);
+                        index.insert_found(chunk);
                     }
                 }
             }
@@ -826,9 +845,17 @@ impl Worker {
         folder_watcher(self.tx.clone())
     }
 
+    /// Chunk `n` of an insert is going in: the tests' hook, if any, runs under the write lock.
+    fn in_chunk(&self, _n: usize) {
+        #[cfg(test)]
+        if let Some(hook) = &self.opts.in_chunk {
+            hook(_n);
+        }
+    }
+
     /// Waits (briefly) until the searches that asked for the index meanwhile have it.
     fn let_readers_in(&self) {
-        let until = Instant::now() + READERS_TURN;
+        let until = Instant::now() + self.opts.readers_turn;
         while self.waiting.load(Ordering::SeqCst) > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_micros(50));
         }
@@ -1140,7 +1167,7 @@ mod tests {
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::fs;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::time::Instant;
     use tempfile::TempDir;
@@ -1207,11 +1234,22 @@ mod tests {
     }
 
     /// The machine's git config left out, and a short debounce: the tests wait on each one.
+    /// The config file is not watched (one watch less for fseventsd) unless a test changes it
+    /// while the index runs.
     fn test_options() -> Options {
         Options {
             global_ignore: false,
             debounce: Duration::from_millis(20),
+            watch_config: false,
             ..Options::default()
+        }
+    }
+
+    /// `test_options` for a test that changes the config file while the index runs.
+    fn config_watched() -> Options {
+        Options {
+            watch_config: true,
+            ..test_options()
         }
     }
 
@@ -1354,7 +1392,7 @@ mod tests {
                 }
                 index
             }),
-            ..test_options()
+            ..config_watched()
         };
         let live = env.start(opts);
         wait_for("first walk", || has(&live, &env.path("a/old.txt")));
@@ -1374,18 +1412,22 @@ mod tests {
     }
 
     /// The options of a run that keeps its index in `snapshot` and whose walks wait for
-    /// `gate` (a message, or the gate dropped) before they are swapped in.
-    fn held_walks(snapshot: PathBuf, gate: mpsc::Receiver<()>) -> Options {
-        let gate = Mutex::new(gate);
-        Options {
+    /// `gate` (a message, or the gate dropped) before they are swapped in. The receiver
+    /// returned hears of each walk as it begins to wait.
+    fn held_walks(snapshot: PathBuf, gate: mpsc::Receiver<()>) -> (Options, mpsc::Receiver<()>) {
+        let (began_tx, began) = mpsc::channel();
+        let (began_tx, gate) = (Mutex::new(began_tx), Mutex::new(gate));
+        let opts = Options {
             snapshot: Some(snapshot),
             walk: Box::new(move |rules| {
                 let index = FileIndex::walk(rules);
+                let _ = began_tx.lock().unwrap().send(());
                 let _ = gate.lock().unwrap().recv_timeout(PATIENCE);
                 index
             }),
             ..test_options()
-        }
+        };
+        (opts, began)
     }
 
     #[test]
@@ -1408,7 +1450,7 @@ mod tests {
 
         // The next one finds what was saved while its walk is held back, then the new file.
         let (release, gate) = mpsc::channel();
-        let live = env.start(held_walks(snapshot.clone(), gate));
+        let live = env.start(held_walks(snapshot.clone(), gate).0);
         wait_for("the saved index read back", || live.is_ready());
         assert_eq!(found(&live, "old", &env.home), [env.path("a/old.txt")]);
         assert!(
@@ -1436,9 +1478,11 @@ mod tests {
 
         env.write_config(&env.roots_config(&["b"]));
         let (release, gate) = mpsc::channel();
-        let live = env.start(held_walks(snapshot, gate));
-        // Not ready until the walk of the new roots is in: nothing of `a` is shown meanwhile.
-        std::thread::sleep(Duration::from_millis(300));
+        let (opts, walk_began) = held_walks(snapshot, gate);
+        let live = env.start(opts);
+        // Not ready until the walk of the new roots is in: nothing of `a` is shown meanwhile
+        // (the saved index is read back, or not, before the walk begins).
+        walk_began.recv_timeout(PATIENCE).expect("the walk began");
         assert!(!live.is_ready());
         assert!(!has(&live, &env.path("a/old.txt")));
         release.send(()).unwrap();
@@ -1481,7 +1525,7 @@ mod tests {
         touch(&env.path("a/one.txt"));
         touch(&env.path("b/two.txt"));
         env.write_config(&env.roots_config(&["a"]));
-        let live = env.start(test_options());
+        let live = env.start(config_watched());
         wait_for("first walk", || has(&live, &env.path("a/one.txt")));
         assert!(!has(&live, &env.path("b/two.txt")));
 
@@ -1507,7 +1551,7 @@ mod tests {
                     FileIndex::walk(rules)
                 }
             }),
-            ..test_options()
+            ..config_watched()
         };
         let live = Live::start_with(env.config.clone(), env.home.clone(), opts, {
             let seen = seen.clone();
@@ -1534,7 +1578,7 @@ mod tests {
         touch(&env.path("b/two.txt"));
         env.write_config(&env.roots_config(&["a"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let live = Live::start_with(env.config.clone(), env.home.clone(), test_options(), {
+        let live = Live::start_with(env.config.clone(), env.home.clone(), config_watched(), {
             let seen = seen.clone();
             move |files: &FilesSettings| seen.lock().unwrap().push(files.roots.clone())
         });
@@ -1567,7 +1611,7 @@ mod tests {
         touch(&env.path("seed.txt"));
         let opts = Options {
             watch_cap: 0,
-            poll_every: Duration::from_millis(300),
+            poll_every: Duration::from_millis(20),
             ..test_options()
         };
         let live = env.start(opts);
@@ -1660,51 +1704,53 @@ mod tests {
 
     #[test]
     fn big_new_folder_does_not_block_readers() {
-        const FILES: usize = 20_000;
+        // Five write locks of `INSERT_CHUNK` entries.
+        const FILES: usize = 300;
         let env = Env::new();
         touch(&env.path("seed.txt"));
         // Made outside the home folder, then moved in at once.
         let staging = env.home.parent().unwrap().join("staging");
         for i in 0..FILES {
-            touch(&staging.join(format!("d{}/file-{i}.txt", i % 100)));
+            touch(&staging.join(format!("d{}/file-{i}.txt", i % 3)));
         }
-        let live = env.start(test_options());
+        let (holding_tx, holding) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel::<()>();
+        let (holding_tx, go_rx) = (Mutex::new(holding_tx), Mutex::new(go_rx));
+        let held = std::sync::atomic::AtomicBool::new(false);
+        let live = env.start(Options {
+            // Whatever the machine's load, a waiting read is let in before the next chunk.
+            readers_turn: PATIENCE,
+            // The second chunk of the first large insert waits, under its write lock, for the
+            // test.
+            in_chunk: Some(Box::new(move |n| {
+                if n == 1 && !held.swap(true, Ordering::SeqCst) {
+                    let _ = holding_tx.lock().unwrap().send(());
+                    let _ = go_rx.lock().unwrap().recv_timeout(PATIENCE);
+                }
+            })),
+            ..test_options()
+        });
         wait_for("first walk", || has(&live, &env.path("seed.txt")));
         let before = live.read(|i| i.len());
 
-        let done = Arc::new(AtomicBool::new(false));
-        let reader = std::thread::spawn({
-            let (live, done) = (live.clone(), done.clone());
-            move || {
-                let mut waits = Vec::new();
-                while !done.load(Ordering::SeqCst) {
-                    let asked = Instant::now();
-                    waits.push(live.read(|_| asked.elapsed()));
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                waits
-            }
-        });
         fs::rename(&staging, env.path("big")).unwrap();
-        // The folder, its 100 subfolders and the files.
-        let want = before + 1 + 100 + FILES;
+        holding
+            .recv_timeout(PATIENCE)
+            .expect("the insert took a second write lock");
+        // A search comes while the second chunk goes in.
+        let reader = std::thread::spawn({
+            let live = live.clone();
+            move || live.read(|i| i.len())
+        });
+        wait_for("the search waiting", || {
+            live.waiting.load(Ordering::SeqCst) == 1
+        });
+        go.send(()).unwrap();
+        // It gets the index after that chunk, before the next one.
+        assert_eq!(reader.join().unwrap(), before + 2 * INSERT_CHUNK);
+        // The folder, its 3 subfolders and the files.
+        let want = before + 1 + 3 + FILES;
         wait_for("all of big indexed", || live.read(|i| i.len()) == want);
-        done.store(true, Ordering::SeqCst);
-        let mut waits = reader.join().unwrap();
-        waits.sort_unstable();
-        let slow = waits
-            .iter()
-            .filter(|w| **w >= Duration::from_millis(50))
-            .count();
-        let worst = waits.last().copied().unwrap_or_default();
-        // A read held up for the whole insert waits hundreds of milliseconds. One slow read
-        // is let pass: on a machine loaded far past its cores, either thread can be taken off
-        // the CPU for that long, lock or not.
-        assert!(
-            slow <= 1 && worst < Duration::from_millis(200),
-            "{slow} of {} reads waited 50 ms or more, the longest {worst:?}",
-            waits.len()
-        );
     }
 
     #[test]
@@ -1714,8 +1760,8 @@ mod tests {
         let opts = Options {
             // home and sub: the second watch fails as if the system's limit were reached.
             fake_watch_limit: Some(1),
-            poll_every: Duration::from_millis(100),
-            ..test_options()
+            poll_every: Duration::from_millis(20),
+            ..config_watched()
         };
         let live = env.start(opts);
         wait_for("first walk", || has(&live, &env.path("sub/x.txt")));

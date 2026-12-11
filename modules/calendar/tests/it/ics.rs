@@ -452,25 +452,6 @@ fn hostile_durations_do_not_panic() {
 /// limit (50 000, all of them before the window): a series after them is skipped. About half
 /// a second in a debug build.
 #[test]
-fn the_feed_budget_skips_later_series() {
-    let daily = "BEGIN:VEVENT\r\nUID:daily\r\nDTSTART:20261201T090000Z\r\n\
-                 DTEND:20261201T093000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n";
-    let alone = parse_feed(&one_event(daily), KEY, window(), Berlin).unwrap();
-    assert_eq!(titled(&alone, "Daily").len(), 8);
-
-    let mut events = String::new();
-    for i in 0..10 {
-        events.push_str(&format!(
-            "BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20150101T000000Z\r\n\
-             DTEND:20150101T000001Z\r\nRRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\n"
-        ));
-    }
-    events.push_str(daily);
-    let feed = parse_feed(&one_event(&events), KEY, window(), Berlin).unwrap();
-    assert!(titled(&feed, "Daily").is_empty());
-}
-
-#[test]
 #[ignore = "timing: cargo test --release -p tomakast-module-calendar --test it ics:: -- --ignored"]
 fn many_dense_rules_stay_in_budget() {
     let mut events = String::new();

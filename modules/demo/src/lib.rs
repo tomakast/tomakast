@@ -28,12 +28,22 @@ const ROW_NAMES: [&str; 6] = ["Apple", "Banana", "Cherry", "Carrot", "Leek", "Pe
 /// The shortcut of the list rows' "Copy Name" action.
 const COPY_SHORTCUT: &str = "ctrl+shift+c";
 
-#[derive(Default)]
-pub struct DemoModule;
+pub struct DemoModule {
+    /// How long "Demo: Slow" takes to answer a query: `SLOW_DELAY`.
+    slow_delay: Duration,
+}
+
+impl Default for DemoModule {
+    fn default() -> DemoModule {
+        DemoModule::new()
+    }
+}
 
 impl DemoModule {
     pub fn new() -> DemoModule {
-        DemoModule
+        DemoModule {
+            slow_delay: SLOW_DELAY,
+        }
     }
 }
 
@@ -384,7 +394,7 @@ impl Module for DemoModule {
         if !query.to_lowercase().contains("slow") {
             return Ok(SearchAnswer::from(vec![]));
         }
-        std::thread::sleep(SLOW_DELAY);
+        std::thread::sleep(self.slow_delay);
         Ok(SearchAnswer::from(vec![item(
             SLOW_RESULT,
             &format!("Slow answer for \"{query}\""),
@@ -451,12 +461,15 @@ mod tests {
 
     #[test]
     fn slow_source_answers_after_300_ms_only_for_slow_queries_with_a_row_to_choose() {
-        let mut m = DemoModule::new();
+        assert_eq!(DemoModule::new().slow_delay, Duration::from_millis(300));
+        assert_eq!(DemoModule::default().slow_delay, Duration::from_millis(300));
+        let delay = Duration::from_millis(20);
+        let mut m = DemoModule { slow_delay: delay };
         assert!(m.is_dynamic_source());
         assert!(m.search("calc").unwrap().items.is_empty());
         let started = std::time::Instant::now();
         let found = m.search("slow").unwrap().items;
-        assert!(started.elapsed() >= SLOW_DELAY);
+        assert!(started.elapsed() >= delay);
         assert_eq!(found.len(), 1);
         assert!(found[0].id.is_valid() && found[0].id.provider() == "demo");
         // The row it answers can be chosen.
