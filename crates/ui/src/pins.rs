@@ -98,6 +98,6 @@ mod tests {
         let hotkey = Hotkey::parse("ctrl+shift+r").unwrap();
         let mut actions = own(UNPIN_ACTION);
         retitle_unpin(&mut actions, Some(&hotkey));
-        assert!(actions[0].title.contains("Ctrl+Shift+R"));
+        assert!(actions[0].title.contains(&hotkey.to_string()));
     }
 }

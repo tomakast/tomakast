@@ -1860,15 +1860,17 @@ impl LauncherView {
 
     /// The actions of root item `id` as its module gave them.
     fn hit_actions(&self, id: &ItemId) -> &[Action] {
-        self.hits
-            .iter()
-            .find(|h| &h.hit.item.id == id)
-            .map_or(&[], |h| &h.hit.item.actions[..])
+        self.hit_of(id).map_or(&[], |h| &h.hit.item.actions[..])
+    }
+
+    /// The root hit of item `id`.
+    fn hit_of(&self, id: &ItemId) -> Option<&RootHit> {
+        self.hits.iter().find(|h| &h.hit.item.id == id)
     }
 
     /// The Pin, Unpin and Move entries the launcher adds to root item `id`.
     fn launcher_pin_actions(&self, id: &ItemId) -> Vec<Action> {
-        let Some(root) = self.hits.iter().find(|h| &h.hit.item.id == id) else {
+        let Some(root) = self.hit_of(id) else {
             return Vec::new();
         };
         let Ok(core) = self.core.try_borrow() else {
@@ -1891,7 +1893,7 @@ impl LauncherView {
                 self.show_error_toast("the core is busy".to_string(), cx);
                 return;
             };
-            let Some(item) = self.hits.iter().map(|h| &h.hit.item).find(|i| &i.id == id) else {
+            let Some(item) = self.hit_of(id).map(|h| &h.hit.item) else {
                 return;
             };
             let Some(entry) = core.pin_entry_of(item) else {
