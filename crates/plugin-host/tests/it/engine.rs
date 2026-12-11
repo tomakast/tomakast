@@ -119,7 +119,8 @@ fn concurrent_loads_of_one_plugin_all_succeed() {
     assert_eq!(entries(cache.dir()), vec![name]);
 }
 
-/// A cache hit takes no lock: it does not wait for another plugin's slow compile.
+/// A cache hit takes no lock: it does not wait for another plugin's compile, which is held
+/// until the hit has returned, and it runs no compile child of its own.
 #[cfg(unix)]
 #[test]
 fn cache_hit_does_not_wait_for_another_compile() {
@@ -131,20 +132,52 @@ fn cache_hit_does_not_wait_for_another_compile() {
     let cache = Cache::new(data.path().join("cache"));
     let engine = HostEngine::new().unwrap();
     engine.load(hash, &wasm, &cache, &compile_exe()).unwrap();
+    let script = |name: &str, body: String| {
+        let path = data.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
 
-    // Another plugin whose compile child takes 1.5 s (and then fails).
-    let slow = data.path().join("slow-child");
-    fs::write(&slow, "#!/bin/sh\nsleep 1.5\nexit 1\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    // Another plugin's compile child: it says it started, waits for `release` (at most 10 s),
+    // says it ended and fails.
+    let marker = |name: &str| data.path().join(name);
+    let (started, release, ended) = (marker("started"), marker("release"), marker("ended"));
+    let slow = script(
+        "slow-child",
+        format!(
+            "touch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\ntouch '{}'\nexit 1\n",
+            started.display(),
+            release.display(),
+            ended.display()
+        ),
+    );
+    // The hit's compile child: counts its runs, then compiles.
+    let runs = data.path().join("runs");
+    let counting = script(
+        "counting-child",
+        format!(
+            "echo run >> '{}'\nexec '{}' \"$@\"\n",
+            runs.display(),
+            compile_exe().display()
+        ),
+    );
     let other: &[u8] = b"\0asm\x0d\x00\x01\x00";
 
     std::thread::scope(|scope| {
         let compiling = scope.spawn(|| engine.load(sha256(other), other, &cache, &slow));
-        std::thread::sleep(Duration::from_millis(200));
-        let start = Instant::now();
-        engine.load(hash, &wasm, &cache, &compile_exe()).unwrap();
-        let hit = start.elapsed();
-        assert!(hit < Duration::from_millis(500), "cache hit took {hit:?}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "the other compile never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        engine.load(hash, &wasm, &cache, &counting).unwrap();
+        assert!(
+            !ended.exists(),
+            "the hit returned only after the other compile"
+        );
+        assert!(!runs.exists(), "the hit ran a compile child");
+        fs::write(&release, b"").unwrap();
         assert!(compiling.join().unwrap().is_err());
     });
 }

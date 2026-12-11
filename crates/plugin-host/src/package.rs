@@ -190,14 +190,30 @@ mod tests {
 
     #[test]
     fn package_rejects_wasm_over_32_mib() {
-        let at_limit = vec![0u8; MAX_WASM_BYTES as usize];
-        assert!(read(&folder(TOML, Some(&at_limit))).is_ok());
-        let over = vec![0u8; MAX_WASM_BYTES as usize + 1];
+        // The edge of a cap, on a small one: the cap itself is read, one byte less is not.
+        let root = folder(TOML, Some(&[0; 1024]));
+        let dir = root.path().join("demo-plugin");
+        assert_eq!(read_capped(&dir, "plugin.wasm", 1024).unwrap().len(), 1024);
         assert!(matches!(
-            read(&folder(TOML, Some(&over))),
+            read_capped(&dir, "plugin.wasm", 1023),
             Err(PackageError::TooLarge {
                 file: "plugin.wasm",
-                ..
+                max: 1023
+            })
+        ));
+        // The package's cap is 32 MiB: a wasm one byte over it (a sparse file) is refused.
+        let root = folder(TOML, Some(b""));
+        fs::File::options()
+            .write(true)
+            .open(root.path().join("demo-plugin/plugin.wasm"))
+            .unwrap()
+            .set_len(MAX_WASM_BYTES + 1)
+            .unwrap();
+        assert!(matches!(
+            read(&root),
+            Err(PackageError::TooLarge {
+                file: "plugin.wasm",
+                max: MAX_WASM_BYTES
             })
         ));
     }

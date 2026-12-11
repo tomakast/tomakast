@@ -23,13 +23,29 @@ pub enum Key {
     All,
 }
 
-/// Per-key quiet timers: a key is due once [`QUIET`] has passed since its last change.
-#[derive(Debug, Default)]
+/// Per-key quiet timers: a key is due once its quiet time ([`QUIET`] by default) has passed
+/// since its last change.
+#[derive(Debug)]
 pub struct Debouncer {
     last_change: HashMap<Key, Instant>,
+    quiet: Duration,
+}
+
+impl Default for Debouncer {
+    fn default() -> Debouncer {
+        Debouncer::new(QUIET)
+    }
 }
 
 impl Debouncer {
+    /// A debouncer whose keys are due once they have been quiet for `quiet`.
+    pub fn new(quiet: Duration) -> Debouncer {
+        Debouncer {
+            last_change: HashMap::new(),
+            quiet,
+        }
+    }
+
     /// Records a change of `key` at `now`; it restarts the key's quiet time.
     pub fn touch(&mut self, key: Key, now: Instant) {
         self.last_change.insert(key, now);
@@ -37,15 +53,15 @@ impl Debouncer {
 
     /// When the next key comes due; `None` when nothing is waiting.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.last_change.values().min().map(|at| *at + QUIET)
+        self.last_change.values().min().map(|at| *at + self.quiet)
     }
 
-    /// Takes the keys that have been quiet for [`QUIET`] at `now`.
+    /// Takes the keys that have been quiet for the quiet time at `now`.
     pub fn take_due(&mut self, now: Instant) -> Vec<Key> {
         let mut due: Vec<Key> = self
             .last_change
             .iter()
-            .filter(|(_, at)| now.saturating_duration_since(**at) >= QUIET)
+            .filter(|(_, at)| now.saturating_duration_since(**at) >= self.quiet)
             .map(|(key, _)| key.clone())
             .collect();
         for key in &due {

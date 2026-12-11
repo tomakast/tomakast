@@ -176,6 +176,7 @@ fn http_concurrency_cap() {
         refused.starts_with("Err") && refused.contains('4'),
         "{refused}"
     );
+    server.release();
     for _ in 0..4 {
         assert_eq!(done(&mut h)["body"], "held");
     }

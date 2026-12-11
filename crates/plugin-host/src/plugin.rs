@@ -173,6 +173,8 @@ pub struct WasmPlugin {
     rates: Rates,
     /// Guest time used by timer and HTTP events (Ruling AK).
     budget: Budget,
+    /// How long `search` may run: [`SEARCH_DEADLINE`].
+    search_deadline: Duration,
     /// Timer and HTTP events waiting for [`Module::on_wake`].
     inbox: Arc<Inbox>,
     /// Test-only: where the exports called, the events delivered and the effects returned
@@ -221,6 +223,7 @@ impl WasmPlugin {
             last_denial_toast: None,
             rates: Rates::default(),
             budget: Budget::default(),
+            search_deadline: SEARCH_DEADLINE,
             inbox,
             #[cfg(any(test, feature = "testing"))]
             recorder: None,
@@ -330,6 +333,14 @@ impl WasmPlugin {
         if let Some(setup) = self.setup.as_mut() {
             setup.set_http_responder(responder);
         }
+        self
+    }
+
+    /// Test-only: `search` may run for `deadline` instead of [`SEARCH_DEADLINE`], so that a
+    /// test whose subject is not the deadline holds on a loaded machine.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_search_deadline(mut self, deadline: Duration) -> WasmPlugin {
+        self.search_deadline = deadline;
         self
     }
 
@@ -868,7 +879,7 @@ impl Module for WasmPlugin {
         readings: &[QueryReading],
     ) -> anyhow::Result<SearchAnswer> {
         let readings = convert::query_readings(readings);
-        let answer = self.call("search", SEARCH_DEADLINE, StartedBy::Host, |p, s| {
+        let answer = self.call("search", self.search_deadline, StartedBy::Host, |p, s| {
             p.call_search(s, query, &readings)
         })?;
         let answer = answer.map_err(|message| anyhow!("search failed: {}", bounded(&message)))?;

@@ -30,7 +30,10 @@ use std::time::{Duration, Instant};
 use support::harness::*;
 use tomakast_core::testing::FakeModule;
 use tomakast_core::{CoreUpdate, Effect, Item, ItemId, ItemKind, ToastKind, View, ViewEvent};
+use tomakast_plugin_host::epoch::deadline_ticks;
+use tomakast_plugin_host::plugin::SEARCH_DEADLINE;
 use tomakast_plugin_host::widget_caps::check_svg;
+use tomakast_plugin_host::{Epoch, Recorder};
 use tomakast_ui::markdown::{self, Block};
 
 /// The probe `action` (see the kitchen-sink crate doc) and the metadata it answers.
@@ -60,11 +63,18 @@ fn is_err(value: &str) -> bool {
 /// types; without it the query never reaches the guest.
 #[test]
 fn search_needs_the_search_permission() {
-    let mut h = harness_with(|p| p.manifest.permissions.search = false, BTreeMap::new());
-    let answer = h.search("echo:typed");
+    let recorder = Recorder::default();
+    let mut h = harness_built(
+        |p| p.manifest.permissions.search = false,
+        BTreeMap::new(),
+        |p| p.with_recorder(recorder.clone()),
+    );
+    h.core.search("echo:typed", now());
+    // A call after the search: the plugin's worker has taken the search by its answer.
+    assert!(h.run("kitchen-sink/hello", "run").is_ok());
     assert!(
-        answer.as_ref().is_none_or(Vec::is_empty),
-        "the plugin saw the query: {answer:?}"
+        !recorder.entries().contains("export search"),
+        "the plugin saw the query"
     );
     // With the permission the same query is answered (the harness default).
     let mut h = harness();
@@ -196,23 +206,19 @@ fn plugin_file_icon_cannot_escape_folder() {
     // without an icon.
     #[cfg(unix)]
     {
-        let mut h = harness();
+        // A private folder: the test writes the links into it.
+        let folder = private_folder(ID);
+        let mut h = harness_in(&folder);
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("x.png"), b"\x89PNG").unwrap();
-        let icons = loaded().2.join("icons");
-        let file_link = icons.join("escape.png");
-        let dir_link = icons.join("escape-dir");
-        let _ = std::fs::remove_file(&file_link);
-        let _ = std::fs::remove_file(&dir_link);
-        std::os::unix::fs::symlink(outside.path().join("x.png"), &file_link).unwrap();
-        std::os::unix::fs::symlink(outside.path(), &dir_link).unwrap();
+        let icons = folder.join("icons");
+        std::os::unix::fs::symlink(outside.path().join("x.png"), icons.join("escape.png")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), icons.join("escape-dir")).unwrap();
         for path in ["icons/escape.png", "icons/escape-dir/x.png"] {
             let items = h.search(&format!("icon:{path}")).expect("an answer");
             assert_eq!(items.len(), 1, "{path}: the item is kept");
             assert_eq!(items[0].icon, None, "{path}");
         }
-        std::fs::remove_file(&file_link).unwrap();
-        std::fs::remove_file(&dir_link).unwrap();
         assert_alive(&mut h);
     }
 }
@@ -335,8 +341,10 @@ fn effects_with_control_chars_in_ids_rejected() {
     assert_alive(&mut h);
 }
 
-/// A native module keeps answering within 20 ms while the plugin spins until its 100 ms
-/// `search` deadline: each module has its own worker.
+/// A native module answers while the plugin is held in its `search` (in the
+/// `locale.local-time-zone` import, until the test lets it go): each module has its own
+/// worker. Held past its 100 ms deadline, only the plugin stops; the core and the native
+/// module carry on.
 #[test]
 fn a_hung_plugin_does_not_delay_other_modules() {
     let answer = Item {
@@ -354,29 +362,41 @@ fn a_hung_plugin_does_not_delay_other_modules() {
         source: None,
     };
     let fake = FakeModule::new(Vec::new(), || Ok(vec![])).with_search(vec![answer]);
-    let mut h = harness_beside(|_| {}, BTreeMap::new(), |p| p, vec![Box::new(fake)]);
-    let native_answer = |h: &mut Harness, query: &str| {
-        let start = Instant::now();
-        let generation = h.core.search(query, now()).generation;
-        loop {
-            let ev = tomakast_core::testing::wait_event(&h.rx);
-            if let CoreUpdate::Results(snapshot) = h.apply(ev)
-                && snapshot.generation == generation
-                && snapshot
-                    .hits
-                    .iter()
-                    .any(|hit| hit.item.id.as_str() == "fake/answer")
-            {
-                return start.elapsed();
-            }
+    let (zone, entered, gate) = held_zone();
+    let mut h = harness_beside(
+        |_| {},
+        BTreeMap::new(),
+        |p| p.with_time_zone(zone).with_search_deadline(SEARCH_DEADLINE),
+        vec![Box::new(fake)],
+    );
+    let native_answer = |h: &mut Harness, generation: u64| loop {
+        let ev = tomakast_core::testing::wait_event(&h.rx);
+        if let CoreUpdate::Results(snapshot) = h.apply(ev)
+            && snapshot.generation == generation
+            && snapshot
+                .hits
+                .iter()
+                .any(|hit| hit.item.id.as_str() == "fake/answer")
+        {
+            return;
         }
     };
-    let elapsed = native_answer(&mut h, "spin");
-    assert!(
-        elapsed < Duration::from_millis(20),
-        "the native answer took {elapsed:?} while the plugin spun"
-    );
-    // Only the plugin stops, at its own deadline.
+    let generation = h.core.search("zone:held", now()).generation;
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the plugin searches");
+    let held_at = Epoch::global().ticks();
+    // The plugin is still held: the gate is closed.
+    native_answer(&mut h, generation);
+    // Let it go only once its deadline has passed (the ticks of its call counted from before
+    // `held_at`), so that it traps as soon as it runs again.
+    let past = held_at + deadline_ticks(SEARCH_DEADLINE) + 1;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Epoch::global().ticks() < past {
+        assert!(Instant::now() < deadline, "the epoch does not advance");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    gate.open();
     let toast = h.toast();
     assert_eq!(toast.kind, ToastKind::Error, "{toast:?}");
     assert!(
@@ -387,6 +407,6 @@ fn a_hung_plugin_does_not_delay_other_modules() {
     );
     h.broken_event();
     // The core and the native module carry on.
-    let elapsed = native_answer(&mut h, "after");
-    assert!(elapsed < Duration::from_millis(20), "{elapsed:?}");
+    let generation = h.core.search("after", now()).generation;
+    native_answer(&mut h, generation);
 }

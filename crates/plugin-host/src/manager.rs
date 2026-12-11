@@ -145,6 +145,9 @@ pub struct PluginManager {
     /// The catalog last sent as an action; `None` before the first, which is always sent.
     catalog_sent: Option<PluginCatalog>,
     stats: Arc<ManagerStats>,
+    /// How long a changed folder (or `config.toml`) must be quiet before it is read:
+    /// [`crate::watch::QUIET`].
+    quiet: std::time::Duration,
 }
 
 impl PluginManager {
@@ -175,7 +178,16 @@ impl PluginManager {
             unlisted: None,
             catalog_sent: None,
             stats: Arc::default(),
+            quiet: crate::watch::QUIET,
         }
+    }
+
+    /// Test-only: a changed folder (or `config.toml`) is read once it has been quiet for
+    /// `quiet` instead of [`crate::watch::QUIET`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_quiet(mut self, quiet: std::time::Duration) -> Self {
+        self.quiet = quiet;
+        self
     }
 
     /// The executable to run as `<exe> compile-plugin`; the current executable by default.
@@ -428,7 +440,7 @@ impl PluginManager {
     }
 
     fn run(&mut self, rx: &mpsc::Receiver<Input>, mut sink: impl FnMut(Vec<ManagerAction>)) {
-        let mut debouncer = Debouncer::default();
+        let mut debouncer = Debouncer::new(self.quiet);
         loop {
             let input = match debouncer.next_deadline() {
                 Some(deadline) => {

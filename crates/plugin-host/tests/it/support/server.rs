@@ -3,16 +3,20 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
+
+/// Whether `/hold` answers yet, and the condvar its requests wait on.
+type Hold = Arc<(Mutex<bool>, Condvar)>;
 
 /// A tiny HTTP/1.1 server on 127.0.0.1 that counts the connections it accepted.
 pub struct Server {
     pub port: u16,
     accepted: Arc<AtomicUsize>,
+    hold: Hold,
 }
 
 impl Server {
@@ -21,14 +25,27 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&accepted);
+        let hold = Hold::default();
+        let held = Arc::clone(&hold);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
                 count.fetch_add(1, Ordering::SeqCst);
-                std::thread::spawn(move || serve(stream, port));
+                let held = Arc::clone(&held);
+                std::thread::spawn(move || serve(stream, port, &held));
             }
         });
-        Server { port, accepted }
+        Server {
+            port,
+            accepted,
+            hold,
+        }
+    }
+
+    /// Lets the `/hold` requests answer, those waiting and any later one.
+    pub fn release(&self) {
+        *self.hold.0.lock().unwrap() = true;
+        self.hold.1.notify_all();
     }
 
     pub fn url(&self, host: &str, path: &str) -> String {
@@ -40,7 +57,7 @@ impl Server {
     }
 }
 
-fn serve(stream: TcpStream, port: u16) {
+fn serve(stream: TcpStream, port: u16, hold: &Hold) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -107,8 +124,15 @@ fn serve(stream: TcpStream, port: u16) {
         "/loop" => ("302 Found", "location: /loop\r\n".into(), Vec::new()),
         "/max" => ("200 OK", String::new(), vec![b'x'; 4 * MIB]),
         "/big" => ("200 OK", String::new(), vec![b'x'; 4 * MIB + 1]),
+        // Answers once the test calls `release` (at most 10 s later, so a failing test ends).
         "/hold" => {
-            std::thread::sleep(Duration::from_millis(1500));
+            let (released, changed) = &**hold;
+            let released = released.lock().unwrap();
+            drop(
+                changed
+                    .wait_timeout_while(released, Duration::from_secs(10), |r| !*r)
+                    .unwrap(),
+            );
             ("200 OK", String::new(), b"held".to_vec())
         }
         _ => ("404 Not Found", String::new(), Vec::new()),

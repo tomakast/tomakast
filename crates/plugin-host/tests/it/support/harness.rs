@@ -65,6 +65,8 @@ pub fn loaded_plugin(id: &str) -> &'static (HostEngine, Component, PathBuf) {
 pub struct Harness {
     /// The plugin's id.
     pub id: &'static str,
+    /// The plugin's folder: the shared one of [`loaded_plugin`], or a private copy.
+    pub dir: PathBuf,
     pub core: Core,
     pub rx: async_channel::Receiver<CoreEvent>,
     pub plugin_events: mpsc::Receiver<PluginEvents>,
@@ -259,6 +261,39 @@ fn unwrapped(ev: &CoreEvent) -> &CoreEvent {
     }
 }
 
+/// How long a harness plugin's `search` may run: far past the 100 ms of production, so that
+/// no test whose subject is not the deadline depends on how loaded the machine is. A test of
+/// the deadline sets `SEARCH_DEADLINE` again through `build`.
+pub const TEST_SEARCH_DEADLINE: Duration = Duration::from_secs(10);
+
+/// A private copy of the plugin folder of `id` (`plugin.toml`, `plugin.wasm`, its images),
+/// for a test that writes into it; [`harness_in`] runs kitchen-sink from one.
+pub fn private_folder(id: &str) -> PathBuf {
+    guest(id).parent().unwrap().to_owned()
+}
+
+/// [`harness`], with the package read from `dir` (a [`private_folder`]) instead of the
+/// shared folder; the compiled component is the shared one.
+pub fn harness_in(dir: &std::path::Path) -> Harness {
+    let (_, component, _) = loaded();
+    let mut h = spawn_in(
+        ID,
+        dir,
+        component,
+        |_| {},
+        BTreeMap::new(),
+        |plugin| plugin,
+        Vec::new(),
+        &[],
+    );
+    loop {
+        if let CoreUpdate::ModuleEffects { .. } = h.update() {
+            break;
+        }
+    }
+    h
+}
+
 /// A location source that refuses, so no test reaches the operating system's location
 /// service (which may show a dialog on the desktop). Every harness plugin starts with it (a
 /// reload too); a test that wants a location sets its own source through `build`.
@@ -278,6 +313,42 @@ pub fn no_zone() -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
     Arc::new(|| None)
 }
 
+/// A time zone source, as `WasmPlugin::with_time_zone` takes it.
+pub type ZoneSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Opens the [`held_zone`] source for good.
+pub struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Gate {
+    pub fn open(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+}
+
+/// A time zone source that holds every `locale.local-time-zone` call until the [`Gate`]
+/// opens (at most 10 s, so a failing test does not hang), and tells each call on the
+/// receiver as it arrives: a test parks a plugin call there (kitchen-sink's `zone:<text>`
+/// search) to act while the plugin is busy.
+pub fn held_zone() -> (ZoneSource, mpsc::Receiver<()>, Gate) {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let (tx, entered) = mpsc::channel();
+    let held = Arc::clone(&gate);
+    let tx = Mutex::new(tx);
+    let source = Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+        let (open, changed) = &*held;
+        let open = open.lock().unwrap();
+        drop(
+            changed
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap(),
+        );
+        None
+    });
+    (source, entered, Gate(gate))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     id: &'static str,
@@ -288,7 +359,22 @@ fn spawn(
     modules: Vec<Box<dyn Module>>,
     seed: &[(&str, &[u8])],
 ) -> Harness {
-    let (host, _, dir) = loaded_plugin(id);
+    let (_, _, dir) = loaded_plugin(id);
+    spawn_in(id, dir, component, edit, prefs, build, modules, seed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_in(
+    id: &'static str,
+    dir: &std::path::Path,
+    component: &Component,
+    edit: impl FnOnce(&mut Package),
+    prefs: BTreeMap<String, String>,
+    build: impl FnOnce(WasmPlugin) -> WasmPlugin,
+    modules: Vec<Box<dyn Module>>,
+    seed: &[(&str, &[u8])],
+) -> Harness {
+    let (host, _, _) = loaded_plugin(id);
     let mut package = Package::read(dir).unwrap();
     edit(&mut package);
     let data = tempfile::tempdir().unwrap();
@@ -303,7 +389,8 @@ fn spawn(
         .with_events(tx)
         .with_time_zone(no_zone())
         .with_languages(no_languages())
-        .with_location(no_location());
+        .with_location(no_location())
+        .with_search_deadline(TEST_SEARCH_DEADLINE);
     let plugin = build(plugin);
     let mut core = Core::new(store, RankWeights::default(), now()).unwrap();
     core.set_widget_env(widget_env());
@@ -315,6 +402,7 @@ fn spawn(
     core.start_modules();
     Harness {
         id,
+        dir: dir.to_owned(),
         core,
         rx,
         plugin_events,
@@ -336,13 +424,14 @@ impl Harness {
     /// database, as a reload does; waits until its commands are indexed.
     pub fn reload(&mut self) {
         self.core.unregister(self.id);
-        let (host, component, dir) = loaded_plugin(self.id);
-        let package = Package::read(dir).unwrap();
+        let (host, component, _) = loaded_plugin(self.id);
+        let package = Package::read(&self.dir).unwrap();
         let db = PluginDb::open(&self.db_path).unwrap();
         let mut plugin = WasmPlugin::new(package, component.clone(), host, db, self.prefs.clone())
             .with_time_zone(no_zone())
             .with_languages(no_languages())
-            .with_location(no_location());
+            .with_location(no_location())
+            .with_search_deadline(TEST_SEARCH_DEADLINE);
         if let Some(responder) = &self.responder {
             plugin = plugin.with_http_responder(Arc::clone(responder));
         }

@@ -902,8 +902,11 @@ mod tests {
         done.sort_unstable();
         assert_eq!(done, [0, 1, 2, 3, 4]);
         assert!(pool.lock().workers <= 2);
-        std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(pool.lock().workers, 0, "idle workers did not exit");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pool.lock().workers > 0 {
+            assert!(Instant::now() < deadline, "idle workers did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // And the pool starts again.
         pool.submit(1, Box::new(move |_| tx.send(9).unwrap()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 9);
@@ -1025,7 +1028,20 @@ mod tests {
     }
 
     /// A tiny HTTP server on 127.0.0.1 that counts connections and answers `ok` after `hold`.
-    fn server(hold: Duration) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    /// Whether the test [`server`] answers yet, and the condvar its requests wait on.
+    type Open = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+    fn opened(open: bool) -> Open {
+        Arc::new((Mutex::new(open), std::sync::Condvar::new()))
+    }
+
+    fn open(gate: &Open) {
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    }
+
+    /// A server that answers `ok` to every request once `open` holds (at most 10 s later).
+    fn server(open: Open) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1035,13 +1051,23 @@ mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 count.fetch_add(1, Ordering::SeqCst);
+                let open = Arc::clone(&open);
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut line = String::new();
                     while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
                         line.clear();
                     }
-                    std::thread::sleep(hold);
+                    let (opened, changed) = &*open;
+                    drop(
+                        changed
+                            .wait_timeout_while(
+                                opened.lock().unwrap(),
+                                Duration::from_secs(10),
+                                |o| !*o,
+                            )
+                            .unwrap(),
+                    );
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
                     );
@@ -1081,7 +1107,7 @@ mod tests {
     /// is sent; `localhost` and IP-literal entries still reach local addresses.
     #[test]
     fn names_resolving_to_local_addresses_are_refused() {
-        let (port, accepted) = server(Duration::ZERO);
+        let (port, accepted) = server(opened(true));
         let loopback: IpAddr = "127.0.0.1".parse().unwrap();
         let agent = build_agent(Mapped(vec![
             ("rebind.test", loopback),
@@ -1117,7 +1143,7 @@ mod tests {
     /// Finding 7: the budget starts at `fetch`; a task that waited past it sends nothing.
     #[test]
     fn a_request_past_its_deadline_is_not_sent() {
-        let (port, accepted) = server(Duration::ZERO);
+        let (port, accepted) = server(opened(true));
         let url = format!("http://localhost:{port}/");
         let past = Instant::now()
             .checked_sub(Duration::from_millis(1))
@@ -1151,9 +1177,22 @@ mod tests {
     /// one is discarded.
     #[test]
     fn a_dropped_plugin_sends_nothing_and_gets_nothing() {
-        let (port, accepted) = server(Duration::from_millis(300));
+        let gate = opened(false);
+        let (port, accepted) = server(Arc::clone(&gate));
         let inbox = Arc::new(Inbox::default());
         let pool = Pool::new(1, WORKER_IDLE);
+        // Returns once the one worker has run everything queued before it.
+        let drained = || {
+            let (done, ran) = mpsc::channel();
+            pool.submit(
+                u64::MAX,
+                Box::new(move |_| {
+                    let _ = done.send(());
+                }),
+            );
+            ran.recv_timeout(Duration::from_secs(10))
+                .expect("the worker runs the queue");
+        };
 
         // Queued: the only worker is busy until released.
         let (release, wait) = mpsc::channel::<()>();
@@ -1167,24 +1206,25 @@ mod tests {
         fetch(&mut http, port);
         drop(http);
         release.send(()).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        drained();
         assert_eq!(
             accepted.load(Ordering::SeqCst),
             0,
             "a queued request was sent"
         );
 
-        // Running: the server holds the answer for 300 ms.
+        // Running: the server holds the answer until the plugin is gone.
         let mut http = http_for(&inbox, &pool);
         fetch(&mut http, port);
-        // Waits for the server to take it (up to 2 s: a loaded machine is slow to connect).
+        // Waits for the server to take it (up to 10 s: a loaded machine is slow to connect).
         let start = std::time::Instant::now();
-        while accepted.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+        while accepted.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
         drop(http);
-        std::thread::sleep(Duration::from_millis(600));
+        open(&gate);
+        drained();
         assert_eq!(
             inbox.len(),
             0,

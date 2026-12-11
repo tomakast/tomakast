@@ -488,11 +488,19 @@ mod tests {
 
     #[test]
     fn a_slow_source_is_not_waited_for_nor_asked_again_while_it_runs() {
-        let (slow, slow_calls) = counting(
+        // A source whose every call answers only once the test lets it (at most 10 s later).
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&slow_calls);
+        let slow = Source::new(
             "os",
             Duration::from_millis(50),
-            Duration::from_millis(400),
-            Ok(fix(1., 1., 11)),
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = held.lock().unwrap().recv_timeout(SEC * 10);
+                Ok(fix(1., 1., 11))
+            }),
         );
         let (zone, _) = counting("zone", SEC, Duration::ZERO, Ok(fix(2., 2., 500)));
         let locator = Locator::with_sources(vec![slow, zone]);
@@ -506,7 +514,12 @@ mod tests {
             1,
             "still running: skipped"
         );
-        std::thread::sleep(Duration::from_millis(500));
+        release.send(()).unwrap();
+        let deadline = Instant::now() + SEC * 10;
+        while locator.lock().sources[0].busy.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "the slow source never returned");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let sources = locator.lock().sources.to_vec();
         locator.set_sources(sources);
         assert_eq!(ask_n(&locator, 1), [Ok(fix(2., 2., 500))]);

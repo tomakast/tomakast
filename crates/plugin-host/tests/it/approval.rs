@@ -694,9 +694,9 @@ fn unapproved_plugin_is_never_indexed() {
         let mut w = world();
         let dir = w.plugin(FULL_PERMISSIONS);
         setup(&w, &dir);
+        // Not `Run`: the plugin is not registered, so nothing of it can come later.
         let gate = w.admit(&dir);
         assert!(!matches!(gate, Gate::Run(_)), "{name}");
-        w.settle(Duration::from_millis(300));
         assert_eq!(w.plugin_items(), Vec::<String>::new(), "{name}");
     }
     // A grant row that cannot be read is a denial, not a review.

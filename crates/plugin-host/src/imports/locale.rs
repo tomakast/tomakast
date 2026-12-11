@@ -18,12 +18,15 @@ static CONFIGURED_ZONE: RwLock<Option<String>> = RwLock::new(None);
 /// Sets the zone plugins are told: `zone` (`Asia/Tokyo`), or the computer's when empty.
 /// Returns whether it changed. Read again whenever `config.toml` changes.
 pub fn configure_zone(zone: &str) -> bool {
+    set_zone(&CONFIGURED_ZONE, zone)
+}
+
+/// [`configure_zone`] on `configured`.
+fn set_zone(configured: &RwLock<Option<String>>, zone: &str) -> bool {
     let zone = Some(zone.trim())
         .filter(|z| !z.is_empty())
         .map(str::to_owned);
-    let mut configured = CONFIGURED_ZONE
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut configured = configured.write().unwrap_or_else(PoisonError::into_inner);
     if *configured == zone {
         return false;
     }
@@ -35,8 +38,13 @@ pub fn configure_zone(zone: &str) -> bool {
 /// The user's time zone: the one they chose (`[location] timezone`), else the computer's, as
 /// the operating system names it.
 pub(crate) fn user_zone() -> ZoneSource {
-    Arc::new(|| {
-        let configured = CONFIGURED_ZONE
+    zone_of(&CONFIGURED_ZONE)
+}
+
+/// [`user_zone`] with the chosen zone read from `configured`.
+fn zone_of(configured: &'static RwLock<Option<String>>) -> ZoneSource {
+    Arc::new(move || {
+        let configured = configured
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
@@ -240,14 +248,16 @@ mod tests {
     /// counts as one.
     #[test]
     fn the_chosen_zone_replaces_the_computers() {
+        // Its own setting, not the process's: other tests configure that one.
+        static CONFIGURED: RwLock<Option<String>> = RwLock::new(None);
         let computer = iana_time_zone::get_timezone().ok();
-        let zone = user_zone();
-        assert!(configure_zone(" Asia/Tokyo "));
+        let zone = zone_of(&CONFIGURED);
+        assert!(set_zone(&CONFIGURED, " Asia/Tokyo "));
         assert_eq!(zone().as_deref(), Some("Asia/Tokyo"));
-        assert!(!configure_zone("Asia/Tokyo"));
-        assert!(configure_zone(""));
+        assert!(!set_zone(&CONFIGURED, "Asia/Tokyo"));
+        assert!(set_zone(&CONFIGURED, ""));
         assert_eq!(zone(), computer);
-        assert!(!configure_zone("  "));
+        assert!(!set_zone(&CONFIGURED, "  "));
     }
 
     #[test]

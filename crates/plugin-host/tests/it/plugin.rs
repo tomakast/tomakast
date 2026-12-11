@@ -14,6 +14,7 @@ use tomakast_core::{
     ViewEvent,
 };
 use tomakast_plugin_host::PluginEvents;
+use tomakast_plugin_host::plugin::SEARCH_DEADLINE;
 
 #[test]
 fn init_commands_are_indexed_with_source() {
@@ -88,7 +89,12 @@ fn search_with_readings_keeps_an_old_style_guest_answering() {
     };
     let fake = FakeModule::new(vec![files], || Ok(vec![]));
     let mut h = harness_beside(|_| {}, BTreeMap::new(), |p| p, vec![Box::new(fake)]);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while h.core.query_readings("many:3").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the fake module's items are never indexed"
+        );
         h.update();
     }
     assert!(!h.core.query_readings("ашкуащч").is_empty());
@@ -102,8 +108,9 @@ fn search_with_readings_keeps_an_old_style_guest_answering() {
 /// folder, reached without a link, becomes no icon; the item is kept.
 #[test]
 fn unresolvable_plugin_file_icon_is_dropped() {
-    let mut h = harness();
-    let folder = loaded().2.canonicalize().unwrap();
+    // A private folder: the test writes a link into it.
+    let folder = private_folder(ID).canonicalize().unwrap();
+    let mut h = harness_in(&folder);
     let icon = |h: &mut Harness, path: &str| {
         let items = h.search(&format!("icon:{path}")).expect("an answer");
         assert_eq!(items.len(), 1, "the item is kept");
@@ -118,9 +125,7 @@ fn unresolvable_plugin_file_icon_is_dropped() {
     #[cfg(unix)]
     {
         let link = folder.join("icons/link.png");
-        if !link.exists() {
-            std::os::unix::fs::symlink(folder.join("icons/echo.png"), &link).unwrap();
-        }
+        std::os::unix::fs::symlink(folder.join("icons/echo.png"), &link).unwrap();
         assert_eq!(icon(&mut h, "icons/link.png"), None, "a symbolic link");
     }
 }
@@ -197,16 +202,17 @@ fn on_event_view_target_roundtrip() {
 
 #[test]
 fn infinite_loop_in_search_traps_and_marks_broken() {
-    let mut h = harness();
+    let mut h = harness_built(
+        |_| {},
+        BTreeMap::new(),
+        |p| p.with_search_deadline(SEARCH_DEADLINE),
+    );
     let start = Instant::now();
     h.core.search("spin", now());
     let toast = h.toast();
-    let elapsed = start.elapsed();
-    // The 100 ms deadline, not the 1000 or 2000 ms of the other calls.
-    assert!(
-        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_millis(500),
-        "{elapsed:?}"
-    );
+    // Never before the deadline; that it is search's 100 ms, not the 1000 or 2000 ms of the
+    // other calls, the reason says.
+    assert!(start.elapsed() >= SEARCH_DEADLINE, "{:?}", start.elapsed());
     h.unsolicited.insert(0, Effect::Toast(toast));
     assert_broken(&mut h, "search did not answer within 100 ms");
 }
@@ -492,9 +498,11 @@ fn search_over_50_items_is_rejected_with_one_toast() {
     assert!(h.search("many:1").is_some());
 }
 
-/// Review Focus: a plugin that answers every keystroke in 90 ms (under the 100 ms deadline).
-/// Typing never waits for it, at most one answer per generation is applied while current,
-/// fewer answers than keystrokes arrive, and the last keystroke gets its answer.
+/// Review Focus: a plugin busy in its `search` (held in the `locale.local-time-zone` import
+/// until the test lets it go). Typing never waits for it: every keystroke returns while it is
+/// held, and no answer arrives meanwhile. Once it answers, the worker skips the keystrokes the
+/// last one superseded, the first one's answer included, and the last keystroke gets its
+/// answer.
 ///
 /// How stale answers are dropped is covered by the core tests in `crates/core/tests/host.rs`:
 /// `searches_are_coalesced_per_module` (queued searches superseded by a newer one are skipped)
@@ -502,76 +510,52 @@ fn search_over_50_items_is_rejected_with_one_toast() {
 /// applied). Here the worker already skips them, so none reaches the core.
 #[test]
 fn slow_search_does_not_block_typing() {
-    let mut h = harness();
-    let mut slowest_keystroke = Duration::ZERO;
-    let mut applied: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut answers = 0;
-    let mut last = None;
-    let mut handle = |h: &mut Harness, ev: CoreEvent, applied: &mut BTreeMap<u64, usize>| {
-        if let CoreEvent::Instance { event, .. } = &ev
-            && let CoreEvent::SearchResults { generation, .. } = **event
-        {
-            answers += 1;
-            match h.apply(ev) {
-                CoreUpdate::Results(snapshot) => {
-                    assert_eq!(snapshot.generation, generation);
-                    *applied.entry(generation).or_default() += 1;
-                    let titles: Vec<String> = snapshot
-                        .hits
-                        .iter()
-                        .filter(|hit| hit.dynamic)
-                        .map(|hit| hit.item.title.clone())
-                        .collect();
-                    return Some((generation, titles));
-                }
-                // Stale for the core: possible in principle, dropped there.
-                CoreUpdate::None => {}
-                other => panic!("{other:?}"),
-            }
-        } else {
-            h.apply(ev);
-        }
-        None
-    };
+    let (zone, entered, gate) = held_zone();
+    let mut h = harness_built(|_| {}, BTreeMap::new(), |p| p.with_time_zone(zone));
+    h.core.search("zone:1", now());
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the plugin searches");
     let mut generation = 0;
-    for key in 1..=10 {
-        let start = Instant::now();
-        generation = h.core.search(&format!("slow:{key}"), now()).generation;
-        slowest_keystroke = slowest_keystroke.max(start.elapsed());
-        let typed = Instant::now();
-        while typed.elapsed() < Duration::from_millis(15) {
-            match h.rx.try_recv() {
-                Ok(ev) => {
-                    if let Some(answer) = handle(&mut h, ev, &mut applied) {
-                        last = Some(answer);
-                    }
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(1)),
-            }
-        }
+    for key in 2..=10 {
+        generation = h.core.search(&format!("zone:{key}"), now()).generation;
     }
-    // The answer to the last keystroke.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while last.as_ref().is_none_or(|(g, _)| *g != generation) {
+    // Typed while the plugin is held: nothing of it has answered.
+    while let Ok(ev) = h.rx.try_recv() {
         assert!(
-            Instant::now() < deadline,
-            "no answer for the last keystroke"
+            !matches!(&ev, CoreEvent::Instance { event, .. }
+                if matches!(**event, CoreEvent::SearchResults { .. })),
+            "an answer while the plugin was held: {ev:?}"
         );
+        h.apply(ev);
+    }
+    gate.open();
+    let mut answers = Vec::new();
+    while answers.last().is_none_or(|(g, _)| *g != generation) {
         let ev = wait_event(&h.rx);
-        if let Some(answer) = handle(&mut h, ev, &mut applied) {
-            last = Some(answer);
+        let answered = match &ev {
+            CoreEvent::Instance { event, .. } => match **event {
+                CoreEvent::SearchResults { generation, .. } => Some(generation),
+                _ => None,
+            },
+            _ => None,
+        };
+        let update = h.apply(ev);
+        if let Some(answered) = answered {
+            let CoreUpdate::Results(snapshot) = update else {
+                panic!("the answer to {answered} was not applied: {update:?}");
+            };
+            let titles: Vec<String> = snapshot
+                .hits
+                .iter()
+                .filter(|hit| hit.dynamic)
+                .map(|hit| hit.item.title.clone())
+                .collect();
+            answers.push((answered, titles));
         }
     }
-    assert_eq!(last.unwrap().1, ["10"]);
-    assert!(
-        slowest_keystroke < Duration::from_millis(20),
-        "typing waited for the plugin: {slowest_keystroke:?}"
-    );
-    assert!(applied.values().all(|&n| n == 1), "{applied:?}");
-    assert!(
-        answers < 10,
-        "superseded searches were not skipped: {answers}"
-    );
-    // Under the deadline: the plugin is not broken.
+    assert_eq!(answers, [(generation, vec!["10".to_string()])]);
+    // The plugin searched twice: the held first keystroke and the last one.
+    assert_eq!(entered.try_iter().count(), 1);
     assert!(h.run("kitchen-sink/hello", "run").is_ok());
 }

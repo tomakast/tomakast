@@ -141,6 +141,11 @@ impl Timers {
                 MIN_DELAY.as_millis()
             ));
         }
+        self.schedule(delay, repeat)
+    }
+
+    /// [`start`](Self::start) without the minimum delay and interval.
+    fn schedule(&mut self, delay: Duration, repeat: bool) -> Result<u64, String> {
         let mut state = self.shared.lock();
         let active = state.timers.keys().filter(|k| k.0 == self.owner).count();
         if active >= MAX_TIMERS {
@@ -352,15 +357,44 @@ mod tests {
             .collect()
     }
 
-    /// Waits up to 10 s (a loaded machine) until `inbox` holds an event.
-    fn wait_for_event(inbox: &Inbox) {
+    /// The interval of the tests' timers: below [`MIN_REPEAT`] and [`MIN_DELAY`], which they
+    /// skip ([`Timers::schedule`]), so that many intervals pass in little time.
+    const INTERVAL: Duration = Duration::from_millis(5);
+
+    /// Waits up to 10 s (a loaded machine) until `done` holds.
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
         for _ in 0..2000 {
-            if inbox.len() > 0 {
+            if done() {
                 return;
             }
             sleep(Duration::from_millis(5));
         }
-        panic!("no timer fired");
+        panic!("timed out waiting for {what}");
+    }
+
+    /// Waits up to 10 s until `inbox` holds an event.
+    fn wait_for_event(inbox: &Inbox) {
+        wait_until("a timer to fire", || inbox.len() > 0);
+    }
+
+    /// Asserts that the thread parks: twenty intervals pass without a wake-up, within 10 s (a
+    /// re-plan that a loaded machine runs late may wake it first).
+    fn assert_parks(service: &TimerService, what: &str) {
+        for _ in 0..100 {
+            let before = service.wakeups();
+            sleep(INTERVAL * 20);
+            if service.wakeups() == before {
+                return;
+            }
+        }
+        panic!("{what}");
+    }
+
+    /// Waits up to 10 s until the thread has woken `n` more times: for a repeating timer,
+    /// about `n` intervals.
+    fn wait_wakeups(service: &TimerService, n: u64) {
+        let target = service.wakeups() + n;
+        wait_until("the timer thread to wake", || service.wakeups() >= target);
     }
 
     #[test]
@@ -368,24 +402,17 @@ mod tests {
         let service = TimerService::new();
         let inbox = Arc::new(Inbox::default());
         // Idle from the start: no wake-up at all.
-        sleep(Duration::from_millis(200));
+        sleep(INTERVAL * 20);
         assert_eq!(service.wakeups(), 0, "the thread ran with no timer");
 
         let mut timers = service.timers(Arc::clone(&inbox));
-        let id = timers.start(20, false).unwrap();
+        let id = timers.schedule(INTERVAL, false).unwrap();
         wait_for_event(&inbox);
         assert_eq!(fired(&inbox), [id]);
         assert!(timers.delivered(id));
 
         // Nothing is due any more: the thread parks.
-        sleep(Duration::from_millis(50));
-        let parked = service.wakeups();
-        sleep(Duration::from_millis(300));
-        assert_eq!(
-            service.wakeups(),
-            parked,
-            "the thread ran after the last timer"
-        );
+        assert_parks(&service, "the thread ran after the last timer");
     }
 
     #[test]
@@ -421,11 +448,11 @@ mod tests {
         let service = TimerService::new();
         let inbox = Arc::new(Inbox::default());
         let mut timers = service.timers(Arc::clone(&inbox));
-        let id = timers.start(250, true).unwrap();
+        let id = timers.schedule(INTERVAL, true).unwrap();
         // Five intervals pass while the plugin is busy: one event waits.
-        sleep(Duration::from_millis(1300));
+        wait_wakeups(&service, 6);
         assert_eq!(fired(&inbox), [id]);
-        sleep(Duration::from_millis(300));
+        wait_wakeups(&service, 3);
         assert!(fired(&inbox).is_empty(), "queued again before delivery");
         assert!(timers.delivered(id));
         wait_for_event(&inbox);
@@ -451,22 +478,15 @@ mod tests {
         let service = TimerService::new();
         let inbox = Arc::new(Inbox::default());
         let mut timers = service.timers(Arc::clone(&inbox));
-        let repeating = timers.start(250, true).unwrap();
-        let once = timers.start(10, false).unwrap();
-        wait_for_event(&inbox);
-        sleep(Duration::from_millis(300));
+        let repeating = timers.schedule(INTERVAL, true).unwrap();
+        let once = timers.schedule(INTERVAL, false).unwrap();
+        wait_until("both timers to fire", || inbox.len() == 2);
         timers.suspend(Instant::now() + Duration::from_secs(3600));
         assert_eq!(inbox.len(), 0, "queued events are dropped");
         // A timer started while suspended waits too.
-        let started = timers.start(10, false).unwrap();
-        sleep(Duration::from_millis(50));
-        let parked = service.wakeups();
-        sleep(Duration::from_millis(700));
-        assert_eq!(
-            service.wakeups(),
-            parked,
-            "the thread woke for a suspended plugin"
-        );
+        let started = timers.schedule(INTERVAL, false).unwrap();
+        // The thread re-plans for the suspension and the start, then parks.
+        assert_parks(&service, "the thread woke for a suspended plugin");
         assert_eq!(inbox.len(), 0);
         {
             let state = service.shared.lock();
@@ -479,7 +499,7 @@ mod tests {
         // Another plugin is not affected.
         let other_inbox = Arc::new(Inbox::default());
         let mut other = service.timers(Arc::clone(&other_inbox));
-        let id = other.start(10, false).unwrap();
+        let id = other.schedule(INTERVAL, false).unwrap();
         wait_for_event(&other_inbox);
         assert_eq!(fired(&other_inbox), [id]);
     }
