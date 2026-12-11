@@ -22,6 +22,15 @@ pub(crate) fn watch_config(
     path: &Path,
     on_change: impl Fn() + Send + 'static,
 ) -> anyhow::Result<ConfigWatch> {
+    watch_config_quiet(path, QUIET, on_change)
+}
+
+/// [`watch_config`] with `quiet` in place of [`QUIET`].
+fn watch_config_quiet(
+    path: &Path,
+    quiet: Duration,
+    on_change: impl Fn() + Send + 'static,
+) -> anyhow::Result<ConfigWatch> {
     // The file itself, and the file a symlink points to (dotfiles managers link it): edits
     // and our own writes land on the target, in its directory.
     let mut watched: Vec<PathBuf> = vec![path.to_path_buf()];
@@ -40,21 +49,10 @@ pub(crate) fn watch_config(
             Some((dir.to_path_buf(), p.file_name()?.to_os_string()))
         })
         .collect();
-    let wanted = names.clone();
+    let wanted: Vec<std::ffi::OsString> = names.iter().map(|(_, name)| name.clone()).collect();
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
-        let Ok(ev) = ev else {
-            return;
-        };
-        if matches!(ev.kind, EventKind::Access(_)) {
-            return;
-        }
-        let ours = ev.paths.iter().any(|p: &PathBuf| {
-            wanted
-                .iter()
-                .any(|(_, name)| p.file_name() == Some(name.as_os_str()))
-        });
-        if ours {
+        if ev.is_ok_and(|ev| concerns(&ev, &wanted)) {
             let _ = tx.send(());
         }
     })
@@ -68,62 +66,66 @@ pub(crate) fn watch_config(
     }
     std::thread::Builder::new()
         .name("tomakast-config-watch".into())
-        .spawn(move || {
-            while rx.recv().is_ok() {
-                // Wait out the burst.
-                while rx.recv_timeout(QUIET).is_ok() {}
-                on_change();
-            }
-        })
+        .spawn(move || debounce(&rx, quiet, on_change))
         .context("starting the config watch thread")?;
     Ok(ConfigWatch { _watcher: watcher })
+}
+
+/// Whether `ev` changes a file named one of `names` (reads do not).
+fn concerns(ev: &notify::Event, names: &[std::ffi::OsString]) -> bool {
+    !matches!(ev.kind, EventKind::Access(_))
+        && ev.paths.iter().any(|p: &PathBuf| {
+            names
+                .iter()
+                .any(|name| p.file_name() == Some(name.as_os_str()))
+        })
+}
+
+/// Calls `on_change` once for each burst of changes on `rx`, after `quiet` with none, until
+/// `rx` closes.
+fn debounce(rx: &mpsc::Receiver<()>, quiet: Duration, on_change: impl Fn()) {
+    while rx.recv().is_ok() {
+        // Wait out the burst.
+        while rx.recv_timeout(quiet).is_ok() {}
+        on_change();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    fn count_after(dir: &tempfile::TempDir, writes: impl FnOnce()) -> usize {
-        count_for(&dir.path().join("config.toml"), writes)
-    }
-
-    fn count_for(path: &std::path::Path, writes: impl FnOnce()) -> usize {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let _watch = watch_config(path, move || {
-            seen.fetch_add(1, Ordering::SeqCst);
-        })
-        .unwrap();
-        writes();
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        calls.load(Ordering::SeqCst)
-    }
+    use std::cell::Cell;
+    use std::time::Duration;
 
     #[test]
     fn config_watch_fires_once_per_burst() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let n = count_after(&dir, || {
-            // Back to back: a gap on a loaded machine must not split the burst.
-            for i in 0..3 {
-                std::fs::write(&file, format!("# {i}\n")).unwrap();
-            }
-        });
-        assert_eq!(n, 1);
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..3 {
+            tx.send(()).unwrap();
+        }
+        drop(tx);
+        let calls = Cell::new(0);
+        debounce(&rx, QUIET, || calls.set(calls.get() + 1));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
     fn config_watch_ignores_other_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = dir.path().join("tomakast.db");
-        let n = count_after(&dir, || std::fs::write(&other, "x").unwrap());
-        assert_eq!(n, 0);
+        use notify::event::{AccessKind, CreateKind, ModifyKind};
+        let names = ["config.toml".into()];
+        let event =
+            |kind, file: &str| notify::Event::new(kind).add_path(PathBuf::from("/d").join(file));
+        let write = EventKind::Modify(ModifyKind::Any);
+        assert!(concerns(&event(write, "config.toml"), &names));
+        assert!(concerns(
+            &event(EventKind::Create(CreateKind::File), "config.toml"),
+            &names
+        ));
+        assert!(!concerns(&event(write, "tomakast.db"), &names));
+        assert!(!concerns(
+            &event(EventKind::Access(AccessKind::Any), "config.toml"),
+            &names
+        ));
     }
 
     #[cfg(unix)]
@@ -135,7 +137,13 @@ mod tests {
         std::fs::write(&target, "# 0\n").unwrap();
         let link = dir.path().join("config.toml");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let n = count_for(&link, || std::fs::write(&target, "# 1\n").unwrap());
-        assert_eq!(n, 1);
+        let (tx, rx) = mpsc::channel();
+        let _watch = watch_config_quiet(&link, Duration::from_millis(10), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        std::fs::write(&target, "# 1\n").unwrap();
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("a write to the link's target is seen");
     }
 }

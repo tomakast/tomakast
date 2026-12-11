@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
-use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::testing::{FakeModule, Gate, wait_event};
 use tomakast_core::{
     Core, Effect, FieldKind, FormField, FormView, Icon, Item, ItemId, ItemKind, ListRow, ListView,
     LocalNow, RankWeights, SearchMode, View, ViewId,
@@ -342,7 +342,8 @@ fn items_changed_recomputes_results(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn enter_does_not_wait_for_the_action(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), hide).with_delay(Duration::from_millis(500));
+    let gate = Gate::shut();
+    let module = FakeModule::new(items(), hide).with_gate(gate.clone());
     let launcher = setup_with(cx, module);
 
     press(cx, "enter");
@@ -350,6 +351,7 @@ fn enter_does_not_wait_for_the_action(cx: &mut TestAppContext) {
     // The module is still busy: the action has not run and the window is open.
     assert!(launcher.calls.lock().unwrap().is_empty());
     assert!(is_visible(cx));
+    gate.open();
     deliver(cx, &launcher.core);
     assert_eq!(launcher.calls.lock().unwrap().len(), 1);
     assert!(!is_visible(cx));

@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -331,9 +330,16 @@ fn detail_actions_run_by_enter_and_from_the_panel(cx: &mut TestAppContext) {
 fn detail_without_actions_ignores_enter(cx: &mut TestAppContext) {
     let module = FakeModule::new(items(), push_detail).with_view_events(nothing);
     let events = module.view_events.clone();
-    pushed(cx, module);
+    let core = pushed(cx, module);
 
     press(cx, "enter");
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(events.lock().unwrap().is_empty());
+    // Escape pops the detail, which tells the module `Closed`. The module serves events in
+    // order: one Enter had sent would come first.
+    press(cx, "escape");
+    deliver(cx, &core);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [(ViewId("fake/detail".into()), ViewEvent::Closed)]
+    );
+    assert!(core.borrow().events().is_empty());
 }

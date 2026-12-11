@@ -166,9 +166,9 @@ fn stalled_client_does_not_wedge_server() {
     // Connects and never sends a line; stays open for the whole test.
     let _stalled =
         Stream::connect(path.as_path().to_fs_name::<GenericFilePath>().unwrap()).unwrap();
-    let started = std::time::Instant::now();
+    // Answered while the stalled client is still connected: a wedged server fails the send
+    // at `CLIENT_TIMEOUT`.
     send_at(&loc, &Request::Toggle).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         Request::Toggle

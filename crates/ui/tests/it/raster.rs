@@ -43,15 +43,22 @@ fn square() -> Job {
     svg(r#"<rect width="50" height="100" fill="red"/>"#)
 }
 
+/// Runs `job` held to [`stall_limit`]: a job a test means to stop.
 fn run(client: &mut Client, job: &Job) -> Result<tomakast_raster::Pixels, String> {
     client.run(job, stall_limit(), |_| {})
+}
+
+/// Runs `job`, which is quick, with a limit only a hung helper reaches: a loaded machine
+/// can hold a quick job past [`stall_limit`].
+fn run_quick(client: &mut Client, job: &Job) -> Result<tomakast_raster::Pixels, String> {
+    client.run(job, Duration::from_secs(10), |_| {})
 }
 
 #[test]
 fn the_helper_rasterizes_an_svg_and_decodes_a_png() {
     let mut client = client();
 
-    let raster = run(&mut client, &square()).unwrap();
+    let raster = run_quick(&mut client, &square()).unwrap();
     assert_eq!((raster.width, raster.height), (200, 100));
     let at = |x: u32, y: u32| {
         let ix = ((y * raster.width + x) * 4) as usize;
@@ -60,7 +67,7 @@ fn the_helper_rasterizes_an_svg_and_decodes_a_png() {
     assert_eq!(at(10, 50), [255, 0, 0, 255]);
     assert_eq!(at(150, 50), [0, 0, 0, 0]);
 
-    let bitmap = run(&mut client, &Job::Bitmap(Arc::from(png(3, 2)))).unwrap();
+    let bitmap = run_quick(&mut client, &Job::Bitmap(Arc::from(png(3, 2)))).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (3, 2));
     assert_eq!(&bitmap.rgba[..4], [255, 0, 0, 255]);
 }
@@ -70,23 +77,23 @@ fn the_helper_rasterizes_an_svg_and_decodes_a_png() {
 #[test]
 fn a_hung_job_is_stopped_at_the_limit_and_the_next_one_runs() {
     let mut client = client();
-    run(&mut client, &square()).unwrap();
+    run_quick(&mut client, &square()).unwrap();
 
     let start = Instant::now();
     let err = run(&mut client, &Job::Sleep(Duration::from_secs(30))).unwrap_err();
     assert!(err.contains("still rasterizing"), "{err}");
     assert!(start.elapsed() < stall_limit() * 4, "{:?}", start.elapsed());
 
-    assert!(run(&mut client, &square()).is_ok());
+    assert!(run_quick(&mut client, &square()).is_ok());
 }
 
 /// A panic is answered as a refusal; the helper goes on.
 #[test]
 fn a_panic_is_a_refusal() {
     let mut client = client();
-    let err = run(&mut client, &Job::Panic).unwrap_err();
+    let err = run_quick(&mut client, &Job::Panic).unwrap_err();
     assert!(err.contains("panicked"), "{err}");
-    assert!(run(&mut client, &square()).is_ok());
+    assert!(run_quick(&mut client, &square()).is_ok());
 }
 
 /// A job that needs more memory than the helper may have stops the helper, not the app.
@@ -99,7 +106,7 @@ fn a_job_past_the_memory_limit_is_refused() {
         .run(&Job::Allocate(mib), Duration::from_secs(10), |_| {})
         .unwrap_err();
     assert!(err.contains("stopped"), "{err}");
-    assert!(run(&mut client, &square()).is_ok());
+    assert!(run_quick(&mut client, &square()).is_ok());
 }
 
 /// The re-review's probes: a turbulence in a pattern scaled 50 times (refused by the
@@ -108,7 +115,7 @@ fn a_job_past_the_memory_limit_is_refused() {
 #[test]
 fn costly_documents_are_refused_in_time() {
     let mut client = client();
-    run(&mut client, &square()).unwrap();
+    run_quick(&mut client, &square()).unwrap();
     let pattern = svg(
         r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="10" height="10"><feTurbulence baseFrequency="0.05" numOctaves="10"/></filter><pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10" patternTransform="scale(50)"><rect width="10" height="10" filter="url(#f)"/></pattern><rect width="100" height="100" fill="url(#p)"/>"#,
     );
@@ -120,7 +127,7 @@ fn costly_documents_are_refused_in_time() {
         assert!(run(&mut client, &job).is_err());
         assert!(start.elapsed() < stall_limit() * 2, "{:?}", start.elapsed());
         // The helper may have been stopped: the next job starts it again.
-        run(&mut client, &square()).unwrap();
+        run_quick(&mut client, &square()).unwrap();
     }
 }
 

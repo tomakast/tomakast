@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use tomakast_core::index::Action;
 use tomakast_core::store::Store;
-use tomakast_core::testing::{FakeModule, wait_event};
+use tomakast_core::testing::{FakeModule, Gate, wait_event};
 use tomakast_core::{
     Core, CoreUpdate, DetailField, DetailView, Effect, Icon, Item, ItemId, ItemKind, ListRow,
     ListView, LocalNow, RankWeights, ReadingKind, ScratchpadView, SearchMode, Toast, ToastKind,
@@ -968,39 +968,60 @@ fn reply_for_an_earlier_window_does_not_close_the_new_one(cx: &mut TestAppContex
 /// grid's selection, is pending sends nothing; once the reply is in, Enter works again.
 #[test]
 fn enter_is_ignored_while_an_action_is_pending() {
-    // (case, the view the root action pushes: none, Enter runs the root row)
-    let cases: [(&str, Option<Push>); 3] = [
-        ("the root", None),
-        ("a pushed list", Some(push_sub)),
-        ("a pushed grid", Some(crate::detail_grid::push_grid)),
+    // (case, the view the root action pushes: none, Enter runs the root row; the selected
+    // row, the key to the next row, that row)
+    let cases: [(&str, Option<Push>, &str, &str, &str); 3] = [
+        ("the root", None, "fake/files", "down", "fake/firefox"),
+        ("a pushed list", Some(push_sub), "alpha", "down", "beta"),
+        (
+            "a pushed grid",
+            Some(crate::detail_grid::push_grid),
+            "t0",
+            "right",
+            "t1",
+        ),
     ];
-    for (case, push) in cases {
+    for (case, push, first, key, next) in cases {
         let cx = &mut TestAppContext::single();
-        let module = FakeModule::new(items(), push.unwrap_or(nothing))
-            .with_view_events(|_, _| Ok(vec![]))
-            .with_delay(Duration::from_millis(50));
+        let module =
+            FakeModule::new(items(), push.unwrap_or(nothing)).with_view_events(|_, _| Ok(vec![]));
         let (calls, events) = (module.calls.clone(), module.view_events.clone());
         let core = match push {
             Some(_) => pushed(cx, module),
             None => setup(cx, module),
         };
-        // The requests Enter sent: actions of the root row, or events of the view.
-        let sent = || match push {
-            Some(_) => events.lock().unwrap().len(),
-            None => calls.lock().unwrap().len(),
+        // The rows Enter sent requests for: items of the root, or rows of the view.
+        let sent = || -> Vec<String> {
+            match push {
+                Some(_) => events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(_, event)| match event {
+                        ViewEvent::ActionChosen { row_id, .. } => Some(row_id.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                None => calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, _)| id.as_str().to_string())
+                    .collect(),
+            }
         };
 
         press(cx, "enter");
         press(cx, "enter");
         deliver(cx, &core);
-        // A second request, had it been sent, would have been answered by now.
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(sent(), 1, "{case}");
-        assert!(core.borrow().events().is_empty(), "{case}");
-
+        // Enter works again once the reply is in; on the next row, so that its request is
+        // told from a second one of the first row. The module serves requests in order: a
+        // second one, had it been sent, would be answered first.
+        press(cx, key);
         press(cx, "enter");
         deliver(cx, &core);
-        assert_eq!(sent(), 2, "{case}: Enter works again once the reply is in");
+        assert_eq!(sent(), [first, next], "{case}");
+        assert!(core.borrow().events().is_empty(), "{case}");
     }
 }
 
@@ -1247,17 +1268,32 @@ fn replace_items_effect_refreshes_the_root_list(cx: &mut TestAppContext) {
 /// Files, Firefox (fake), Slow (slow), Terminal (fake).
 #[gpui_kit::test]
 fn a_hung_module_does_not_block_enter_on_other_providers(cx: &mut TestAppContext) {
-    let slow_item = Item {
-        id: ItemId::new("slow", "s"),
-        ..item("s", "Slow")
+    let slow_item = |local: &str, title: &str| Item {
+        id: ItemId::new("slow", local),
+        ..item(local, title)
     };
-    let slow = FakeModule::new(vec![slow_item], nothing)
-        .with_id("slow")
-        .with_delay(Duration::from_millis(300));
+    let gate = Gate::shut();
+    let slow = FakeModule::new(
+        vec![slow_item("s", "Slow"), slow_item("t", "Slower")],
+        nothing,
+    )
+    .with_id("slow")
+    .with_gate(gate.clone());
     let fast = FakeModule::new(items(), nothing);
     let (slow_calls, fast_calls) = (slow.calls.clone(), fast.calls.clone());
+    let slow_ran = || -> Vec<String> {
+        slow_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, _)| id.as_str().to_string())
+            .collect()
+    };
     let core = setup_modules(cx, vec![slow, fast]);
-    assert_eq!(row_titles(cx), ["Files", "Firefox", "Slow", "Terminal"]);
+    assert_eq!(
+        row_titles(cx),
+        ["Files", "Firefox", "Slow", "Slower", "Terminal"]
+    );
 
     press(cx, "down");
     press(cx, "down");
@@ -1269,41 +1305,53 @@ fn a_hung_module_does_not_block_enter_on_other_providers(cx: &mut TestAppContext
     press(cx, "enter");
     deliver(cx, &core);
     assert_eq!(fast_calls.lock().unwrap().len(), 1);
-    assert!(
-        slow_calls.lock().unwrap().is_empty(),
-        "the slow module is still busy"
-    );
+    assert!(slow_ran().is_empty(), "the slow module is still busy");
 
+    gate.open();
     deliver(cx, &core);
-    // A second slow request, had it been sent, would have run by now.
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(slow_calls.lock().unwrap().len(), 1);
+    // Enter on the next slow row: the module serves requests in order, so a second request
+    // of the first row, had it been sent, would be answered first.
+    press(cx, "down");
+    press(cx, "down");
+    press(cx, "enter");
+    deliver(cx, &core);
+    assert_eq!(slow_ran(), ["slow/s", "slow/t"]);
     assert!(core.borrow().events().is_empty());
 }
 
 /// A pending action stops gating Enter after 5 s.
 #[gpui_kit::test]
 fn the_enter_gate_expires_after_five_seconds(cx: &mut TestAppContext) {
-    let module = FakeModule::new(items(), nothing).with_delay(Duration::from_millis(100));
+    let module = FakeModule::new(items(), nothing);
     let calls = module.calls.clone();
     let core = setup(cx, module);
 
+    // Each Enter on a row of its own (Files, Firefox, Terminal), so that the requests sent
+    // tell which Enter sent them.
     press(cx, "enter");
     cx.executor().advance_clock(Duration::from_millis(4900));
     cx.run_until_parked();
+    press(cx, "down");
     press(cx, "enter");
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
+    press(cx, "down");
     press(cx, "enter");
     deliver(cx, &core);
     deliver(cx, &core);
 
-    assert_eq!(calls.lock().unwrap().len(), 2);
-    std::thread::sleep(Duration::from_millis(250));
-    assert!(
-        core.borrow().events().is_empty(),
+    let ran: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| id.as_str().to_string())
+        .collect();
+    assert_eq!(
+        ran,
+        ["fake/files", "fake/terminal"],
         "the Enter at 4.9 s was ignored"
     );
+    assert!(core.borrow().events().is_empty());
 }
 
 /// Review r1 #1: views are told apart by push, not by id. A reply for a
@@ -1743,10 +1791,17 @@ fn the_window_going_flushes_and_closes_every_stack_entry() {
             "{case}"
         );
 
-        // Each view is closed once: a new window has none of them.
+        // Each view is closed once: a new window has none of them. The module serves
+        // requests in order: a `Closed` sent again would be answered before a root action.
         show(cx);
         hide_launcher(cx);
-        std::thread::sleep(Duration::from_millis(50));
+        show(cx);
+        press(cx, "enter");
+        let update = next_update(&core);
+        assert!(
+            matches!(update, CoreUpdate::ActionDone { .. }),
+            "{case}: {update:?}"
+        );
         assert!(core.borrow().events().is_empty(), "{case}");
         assert_eq!(events.lock().unwrap().len(), 4, "{case}");
     }

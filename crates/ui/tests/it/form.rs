@@ -6,7 +6,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext as _, BorrowAppContext as _, QuitMode, TestAppContext};
@@ -266,7 +265,7 @@ fn pushed(cx: &mut TestAppContext, module: FakeModule) -> (Rc<RefCell<Core>>, Ev
 
 #[gpui_kit::test]
 fn invalid_date_blocks_submit(cx: &mut TestAppContext) {
-    let (_core, events) = pushed(
+    let (core, events) = pushed(
         cx,
         FakeModule::new(items(), push_date).with_view_events(nothing),
     );
@@ -274,13 +273,17 @@ fn invalid_date_blocks_submit(cx: &mut TestAppContext) {
 
     type_text(cx, "2026-13-40");
     press(cx, SUBMIT);
-    std::thread::sleep(Duration::from_millis(100));
 
-    assert!(events.lock().unwrap().is_empty(), "submit must be blocked");
     assert_eq!(
         label_of(cx, ("form-error", 0)).as_deref(),
         Some("Enter a date as YYYY-MM-DD")
     );
+    // Escape pops the form, which tells the module `Closed`. The module serves events in
+    // order: a submit sent would come first.
+    press(cx, "escape");
+    deliver(cx, &core);
+    let seen: Vec<ViewEvent> = events.lock().unwrap().iter().map(|e| e.1.clone()).collect();
+    assert_eq!(seen, [ViewEvent::Closed], "submit must be blocked");
 }
 
 #[gpui_kit::test]
