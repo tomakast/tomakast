@@ -1506,7 +1506,7 @@ impl LauncherView {
 
     /// Scrolls the root list to show line `line` of row `row` (a row's only line, or a
     /// line of a Pinned grid's tiles). Going `up` onto the first line of a section brings
-    /// its label into view too.
+    /// its label into view too. A line in full view already stays where it is.
     fn reveal(&mut self, row: usize, line: usize, up: bool) {
         let shown = match row.checked_sub(1) {
             Some(above) if up && line == 0 && matches!(self.rows[above], RootRow::Label(_)) => {
@@ -1514,7 +1514,14 @@ impl LauncherView {
             }
             _ => (row, line),
         };
-        if let Some(item) = self.items.iter().position(|&item| item == shown) {
+        let Some(item) = self.items.iter().position(|&item| item == shown) else {
+            return;
+        };
+        let viewport = self.scroll.viewport_bounds();
+        let in_view = self.scroll.bounds_for_item(item).is_some_and(|bounds| {
+            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+        });
+        if !in_view {
             self.scroll.scroll_to_reveal_item(item);
         }
     }

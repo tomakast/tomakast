@@ -831,6 +831,54 @@ fn the_pinned_grid_takes_the_arrows_and_enter(cx: &mut TestAppContext) {
     assert_eq!(ran, [ItemId::new("fake", "files")]);
 }
 
+/// 7 pins in the Pinned grid, more than one line: Down moves a line (from the second tile to
+/// the second of the next line, or the short last line's last tile), Down from the last line
+/// goes to the row under the grid, and Up from that row comes back to the grid's last tile.
+#[gpui_kit::test]
+fn the_pinned_grid_walks_its_lines(cx: &mut TestAppContext) {
+    let mut items: Vec<Item> = (0..7)
+        .map(|ix| item(&format!("p{ix}"), &format!("P{ix}")))
+        .collect();
+    items.push(item("zed", "Zed"));
+    let mut core = new_core();
+    core.register(Box::new(FakeModule::new(items, hide)));
+    core.set_pins((0..7).map(|ix| format!("fake/p{ix}")).collect());
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    install(cx, core.clone());
+    cx.update(|cx| {
+        cx.update_global::<LauncherController, _>(|c, _| c.set_pins_layout(PinsLayout::Grid))
+    });
+    show(cx);
+    let tile = |title: String| -> usize { title[1..].parse().unwrap() };
+
+    assert_eq!(highlighted_rows(cx), ["P0"]);
+    // Down from the first tile: the first of the next line, as many tiles on as a line holds.
+    press(cx, "down");
+    let per_line = tile(highlighted_rows(cx).remove(0));
+    assert!((2..7).contains(&per_line), "{per_line} tiles to a line");
+    press(cx, "up");
+    press(cx, "right");
+    press(cx, "down");
+    assert_eq!(
+        highlighted_rows(cx),
+        [format!("P{}", (1 + per_line).min(6))]
+    );
+    // Down to the last line, then off the grid to the row under it.
+    for _ in 0..7 {
+        if tile(highlighted_rows(cx).remove(0)) / per_line == 6 / per_line {
+            break;
+        }
+        press(cx, "down");
+    }
+    press(cx, "down");
+    assert_eq!(highlighted_rows(cx), ["Zed"]);
+    press(cx, "up");
+    assert_eq!(highlighted_rows(cx), ["P6"]);
+}
+
 fn query_selection(cx: &mut TestAppContext) -> std::ops::Range<usize> {
     let w = window(cx);
     cx.update_window(w, |root, _, cx| {

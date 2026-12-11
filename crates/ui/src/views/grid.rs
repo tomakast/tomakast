@@ -122,6 +122,7 @@ pub(crate) fn tile(
         .id(("tile", ix))
         .role(Role::ListItem)
         .aria_label(caption.to_string())
+        .aria_selected(selected)
         .test_support()
         .flex_1()
         .min_w_0()
