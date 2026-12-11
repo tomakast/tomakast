@@ -105,7 +105,8 @@ impl SearchEngine {
     /// [`PATH_TIE_PENALTY`] and are dropped on a miss or the empty query. A dynamic item whose id is
     /// indexed is skipped: the indexed item wins. A fallback
     /// (`ItemKind::Fallback`) is kept only when every other hit is a file or
-    /// folder from a dynamic source, and there is at least one.
+    /// folder, and there is at least one: dynamic, or indexed (a pinned file the
+    /// files module published).
     ///
     /// Ties: dynamic items before static ones, dynamic items in the order of
     /// `dynamic`, static items by case-insensitive title.
@@ -202,7 +203,7 @@ impl SearchEngine {
         }
         // The tie-break key is computed once per hit, not once per comparison.
         hits.sort_by(|(ta, a), (tb, b)| b.score.total_cmp(&a.score).then_with(|| ta.cmp(tb)));
-        let is_path = |hit: &Hit| hit.dynamic && hit.item.kind.is_path();
+        let is_path = |hit: &Hit| hit.item.kind.is_path();
         let is_fallback = |hit: &Hit| hit.dynamic && hit.item.kind == ItemKind::Fallback;
         let keep_fallbacks = hits.iter().any(|(_, hit)| is_path(hit))
             && hits.iter().all(|(_, hit)| is_path(hit) || is_fallback(hit));

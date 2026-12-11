@@ -378,6 +378,23 @@ fn fallback_goes_when_anything_else_matches() {
 }
 
 #[test]
+fn fallback_stays_beside_a_pinned_file() {
+    let mut e = engine(vec![item("firefox", "Firefox")]);
+    let file = path_item(ItemKind::File, "report.pdf", "~/report.pdf");
+    e.index_mut()
+        .replace_provider("files", vec![Item::clone(&file)]);
+    e.set_pins(vec![file.id.clone()]);
+    // The files module's own answer: its copy of the pinned file gives way to the indexed one.
+    let hits = e.search_with("report", at(0, 0), &[search_more("report"), file]);
+    let mut shown = titles(&hits);
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        ["Search Files for \u{201c}report\u{201d}", "report.pdf"]
+    );
+}
+
+#[test]
 fn fallback_goes_without_a_matching_file() {
     let mut e = engine(vec![]);
     let file = path_item(ItemKind::File, "fire.txt", "~/fire.txt");
