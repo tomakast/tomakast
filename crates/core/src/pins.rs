@@ -63,7 +63,7 @@ impl PinEntry {
     pub fn item_id(&self) -> ItemId {
         match self {
             PinEntry::Item(id) => id.clone(),
-            PinEntry::File(path) => file_item_id(&resolve_path(path.clone())),
+            PinEntry::File(path) => file_item_id(&resolve_pin_path(path.clone())),
         }
     }
 }
@@ -98,6 +98,18 @@ pub fn resolve_path(path: PathBuf) -> PathBuf {
         return path;
     }
     std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// A pinned path as the files module's index holds it: its folder resolved as
+/// [`resolve_path`] does, its own name kept. The index lists links as they are, so a pinned
+/// link is the link, not its target. A path with no folder or no name is returned as given.
+pub fn resolve_pin_path(path: PathBuf) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+            resolve_path(parent.to_path_buf()).join(name)
+        }
+        _ => path,
+    }
 }
 
 /// Which entries a [`PinEdit::Move`] steps over: all of them, or the file entries only.

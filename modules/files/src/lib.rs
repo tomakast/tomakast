@@ -36,7 +36,7 @@ use tomakast_core::{
     Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
     PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, PinEdit, PinEntry, PinScope,
     QueryReading, SearchAnswer, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent, ViewId,
-    modified_label, resolve_path,
+    modified_label, resolve_pin_path,
 };
 
 use crate::filter::{Clock, DateField, Filters, SortKey, Where};
@@ -523,7 +523,7 @@ impl FilesModule {
             on_change: Some(Box::new(move |paths| {
                 let watch = pin_watch.lock().unwrap_or_else(PoisonError::into_inner);
                 let touched = !watch.is_empty()
-                    && paths.is_none_or(|paths| paths.iter().any(|p| watch.contains(p)));
+                    && paths.is_none_or(|paths| paths.iter().any(|(p, _)| watch.contains(p)));
                 drop(watch);
                 if touched {
                     pin_touched.ask();
@@ -685,7 +685,7 @@ impl FilesModule {
                 continue;
             };
             // As the index holds it, so the item is the one a search finds.
-            let path = resolve_path(path);
+            let path = resolve_pin_path(path);
             let id = item_id(&path);
             if !pinned.iter().any(|(p, _)| *p == id) {
                 pinned.push((id, path));
@@ -1279,10 +1279,9 @@ impl FilesModule {
         action_id: &str,
         screen_query: Option<&str>,
     ) -> anyhow::Result<Vec<Effect>> {
-        let _ = screen_query;
         match action_id {
             "open" | "reveal" | "copy-path" => {}
-            PIN_ACTION | UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION => {}
+            id if is_pin_action(id) => {}
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             PREVIEW_ACTION => {}
             #[cfg(target_os = "linux")]
@@ -1462,7 +1461,7 @@ fn is_pin_action(id: &str) -> bool {
 }
 
 /// The root list's fallback for `query`: the core keeps it only when every other hit is a
-/// file or folder, and then it leads.
+/// file or folder, and then it leads, unless a pinned file is lifted above it.
 fn more_item(query: &str) -> Item {
     Item {
         id: ItemId::new(PROVIDER, MORE),
@@ -2407,6 +2406,95 @@ mod tests {
                 entry,
                 up: false,
                 scope: PinScope::Files
+            })]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pinned_link_is_the_link() {
+        let env = Env::new();
+        let real = env.touch("real.txt");
+        let link = env.home.join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut module = start_pinned(&env, &["file:~/link.txt"], &link);
+        let published = env.published();
+        assert_eq!(ids(&published), ["files/search", item_id(&link).as_str()]);
+        assert_eq!(published[1].title, "link.txt");
+        let row = module.root("link").remove(0);
+        assert_eq!(row.id, item_id(&link));
+        assert!(action_ids(&row).contains(&UNPIN_ACTION));
+    }
+
+    /// Waits for the module to ask for a republish after `asked` asks, then republishes until
+    /// it publishes `want` (a walk may ask first).
+    fn republished(module: &mut FilesModule, env: &Env, asked: usize, want: &[&str]) {
+        wait_for("a republish", || {
+            env.pin_wakes.load(Ordering::SeqCst) > asked
+        });
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            module.on_wake(PINS).unwrap();
+            if ids(&env.published()) == want {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "published {:?}",
+                ids(&env.published())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_config_reload_republishes_the_pins() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        fs::write(env.config_file(), "").unwrap();
+        // The config file followed; no folder watched.
+        let mut module = env.start_watching(
+            &a,
+            Options {
+                watch_cap: 0,
+                ..Options::default()
+            },
+        );
+        module.on_wake(PINS).unwrap();
+        assert_eq!(ids(&env.published()), ["files/search"]);
+
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::write(env.config_file(), "pins = [\"file:~/a.txt\"]\n").unwrap();
+        republished(
+            &mut module,
+            &env,
+            asked,
+            &["files/search", item_id(&a).as_str()],
+        );
+
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::write(env.config_file(), "pins = []\n").unwrap();
+        republished(&mut module, &env, asked, &["files/search"]);
+    }
+
+    #[test]
+    fn a_pin_whose_file_is_gone_is_unpinned_and_moved() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        let item = module.root("a.txt").remove(0);
+        fs::remove_file(&a).unwrap();
+        let entry = "file:~/a.txt".to_string();
+        assert_eq!(
+            module.run_action(&item, UNPIN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Unpin(entry.clone()))]
+        );
+        assert_eq!(
+            module.run_action(&item, PIN_DOWN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Move {
+                entry,
+                up: false,
+                scope: PinScope::All
             })]
         );
     }

@@ -52,19 +52,23 @@ fn to_config_round_trip() {
     assert_eq!(PinEntry::parse(&item.to_config(home()), home()), Some(item));
 }
 
-// Links are followed on macOS only (see `resolve_path`).
+// Folders are resolved on macOS only (see `resolve_path`).
 #[cfg(target_os = "macos")]
 #[test]
-fn file_id_follows_symlink() {
+fn file_id_resolves_the_folder_and_keeps_the_link() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let real = dir.join("real");
     std::fs::create_dir(&real).unwrap();
     let real_a = real.join("a.txt");
     std::fs::write(&real_a, "x").unwrap();
-    let link = dir.join("link");
-    std::os::unix::fs::symlink(&real_a, &link).unwrap();
-    assert_eq!(PinEntry::File(link).item_id(), file_item_id(&real_a));
+    // A link to `a.txt`, reached through a linked folder.
+    std::os::unix::fs::symlink(&real_a, real.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(&real, dir.join("linked")).unwrap();
+    let pinned = PinEntry::File(dir.join("linked/link.txt"));
+    // The index lists links as they are: the link is pinned, not its target.
+    assert_eq!(pinned.item_id(), file_item_id(&real.join("link.txt")));
+    assert_ne!(pinned.item_id(), file_item_id(&real_a));
 }
 
 #[test]

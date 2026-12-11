@@ -49,7 +49,7 @@ const CLOCK_SLACK: Duration = Duration::from_secs(2);
 const MOST_WATCHES: usize = 200_000;
 
 /// Told the paths of a change: see [`Options::on_change`].
-pub(crate) type OnChange = Box<dyn Fn(Option<&[PathBuf]>) + Send>;
+pub(crate) type OnChange = Box<dyn Fn(Option<&[(PathBuf, bool)]>) + Send>;
 /// Told the `[files]` table and the `pins` list: see [`Live::start`].
 type OnSettings = Box<dyn Fn(&FilesSettings, &[String]) + Send>;
 
@@ -77,9 +77,9 @@ pub(crate) struct Options {
     /// Called once, on the thread, right after the first index is in place: the snapshot
     /// read back, or the first walk.
     pub on_first_walk: Option<Box<dyn FnOnce() + Send>>,
-    /// Called on the thread with every path of a batch of watcher events once it is applied
-    /// (those the index leaves out too), and with `None` right before a walk is swapped in:
-    /// anything may have changed.
+    /// Called on the thread with every path of a batch of watcher events (those the index
+    /// leaves out too) and whether it was structural, right before the batch is applied, and
+    /// with `None` right before a walk is swapped in: anything may have changed.
     pub on_change: Option<OnChange>,
     /// The snapshot file: read at start, written after every walk. `None`: none is kept.
     pub snapshot: Option<PathBuf>,
@@ -495,15 +495,10 @@ impl Worker {
         }
         if !batch.paths.is_empty() {
             let paths: Vec<(PathBuf, bool)> = batch.paths.into_iter().collect();
-            let reported: Option<Vec<PathBuf>> = self
-                .opts
-                .on_change
-                .is_some()
-                .then(|| paths.iter().map(|(p, _)| p.clone()).collect());
-            self.apply(paths);
-            if let (Some(changed), Some(paths)) = (&self.opts.on_change, reported) {
+            if let Some(changed) = &self.opts.on_change {
                 changed(Some(&paths));
             }
+            self.apply(paths);
         }
     }
 
