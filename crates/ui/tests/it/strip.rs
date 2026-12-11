@@ -3202,7 +3202,7 @@ fn a_stale_search_tile_has_no_add_to_home(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(116));
     cx.run_until_parked();
 
-    assert_eq!(panel_actions(cx), ["Run"], "the first row's panel");
+    assert_eq!(panel_actions(cx), ["Run", "Pin"], "the first row's panel");
 }
 
 /// The tile turned stale between opening the panel and choosing "Add to Home" (a new search

@@ -260,7 +260,7 @@ fn typing_filters_the_actions_on_any_layout(cx: &mut TestAppContext) {
     for _ in 0..3 {
         press(cx, "backspace");
     }
-    assert_eq!(panel_titles(cx).len(), 3);
+    assert_eq!(panel_titles(cx).len(), 4);
     // "copy" typed on the Russian layout.
     type_text(cx, "сщзн");
     assert_eq!(panel_titles(cx), ["Copy Path"]);
@@ -573,7 +573,7 @@ fn plugin_settings_is_offered_for_a_listed_plugin_with_something_to_set(cx: &mut
             })
         });
         press(cx, TOGGLE);
-        let mut expected = vec!["Open", "Reveal in Files", "Copy Path"];
+        let mut expected = vec!["Open", "Reveal in Files", "Copy Path", "Pin"];
         if offered {
             expected.push("Plugin Settings");
         }

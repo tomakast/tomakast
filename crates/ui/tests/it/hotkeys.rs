@@ -225,14 +225,14 @@ fn hotkey_entry_is_last_for_an_indexed_root_item_only() {
             "an indexed root item",
             true,
             false,
-            &["Open", "Reveal in Files", "Assign Hotkey…"],
-            Some(&["Open", "Reveal in Files", "Change Hotkey…"]),
+            &["Open", "Reveal in Files", "Pin", "Assign Hotkey…"],
+            Some(&["Open", "Reveal in Files", "Pin", "Change Hotkey…"]),
         ),
         (
             "no hotkey support",
             false,
             false,
-            &["Open", "Reveal in Files"],
+            &["Open", "Reveal in Files", "Pin"],
             None,
         ),
         ("a row of a pushed view", true, true, &["Pick"], None),
@@ -438,7 +438,7 @@ fn escape_returns_to_the_panel(cx: &mut TestAppContext) {
     assert!(!recording(cx));
     assert_eq!(
         panel_titles(cx),
-        ["Open", "Reveal in Files", "Assign Hotkey…"]
+        ["Open", "Reveal in Files", "Pin", "Assign Hotkey…"]
     );
 }
 

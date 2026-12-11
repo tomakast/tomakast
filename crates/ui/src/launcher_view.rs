@@ -15,14 +15,15 @@ use gpui_kit::{
 use tomakast_core::hotkeys::{HotkeyOrigin, HotkeyTarget};
 use tomakast_core::{
     Accessory, Action, Core, CoreUpdate, DYNAMIC_SEARCH_DEADLINE, FormView, Hit, ItemId, LocalNow,
-    PREVIEW_ACTION, Pattern, RequestId, SearchMode, SearchSnapshot, TileKey, Toast, ToastKind,
-    View, ViewEvent,
+    PIN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, Pattern, PinEdit, PinScope, RequestId, SearchMode,
+    SearchSnapshot, TileKey, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent,
 };
 
 use crate::chrome;
 use crate::hotkeys::{self, SharedHotkeys};
 use crate::icons::IconSpec;
 use crate::markdown::{LinkOpener, LinkPolicy, PolicyOpener};
+use crate::pins;
 use crate::preview::{self, PreviewPresenter, PreviewState};
 use crate::root_sections::{RootRow, kind_label, root_rows};
 use crate::shortcut;
@@ -1700,8 +1701,21 @@ impl LauncherView {
             return;
         };
         let has_preview = self.previews(&target, actions);
-        let mut entries: Vec<PanelEntry> =
-            actions.iter().cloned().map(PanelEntry::Action).collect();
+        let mut own: Vec<Action> = actions.to_vec();
+        let extra = match &target {
+            PanelTarget::Root(item) => {
+                let extra = self.launcher_pin_actions(item);
+                let hotkeys = self.hotkeys.borrow();
+                pins::retitle_unpin(&mut own, hotkeys.table.of(item).map(|h| &h.hotkey));
+                extra
+            }
+            _ => Vec::new(),
+        };
+        let mut entries: Vec<PanelEntry> = own
+            .into_iter()
+            .chain(extra)
+            .map(PanelEntry::Action)
+            .collect();
         if let PanelTarget::Tile(key) = &target
             && let Some(tile) = self.strip.tiles.iter().find(|tile| &tile.key == key)
         {
@@ -1844,9 +1858,78 @@ impl LauncherView {
         cx.notify();
     }
 
+    /// The actions of root item `id` as its module gave them.
+    fn hit_actions(&self, id: &ItemId) -> &[Action] {
+        self.hits
+            .iter()
+            .find(|h| &h.hit.item.id == id)
+            .map_or(&[], |h| &h.hit.item.actions[..])
+    }
+
+    /// The Pin, Unpin and Move entries the launcher adds to root item `id`.
+    fn launcher_pin_actions(&self, id: &ItemId) -> Vec<Action> {
+        let Some(root) = self.hits.iter().find(|h| &h.hit.item.id == id) else {
+            return Vec::new();
+        };
+        let Ok(core) = self.core.try_borrow() else {
+            return Vec::new();
+        };
+        pins::pin_actions(
+            &root.hit.item.actions,
+            core.pin_entry_of(&root.hit.item).as_deref(),
+            core.pin_position(id),
+            core.pins().len(),
+            self.hotkeys.borrow().table.of(id).map(|h| &h.hotkey),
+        )
+    }
+
+    /// Pins, unpins or moves root item `id` in `config.toml`; an error is a toast, and the
+    /// list is searched again, as the ranking changed.
+    fn edit_pin(&mut self, id: &ItemId, action_id: &str, cx: &mut Context<Self>) {
+        let edit = {
+            let Ok(core) = self.core.try_borrow() else {
+                self.show_error_toast("the core is busy".to_string(), cx);
+                return;
+            };
+            let Some(item) = self.hits.iter().map(|h| &h.hit.item).find(|i| &i.id == id) else {
+                return;
+            };
+            let Some(entry) = core.pin_entry_of(item) else {
+                return;
+            };
+            match action_id {
+                PIN_ACTION => PinEdit::Pin(entry),
+                UNPIN_ACTION => PinEdit::Unpin(entry),
+                _ => PinEdit::Move {
+                    entry,
+                    up: action_id == PIN_UP_ACTION,
+                    scope: PinScope::All,
+                },
+            }
+        };
+        let Ok(mut core) = self.core.try_borrow_mut() else {
+            self.show_error_toast("the core is busy".to_string(), cx);
+            return;
+        };
+        let result = core.edit_pins(edit);
+        drop(core);
+        match result {
+            Ok(()) => self.search_again(cx),
+            Err(e) => self.show_error_toast(e.to_string(), cx),
+        }
+    }
+
     /// Runs action `action_id` on `target`; `false` while the Enter gate
     /// holds it back.
     fn run_on(&mut self, target: PanelTarget, action_id: String, cx: &mut Context<Self>) -> bool {
+        // A pin action the item does not offer itself is the launcher's.
+        if let PanelTarget::Root(id) = &target
+            && pins::is_pin_action(&action_id)
+            && !self.hit_actions(id).iter().any(|a| a.id == action_id)
+        {
+            self.edit_pin(id, &action_id, cx);
+            return true;
+        }
         match target {
             PanelTarget::Root(id) => self.run_root_action(&id, &action_id, cx),
             PanelTarget::Row { instance, row_id } => {
@@ -1902,7 +1985,12 @@ impl LauncherView {
             Some(panel) => shortcut::find(panel.actions(), &event.keystroke)
                 .map(|action| (panel.target.clone(), action.id.clone())),
             None => self.selection().and_then(|(target, actions)| {
-                shortcut::find(actions, &event.keystroke).map(|action| (target, action.id.clone()))
+                let extra = match &target {
+                    PanelTarget::Root(id) => self.launcher_pin_actions(id),
+                    _ => Vec::new(),
+                };
+                shortcut::find(actions.iter().chain(&extra), &event.keystroke)
+                    .map(|action| (target, action.id.clone()))
             }),
         };
         let Some((target, action_id)) = found else {
