@@ -245,45 +245,68 @@ fn fold(text: &str) -> String {
 /// Words of `text`: split at whitespace, at punctuation, and before an uppercase letter that
 /// follows a lowercase one or that starts a capitalised word after capitals ("VSCode").
 fn words_of(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
+    use unicode_normalization::char::is_combining_mark;
     let mut words = Vec::new();
     let mut cur = String::new();
-    for (i, &c) in chars.iter().enumerate() {
-        if !c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(c) {
-            if !cur.is_empty() {
-                words.push(fold(&std::mem::take(&mut cur)));
+    // The previous character that is not a combining mark, so decomposed input still splits.
+    let mut prev: Option<char> = None;
+    let mut flush = |cur: &mut String| {
+        if cur.is_empty() {
+            return;
+        }
+        let word = std::mem::take(cur);
+        let folded = fold(&word);
+        // The romanized spellings of a word in another script, as the matcher's skeletons.
+        if !word.is_ascii() {
+            for alt in std::iter::once(skeleton(&word)).chain(skeleton_alts(&word)) {
+                if alt != folded {
+                    words.push(alt);
+                }
             }
+        }
+        words.push(folded);
+    };
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_combining_mark(c) {
+            cur.push(c);
             continue;
         }
-        if c.is_uppercase() && i > 0 && !cur.is_empty() {
-            let prev = chars[i - 1];
-            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
-            if prev.is_lowercase() || (prev.is_uppercase() && next_lower) {
-                words.push(fold(&std::mem::take(&mut cur)));
+        if !c.is_alphanumeric() {
+            flush(&mut cur);
+            prev = None;
+            continue;
+        }
+        if c.is_uppercase()
+            && !cur.is_empty()
+            && let Some(p) = prev
+        {
+            let next_lower = chars.peek().is_some_and(|n| n.is_lowercase());
+            if p.is_lowercase() || (p.is_uppercase() && next_lower) {
+                flush(&mut cur);
             }
         }
         cur.push(c);
+        prev = Some(c);
     }
-    if !cur.is_empty() {
-        words.push(fold(&cur));
-    }
+    flush(&mut cur);
     words
 }
 
 /// Whether every word of the query, as typed or in one of its readings, is a prefix of a word
-/// of some text. Case and accents do not matter.
+/// of some text. Query words split like text words; case and accents do not matter. Words of
+/// another script also count as their romanization.
 pub fn proper_match(pattern: &Pattern, texts: &[&str]) -> bool {
     let words: Vec<String> = texts.iter().flat_map(|t| words_of(t)).collect();
     std::iter::once(pattern.text.as_str())
         .chain(pattern.readings.iter().map(|r| r.text.as_str()))
         .any(|q| {
-            let mut any = false;
-            let ok = q.split_whitespace().all(|w| {
-                any = true;
-                let w = fold(w);
-                words.iter().any(|t| t.starts_with(&w))
-            });
-            any && ok
+            let q: Vec<String> = q
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(fold)
+                .collect();
+            !q.is_empty() && q.iter().all(|w| words.iter().any(|t| t.starts_with(w)))
         })
 }
 

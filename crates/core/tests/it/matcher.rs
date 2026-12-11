@@ -228,4 +228,7 @@ fn proper_match_words() {
     assert!(check("code", "VSCode"));
     assert!(check("cafe", "Café"));
     assert!(check("мшы", "vis"));
+    assert!(check("notes.txt", "notes.txt"));
+    assert!(check("wi-fi", "Wi-Fi"));
+    assert!(check("zametki", "Заметки"));
 }
