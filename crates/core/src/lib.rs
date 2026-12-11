@@ -16,6 +16,7 @@ pub mod links;
 pub mod matcher;
 pub mod module;
 pub mod paths;
+pub mod pins;
 pub mod plugin_catalog;
 pub mod readings;
 pub mod script;
@@ -51,6 +52,7 @@ pub use matcher::{
 };
 pub use module::{CoreEvent, HomeTile, Module, ModuleContext, RenderedAnswer, RequestId};
 pub use paths::Paths;
+pub use pins::{PINS_KEY, PinEntry, file_item_id, path_bytes, resolve_path};
 pub use plugin_catalog::{
     CatalogCommand, CatalogPlugin, ParamTitle, PluginCatalog, PluginPreference, PluginState,
 };
@@ -61,8 +63,8 @@ pub use readings::{
 pub use script::{Scripts, letter_count};
 pub use settings::{
     BUNDLED_FONT, BUNDLED_MONO_FONT, CalendarSettings, FilesSettings, FontChoice, HomeEntry,
-    Hotkey, HotkeyError, LauncherSettings, LocationSettings, Modifiers, PopToRoot, ScreenChoice,
-    Settings, TextSettings, TextSize, ThemeChoice,
+    Hotkey, HotkeyError, LauncherSettings, LocationSettings, Modifiers, PinsLayout, PopToRoot,
+    ScreenChoice, Settings, TextSettings, TextSize, ThemeChoice,
 };
 pub use translit::{romanize, skeleton, skeleton_alt, skeleton_alts};
 pub use usage::{

@@ -3,7 +3,9 @@ use tomakast_core::settings_schema::{
     ChoiceOption, KeyValue, NumberRange, ValueKind, builtin_keys, read_key, unrecognized,
     value_fits,
 };
-use tomakast_core::{FontChoice, Hotkey, PopToRoot, ScreenChoice, Settings, TextSize, ThemeChoice};
+use tomakast_core::{
+    FontChoice, Hotkey, PinsLayout, PopToRoot, ScreenChoice, Settings, TextSize, ThemeChoice,
+};
 
 #[test]
 fn every_schema_key_reaches_settings() {
@@ -16,6 +18,8 @@ leader_mode = "tap"
 pop_to_root = "3m"
 screen = "primary"
 history = false
+pins_on_home = false
+pins_layout = "grid"
 [location]
 city = "Berlin"
 wifi_lookup = true
@@ -50,6 +54,8 @@ exclude = ["*.iso"]
     );
     assert_eq!(s.launcher.screen, ScreenChoice::Primary);
     assert!(!s.launcher.history);
+    assert!(!s.launcher.pins_on_home);
+    assert_eq!(s.launcher.pins_layout, PinsLayout::Grid);
     assert_eq!(s.location.timezone, "Asia/Tokyo");
     assert_eq!(s.text.font, FontChoice::System);
     assert_eq!(s.text.size, TextSize::Small);
@@ -63,7 +69,7 @@ exclude = ["*.iso"]
     assert_eq!(s.files.roots, ["~/Projects"]);
     assert_eq!(s.files.exclude, ["*.iso"]);
     // One assertion per schema key: adding a key without a line here fails.
-    assert_eq!(builtin_keys().len(), 22);
+    assert_eq!(builtin_keys().len(), 24);
 }
 
 /// The window shows a key's schema default while the file lacks it: the same value the

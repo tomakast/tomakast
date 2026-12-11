@@ -486,6 +486,7 @@ fn text_and_launcher_settings_parse() {
             pop_to_root: PopToRoot::After(Duration::from_secs(90)),
             screen: ScreenChoice::Mouse,
             history: true,
+            ..LauncherSettings::default()
         }
     );
     let s = Settings::parse(
@@ -509,6 +510,7 @@ fn text_and_launcher_settings_parse() {
             pop_to_root: PopToRoot::Never,
             screen: ScreenChoice::ActiveWindow,
             history: false,
+            ..LauncherSettings::default()
         }
     );
     // The bundled family by name is the bundled family.

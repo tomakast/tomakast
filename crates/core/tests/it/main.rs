@@ -11,6 +11,7 @@ mod host;
 mod index;
 mod layout;
 mod matcher;
+mod pins;
 mod readings;
 mod settings;
 mod settings_edit;

@@ -5,35 +5,13 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use md5::{Digest, Md5};
-use tomakast_core::{ItemId, is_hidden_char};
+pub use tomakast_core::file_item_id as item_id;
+use tomakast_core::{is_hidden_char, path_bytes};
 
 use crate::icloud::CloudRoot;
 
 /// The provider id of the module.
 pub const PROVIDER: &str = "files";
-
-/// The path's raw bytes: exact on Unix, UTF-8 (lossy) elsewhere.
-pub fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Cow::Borrowed(path.as_os_str().as_bytes())
-    }
-    #[cfg(not(unix))]
-    {
-        match path.to_string_lossy() {
-            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-        }
-    }
-}
-
-/// `files/<md5 hex of the path's bytes>`: 38 bytes whatever the path is.
-pub fn item_id(path: &Path) -> ItemId {
-    let digest = Md5::digest(path_bytes(path));
-    ItemId::new(PROVIDER, &format!("{digest:x}"))
-}
 
 /// A name as text: invalid UTF-8 and control or format characters (newline, bidi overrides)
 /// become U+FFFD.
@@ -176,16 +154,6 @@ pub fn file_uri(path: &Path) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-
-    #[test]
-    fn item_id_is_stable_and_valid() {
-        let a = item_id(Path::new("/home/u/a.txt"));
-        assert_eq!(a, item_id(Path::new("/home/u/a.txt")));
-        assert_ne!(a, item_id(Path::new("/home/u/b.txt")));
-        assert!(a.is_valid());
-        assert_eq!(a.as_str().len(), 38);
-        assert!(a.as_str().starts_with("files/"));
-    }
 
     #[test]
     fn id_and_title_of_hostile_names() {

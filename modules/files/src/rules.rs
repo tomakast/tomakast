@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use tomakast_core::FilesSettings;
+pub(crate) use tomakast_core::resolve_path as resolve;
 
 use crate::icloud::CloudRoot;
 
@@ -250,16 +251,6 @@ pub(crate) fn is_package(path: &Path) -> bool {
 
 fn is_dot(name: &OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
-}
-
-/// On macOS, the path with its symbolic links followed, as given when that fails (it does not
-/// exist). Elsewhere as given: on Linux a home reached through a link (`/home` →
-/// `/var/home`) must keep the paths other programs use (recent files, shared thumbnails).
-pub(crate) fn resolve(path: PathBuf) -> PathBuf {
-    if !cfg!(target_os = "macos") {
-        return path;
-    }
-    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 /// A `[files]` entry with `~` read as `home`.

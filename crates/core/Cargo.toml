@@ -20,6 +20,7 @@ bitflags.workspace = true
 directories.workspace = true
 thiserror.workspace = true
 url.workspace = true
+md-5.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # The worker thread's CPU time, which the soft render deadline is measured in.

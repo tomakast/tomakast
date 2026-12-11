@@ -7971,6 +7971,7 @@ dependencies = [
  "chrono",
  "directories",
  "libc",
+ "md-5",
  "nucleo-matcher",
  "rusqlite",
  "tempfile",
