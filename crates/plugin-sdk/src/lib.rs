@@ -186,6 +186,11 @@ impl<T: Plugin> bindings::Guest for T {
 /// Sends panic messages to the launcher's log, once per plugin instance: WASI gives a plugin
 /// no stderr, so they would be lost.
 fn log_panics() {
+    // Natively, in the plugins' own tests, there is no launcher to log to: the hook's host call
+    // would panic inside the panic of any later test and abort the whole test binary.
+    if !cfg!(target_family = "wasm") {
+        return;
+    }
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
         // "panicked at <file>:<line>:<col>:\n<message>"
