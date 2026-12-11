@@ -36,7 +36,9 @@ pub mod widget;
 pub use core::{Core, CoreUpdate, RELOADED, SearchSnapshot};
 pub use dates::modified_label;
 pub use effect::{Effect, PREVIEW_ACTION, Preview, PreviewBody, Toast, ToastKind};
-pub use engine::{DYNAMIC_MATCH_SCORE, Hit, PATH_TIE_PENALTY, PINNED_SCORE, SearchEngine};
+pub use engine::{
+    DYNAMIC_MATCH_SCORE, Hit, PATH_TIE_PENALTY, PIN_LIFT, PINNED_SCORE, SearchEngine,
+};
 pub use history::{HISTORY_CAP, HistoryEntry, MIN_QUERY_CHARS, QueryHistory};
 pub use home_file::{
     ADD_TO_HOME, EDIT_HOME, HomeEdit, HomeWriteError, Removed, add_home, edit_home, read_home,
@@ -49,6 +51,7 @@ pub use layout::LAYOUTS;
 pub use links::checked_url;
 pub use matcher::{
     CROSS_MIN_RATIO, ItemKeys, LAYOUT_FACTOR, Matcher, Pattern, TRANSLIT_FACTOR, TextKeys,
+    proper_match,
 };
 pub use module::{CoreEvent, HomeTile, Module, ModuleContext, RenderedAnswer, RequestId};
 pub use paths::Paths;

@@ -213,3 +213,19 @@ fn score_text_2000_rows_under_5ms() {
         assert!(median.as_millis() < 5, "query {q:?} median {median:?}");
     }
 }
+
+#[test]
+fn proper_match_words() {
+    use tomakast_core::proper_match;
+    let mut m = Matcher::new();
+    let mut check = |query: &str, text: &str| {
+        let p = Pattern::across(query, Scripts::of("vis"), &mut m);
+        proper_match(&p, &[text])
+    };
+    assert!(check("vis", "Visual Studio Code"));
+    assert!(check("st co", "Visual Studio Code"));
+    assert!(!check("isu", "Visual Studio Code"));
+    assert!(check("code", "VSCode"));
+    assert!(check("cafe", "Café"));
+    assert!(check("мшы", "vis"));
+}

@@ -378,6 +378,7 @@ impl Core {
                 self.pins.push(entry);
             }
         }
+        self.engine.set_pins(self.pin_ids.clone());
     }
 
     /// The pins, in order.

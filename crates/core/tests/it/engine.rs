@@ -386,3 +386,60 @@ fn fallback_goes_without_a_matching_file() {
             .is_empty()
     );
 }
+
+fn pinned_engine(items: Vec<Item>, pins: &[&str]) -> SearchEngine {
+    let mut e = engine(items);
+    e.set_pins(pins.iter().map(|p| ItemId::new("apps", p)).collect());
+    e
+}
+
+#[test]
+fn pin_lifts_on_proper_match() {
+    let mut e = pinned_engine(
+        vec![item("vs", "Visual Studio"), item("viz", "Visualizer")],
+        &["vs"],
+    );
+    for d in 1..20 {
+        e.record_launch(&ItemId::new("apps", "viz"), "vis", at(-d, 9 * 60));
+    }
+    let hits = e.search("vis", at(0, 600));
+    assert_eq!(titles(&hits), ["Visual Studio", "Visualizer"]);
+}
+
+#[test]
+fn scattered_match_no_lift() {
+    let items = vec![item("am", "Activity Monitor"), item("at", "Atlas Yaty")];
+    let plain = titles(&engine(items.clone()).search("aty", at(0, 0)))
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let pinned = pinned_engine(items, &["am"]).search("aty", at(0, 0));
+    assert_eq!(titles(&pinned), plain);
+}
+
+#[test]
+fn pin_order_among_pins() {
+    let mut e = pinned_engine(
+        vec![item("a", "Visual Alpha"), item("b", "Visual Beta")],
+        &["b", "a"],
+    );
+    for d in 1..20 {
+        e.record_launch(&ItemId::new("apps", "a"), "vis", at(-d, 9 * 60));
+    }
+    let hits = e.search("vis", at(0, 600));
+    assert_eq!(titles(&hits), ["Visual Beta", "Visual Alpha"]);
+}
+
+#[test]
+fn pinned_file_title_only() {
+    let mut file = item("f", "notes.txt");
+    file.kind = ItemKind::File;
+    file.keywords = vec!["~/Projects/notes.txt".into()];
+    let items = vec![file, item("p", "Program")];
+    let plain = titles(&engine(items.clone()).search("pro", at(0, 0)))
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let pinned = pinned_engine(items, &["f"]).search("pro", at(0, 0));
+    assert_eq!(titles(&pinned), plain);
+}

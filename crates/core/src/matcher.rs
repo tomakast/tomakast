@@ -169,6 +169,7 @@ struct SkeletonCross {
 /// A parsed query. Built with `Pattern::new` semantics, so `^ $ ! '` are plain characters.
 pub struct Pattern {
     typed: NucleoPattern,
+    text: String,
     readings: Vec<QueryReading>,
     layouts: Vec<LayoutCross>,
     skeleton: Option<SkeletonCross>,
@@ -188,6 +189,7 @@ impl Pattern {
     pub fn parse(query: &str) -> Pattern {
         Pattern {
             typed: nucleo_pattern(query),
+            text: query.to_string(),
             readings: Vec::new(),
             layouts: Vec::new(),
             skeleton: None,
@@ -215,6 +217,7 @@ impl Pattern {
         });
         Pattern {
             typed: nucleo_pattern(query),
+            text: query.to_string(),
             readings,
             layouts,
             skeleton,
@@ -228,6 +231,60 @@ impl Pattern {
     pub fn is_empty(&self) -> bool {
         self.typed.atoms.is_empty()
     }
+}
+
+/// Case-folded, accent-stripped (NFD, combining marks dropped) form of `text`.
+fn fold(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Words of `text`: split at whitespace, at punctuation, and before an uppercase letter that
+/// follows a lowercase one or that starts a capitalised word after capitals ("VSCode").
+fn words_of(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(c) {
+            if !cur.is_empty() {
+                words.push(fold(&std::mem::take(&mut cur)));
+            }
+            continue;
+        }
+        if c.is_uppercase() && i > 0 && !cur.is_empty() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || (prev.is_uppercase() && next_lower) {
+                words.push(fold(&std::mem::take(&mut cur)));
+            }
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        words.push(fold(&cur));
+    }
+    words
+}
+
+/// Whether every word of the query, as typed or in one of its readings, is a prefix of a word
+/// of some text. Case and accents do not matter.
+pub fn proper_match(pattern: &Pattern, texts: &[&str]) -> bool {
+    let words: Vec<String> = texts.iter().flat_map(|t| words_of(t)).collect();
+    std::iter::once(pattern.text.as_str())
+        .chain(pattern.readings.iter().map(|r| r.text.as_str()))
+        .any(|q| {
+            let mut any = false;
+            let ok = q.split_whitespace().all(|w| {
+                any = true;
+                let w = fold(w);
+                words.iter().any(|t| t.starts_with(&w))
+            });
+            any && ok
+        })
 }
 
 pub struct Matcher {
