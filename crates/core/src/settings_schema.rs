@@ -213,6 +213,35 @@ static BUILTIN_KEYS: LazyLock<Vec<SettingKey>> = LazyLock::new(|| {
             on_invalid: OnInvalid::Warn,
         },
         SettingKey {
+            path: &["launcher", "pins_on_home"],
+            kind: ValueKind::Bool,
+            default: "true",
+            title: "Show pinned on Home",
+            description: None,
+            page: Page::Launcher,
+            keywords: &["pins", "pinned", "home", "favorites"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
+            path: &["launcher", "pins_layout"],
+            kind: ValueKind::Choice(vec![
+                ChoiceOption {
+                    value: "list".into(),
+                    title: "List".into(),
+                },
+                ChoiceOption {
+                    value: "grid".into(),
+                    title: "Grid".into(),
+                },
+            ]),
+            default: "list",
+            title: "Pinned on Home as",
+            description: None,
+            page: Page::Launcher,
+            keywords: &["pins", "pinned", "home", "layout", "grid", "list"],
+            on_invalid: OnInvalid::Warn,
+        },
+        SettingKey {
             path: &["location", "city"],
             kind: ValueKind::City,
             default: "",
@@ -448,6 +477,7 @@ pub const ENABLED_PLUGINS: &str = "enabled_plugins";
 /// `[[home.widgets]]`, the `[plugins.<id>]` tables and the plugin switches.
 pub const COLLECTIONS: &[&[&str]] = &[
     &["hotkeys"],
+    &["pins"],
     &["home", "widgets"],
     &["plugins"],
     &[ENABLED_PLUGINS],

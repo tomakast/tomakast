@@ -126,6 +126,8 @@ fn list_view(id: ViewId) -> View {
                         ..action("copy", "Copy Name")
                     },
                 ],
+                pinned: false,
+                missing: false,
             }
         })
         .collect();

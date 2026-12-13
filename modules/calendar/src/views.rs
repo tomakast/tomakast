@@ -333,6 +333,8 @@ fn plain_row(id: &str, title: &str, subtitle: Option<&str>, actions: Vec<Action>
         detail_fields: Vec::new(),
         aspect: None,
         actions,
+        pinned: false,
+        missing: false,
     }
 }
 
@@ -372,6 +374,8 @@ pub fn schedule_view(state: &State) -> ListView {
                 detail_fields: detail_fields(o, env.tz),
                 aspect: None,
                 actions,
+                pinned: false,
+                missing: false,
             });
         }
     }
@@ -455,6 +459,8 @@ pub fn calendars_view(state: &State) -> ListView {
             detail_fields: Vec::new(),
             aspect: None,
             actions: vec![toggle, action("remove", "Remove"), refresh_action()],
+            pinned: false,
+            missing: false,
         });
     }
     for calendar in &state.system_calendars {
@@ -475,6 +481,8 @@ pub fn calendars_view(state: &State) -> ListView {
             detail_fields: Vec::new(),
             aspect: None,
             actions: vec![toggle],
+            pinned: false,
+            missing: false,
         });
     }
     list(CALENDARS_VIEW, "Calendars", "Filter calendars", rows, false)

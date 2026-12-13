@@ -32,6 +32,7 @@ mod leader_window;
 pub mod markdown;
 mod named_icon;
 mod open_settings;
+mod pins;
 pub mod plugin_image;
 mod preview;
 #[cfg(target_os = "macos")]

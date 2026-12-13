@@ -752,11 +752,18 @@ fn apply_preferences(settings: &Settings, core: &Rc<RefCell<Core>>, cx: &mut App
     tomakast_ui::set_text_preference(&settings.text, cx);
     core.borrow_mut()
         .set_history_enabled(settings.launcher.history);
+    core.borrow_mut().set_pins(settings.pins.clone());
     let (pop_to_root, screen) = (settings.launcher.pop_to_root, settings.launcher.screen);
+    let (pins_on_home, pins_layout) = (
+        settings.launcher.pins_on_home,
+        settings.launcher.pins_layout,
+    );
     if cx.has_global::<LauncherController>() {
         cx.update_global::<LauncherController, _>(|c, cx| {
             c.set_pop_to_root(pop_to_root, cx);
             c.set_screen(screen);
+            c.set_pins_on_home(pins_on_home);
+            c.set_pins_layout(pins_layout);
         });
     }
 }

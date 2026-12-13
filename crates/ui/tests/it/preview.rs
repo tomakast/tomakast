@@ -155,6 +155,8 @@ fn rows() -> Vec<ListRow> {
                 "plain" => vec![action("open", "Open")],
                 _ => file_actions(),
             },
+            pinned: false,
+            missing: false,
         })
         .collect()
 }
@@ -1091,6 +1093,8 @@ fn push_overlay_files() -> anyhow::Result<Vec<Effect>> {
             detail_fields: Vec::new(),
             aspect: None,
             actions: file_actions(),
+            pinned: false,
+            missing: false,
         })
         .collect();
     push_list(rows)

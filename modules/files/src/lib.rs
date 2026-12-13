@@ -25,7 +25,7 @@ pub mod search;
 pub mod state;
 pub mod thumbs;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,19 +34,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tomakast_core::{
     Action, Effect, FieldValue, Icon, Item, ItemId, ItemKind, ListRow, Module, ModuleContext,
-    PREVIEW_ACTION, QueryReading, SearchAnswer, Toast, ToastKind, View, ViewEvent, ViewId,
-    modified_label,
+    PIN_ACTION, PIN_DOWN_ACTION, PIN_UP_ACTION, PREVIEW_ACTION, PinEdit, PinEntry, PinScope,
+    QueryReading, SearchAnswer, Toast, ToastKind, UNPIN_ACTION, View, ViewEvent, ViewId,
+    modified_label, resolve_pin_path, retain_possible_moves,
 };
 
-use crate::filter::{Clock, DateField, Filters, SortKey, Where};
-use crate::index::FileIndex;
+use crate::filter::{Admit, Clock, DateField, Filters, SortKey, Where};
+use crate::index::{EntryView, FileIndex, Meta};
+use crate::kinds::{FileKind, kind_of_name};
 use crate::live::{Live, Options};
 use crate::mime::MimeDb;
 pub use crate::names::PROVIDER;
 use crate::names::{Places, display_name, item_id, slashed};
 use crate::recent::Recent;
 use crate::screen::{Choice, Shown, WhereChoices};
-use crate::search::{Scope, Signals, search};
+use crate::search::{Scope, Signals, is_blank, search, strict_keeps};
 use crate::state::{Layout, State};
 
 /// Root answers only for queries of at least this many characters.
@@ -69,6 +71,11 @@ const ICONS_DIR: &str = "icons";
 const PREVIEWS_DIR: &str = "previews";
 /// The wake-up token of a screen refresh (the first walk ended, thumbnails were made).
 const REFRESH: u64 = 1;
+/// The wake-up token of a republish of the pins: the config file was read, a watcher batch
+/// touched a pinned path or its folder, or a walk is in.
+const PINS: u64 = 2;
+/// Toggles Pin and Unpin on the selected file or folder.
+const PIN_KEY: &str = "mod+shift+p";
 /// A folder walk asks for a screen refresh at most this often while it goes on.
 const WALK_REFRESH_EVERY: Duration = Duration::from_millis(150);
 /// The screen's title when the folder chosen cannot be read (the footer shows it).
@@ -315,6 +322,18 @@ pub struct FilesModule {
     /// own preview rather than Quick Look.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     builtin_preview: Arc<AtomicBool>,
+    /// `pins` of the config file, as the index thread last read it.
+    pins_read: Arc<Mutex<Vec<String>>>,
+    /// The file pins as last published, resolved, in the file's order, one per item.
+    pinned: Vec<(ItemId, PathBuf)>,
+    /// The pinned paths and their folders: a watcher batch with one of them republishes.
+    pin_watch: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Asks the worker to publish the pins again.
+    pins_changed: Arc<Refresh>,
+    /// The module's items as last published: the command, and the file pins that exist.
+    published: Vec<Item>,
+    /// Replaces the module's items: through the context, once started.
+    publish: Box<dyn Fn(Vec<Item>) + Send>,
     handed: Handed,
     /// The screen's layout and the paths opened through the launcher, kept in
     /// `<data_dir>/state.json`.
@@ -429,6 +448,12 @@ impl FilesModule {
             roots: Arc::new(Mutex::new(vec!["~".to_string()])),
             hidden: Arc::new(AtomicBool::new(false)),
             builtin_preview: Arc::new(AtomicBool::new(false)),
+            pins_read: Arc::new(Mutex::new(Vec::new())),
+            pinned: Vec::new(),
+            pin_watch: Arc::new(Mutex::new(HashSet::new())),
+            pins_changed: Arc::new(Refresh::new(Box::new(|| {}))),
+            published: Vec::new(),
+            publish: Box::new(|_| {}),
             handed: Handed::default(),
             state: State::default(),
             recent,
@@ -453,10 +478,16 @@ impl FilesModule {
         }
     }
 
-    /// `Module::start` with the index thread's options given: publishes the command, wires
-    /// the refresh to the worker and begins.
+    /// `Module::start` with the index thread's options given: publishes the command (the
+    /// pins follow once the config file is read), wires the refreshes to the worker and
+    /// begins.
     pub(crate) fn start_with(&mut self, ctx: ModuleContext, opts: Options) {
-        ctx.replace_items(vec![command_item()]);
+        self.published = vec![command_item()];
+        ctx.replace_items(self.published.clone());
+        let publish = ctx.clone();
+        self.publish = Box::new(move |items| publish.replace_items(items));
+        let pins = ctx.clone();
+        self.pins_changed = Arc::new(Refresh::new(Box::new(move || pins.wake(PINS))));
         self.refresh = Arc::new(Refresh::new(Box::new(move || ctx.wake(REFRESH))));
         self.begin(opts);
     }
@@ -484,9 +515,21 @@ impl FilesModule {
             self.roots.clone(),
         );
         let refresh = self.refresh.clone();
+        let (pins_read, pin_watch) = (self.pins_read.clone(), self.pin_watch.clone());
+        let (pins_changed, pin_touched) = (self.pins_changed.clone(), self.pins_changed.clone());
         // A screen opened before the first walk ended is empty until then.
         let opts = Options {
             on_first_walk: Some(Box::new(move || refresh.ask())),
+            // Pins outside the watched folders are looked at again with every walk.
+            on_change: Some(Box::new(move |paths| {
+                let watch = pin_watch.lock().unwrap_or_else(PoisonError::into_inner);
+                let touched = !watch.is_empty()
+                    && paths.is_none_or(|paths| paths.iter().any(|(p, _)| watch.contains(p)));
+                drop(watch);
+                if touched {
+                    pin_touched.ask();
+                }
+            })),
             snapshot: Some(self.config.data_dir.join(INDEX_FILE)),
             ..opts
         };
@@ -494,7 +537,9 @@ impl FilesModule {
             self.config.config_file.clone(),
             self.config.home.clone(),
             opts,
-            move |files| {
+            move |files, pins| {
+                pins.clone_into(&mut pins_read.lock().unwrap_or_else(PoisonError::into_inner));
+                pins_changed.ask();
                 in_root.store(files.in_root, Ordering::Relaxed);
                 hidden.store(files.hidden, Ordering::Relaxed);
                 builtin_preview.store(files.builtin_preview, Ordering::Relaxed);
@@ -605,17 +650,133 @@ impl FilesModule {
             } else {
                 ItemKind::Folder
             },
-            actions: path_actions(),
+            actions: self.actions_of(&path),
             source: None,
         };
         self.handed.remember(item.id.clone(), path);
         item
     }
 
-    /// The path of an item handed out, or of a file opened before.
+    /// The actions of the file or folder at `path`: with Unpin and the moves when it is
+    /// pinned, with Pin when not, and with neither when `config.toml` cannot hold the path (it
+    /// is not UTF-8).
+    fn actions_of(&self, path: &Path) -> Vec<Action> {
+        let id = item_id(path);
+        let mut actions = path_actions(self.pinned.iter().any(|(p, _)| *p == id));
+        if path.to_str().is_none() {
+            actions.retain(|a| !is_pin_action(&a.id));
+        }
+        actions
+    }
+
+    /// The actions of the Search Files row of `path`, its own being `actions`: a move only
+    /// where it moves the pin among the file pins, which alone the screen's moves step over.
+    fn on_screen(&self, path: &Path, mut actions: Vec<Action>) -> Vec<Action> {
+        let id = item_id(path);
+        let position = self.pinned.iter().position(|(p, _)| *p == id);
+        retain_possible_moves(&mut actions, position, self.pinned.len());
+        actions
+    }
+
+    /// Reads the pins as the config file last had them, and publishes the command and an item
+    /// per file pin that exists now, when that differs from what was published. The open
+    /// screen is sent again when either changed: its rows offer Pin or Unpin, and show a pin
+    /// whose file is gone.
+    fn publish_pins(&mut self) -> Vec<Effect> {
+        self.pins_changed.served();
+        let read = self
+            .pins_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let home = &self.config.home;
+        let mut pinned: Vec<(ItemId, PathBuf)> = Vec::new();
+        for entry in read.iter().filter_map(|r| PinEntry::parse(r, home)) {
+            let PinEntry::File(path) = entry else {
+                continue;
+            };
+            // As the index holds it, so the item is the one a search finds.
+            let path = resolve_pin_path(path);
+            let id = item_id(&path);
+            if !pinned.iter().any(|(p, _)| *p == id) {
+                pinned.push((id, path));
+            }
+        }
+        let watch: HashSet<PathBuf> = pinned
+            .iter()
+            .flat_map(|(_, path)| [Some(path.as_path()), path.parent()])
+            .flatten()
+            .map(Path::to_path_buf)
+            .collect();
+        *self
+            .pin_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = watch;
+        let changed = pinned != self.pinned;
+        self.pinned = pinned;
+        let places = self.places();
+        let mut items = vec![command_item()];
+        for (_, path) in self.pinned.clone() {
+            // Not `exists`: that follows symbolic links, and the index holds the links.
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+            let cloud = self.live.as_ref().is_some_and(|live| {
+                live.read(|index| index.id_of(&path).is_some_and(|id| index.entry(id).cloud))
+            });
+            items.push(self.path_item(path, &name, meta.is_dir(), cloud, &places));
+        }
+        // A pin's file gone or back changes the items alone: its screen row is then shown
+        // missing, or no longer.
+        let republished = items != self.published;
+        if republished {
+            (self.publish)(items.clone());
+            self.published = items;
+        }
+        if (changed || republished) && self.screen.is_some() {
+            vec![Effect::UpdateView(self.screen_view())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The reply to the pin action `action_id` on `path`: the edit of the `pins` list, the
+    /// entry written `file:~/…` under the home folder. A move steps over every pin from the
+    /// root list, over the file pins only from the Search Files screen (`on_screen`).
+    fn pin_reply(
+        &self,
+        path: &Path,
+        action_id: &str,
+        on_screen: bool,
+    ) -> anyhow::Result<Vec<Effect>> {
+        if path.to_str().is_none() {
+            anyhow::bail!("This path cannot be pinned: config.toml holds only UTF-8 paths");
+        }
+        let entry = PinEntry::File(path.to_path_buf()).to_config(&self.config.home);
+        let edit = match action_id {
+            PIN_ACTION => PinEdit::Pin(entry),
+            UNPIN_ACTION => PinEdit::Unpin(entry),
+            _ => PinEdit::Move {
+                entry,
+                up: action_id == PIN_UP_ACTION,
+                scope: if on_screen {
+                    PinScope::Files
+                } else {
+                    PinScope::All
+                },
+            },
+        };
+        Ok(vec![Effect::Pin(edit)])
+    }
+
+    /// The path of an item handed out, of a file pin, or of a file opened before.
     fn path_of(&self, id: &ItemId) -> Option<PathBuf> {
         if let Some(path) = self.handed.get(id) {
             return Some(path.to_path_buf());
+        }
+        if let Some((_, path)) = self.pinned.iter().find(|(p, _)| p == id) {
+            return Some(path.clone());
         }
         self.state
             .opened
@@ -924,6 +1085,8 @@ impl FilesModule {
                 })
                 .collect::<Vec<(PathBuf, OsString, EntryInfo)>>()
         };
+        // Where a pin must lie, tested by its path: it is not searched for.
+        let pin_scope = live.read(|index| Scope::of(&filters.where_, index.cloud(), home));
         let walk = self.screen.as_ref().and_then(|s| s.walk.as_ref());
         let (places, hits) = match walk {
             // A folder the index does not hold: its own index, all of it (an empty scope builds
@@ -955,9 +1118,8 @@ impl FilesModule {
         };
         // The accessory shows what the rows are ordered by: the size, or the date the Date
         // switch reads (an empty field with a filter set lists the newest).
-        let newest = filters.sort.key == SortKey::Relevance
-            && query.trim().is_empty()
-            && filters.any_filter();
+        let newest =
+            filters.sort.key == SortKey::Relevance && is_blank(query) && filters.any_filter();
         let shows = match filters.sort.key {
             SortKey::Size => RowEnd::Size,
             SortKey::Date => RowEnd::Date(filters.date.field),
@@ -965,49 +1127,167 @@ impl FilesModule {
             _ => RowEnd::Date(DateField::Modified),
         };
         let layout = self.state.layout;
-        hits.into_iter()
-            .map(|(path, name, info)| {
-                let EntryInfo {
-                    is_dir,
-                    mtime,
-                    cloud,
-                    size,
-                    created,
-                } = info;
-                let dataless = self.is_dataless(&path, cloud);
+        // The pins first, in pin order, as the field and the filters keep them; then the rest.
+        let pins = self.screen_pins(query, filters, &pin_scope, &clock, &places);
+        let shown_pins = pins.len();
+        let pin_ids: HashSet<ItemId> = pins.iter().map(|(path, _)| item_id(path)).collect();
+        let rest = hits
+            .into_iter()
+            .filter(|(path, _, _)| !pin_ids.contains(&item_id(path)))
+            .map(|(path, name, info)| (path, Some((name, info))));
+        let mut rows: Vec<ListRow> = pins
+            .into_iter()
+            .chain(rest)
+            .map(|(path, found)| {
                 let id = item_id(&path);
-                // A package shows as a file, with its thumbnail; not one that is not
-                // downloaded, which asking might download.
-                let thumbed = layout != Layout::List
-                    && shown_as_file(&path, is_dir, dataless)
-                    && !(is_dir && dataless);
-                let thumb = thumbed.then(|| self.thumbnail(&path, mtime)).flatten();
-                let (icon, aspect) = match thumb {
-                    Some(thumb) => {
-                        let aspect = thumbs::png_aspect(&thumb);
-                        (Icon::File(thumb), aspect)
+                let pinned = self.pinned.iter().any(|(p, _)| *p == id);
+                let row = match found {
+                    Some((name, info)) => {
+                        let shown = self.shown(&path, &name, info, shows, now, &places);
+                        screen::row(shown, layout, pinned)
                     }
-                    None => (self.icon_of(&path, &name, is_dir, dataless), None),
-                };
-                let shown = Shown {
-                    id: local_part(&id).to_string(),
-                    title: display_name(&name),
-                    subtitle: places.shown_parent(&path),
-                    icon: in_cloud(icon, dataless),
-                    aspect,
-                    accessory: match shows {
-                        RowEnd::Size => screen::size_label(size),
-                        RowEnd::Date(DateField::Modified) => {
-                            modified_label(mtime, now, &chrono::Local)
-                        }
-                        RowEnd::Date(DateField::Created) => created
-                            .map_or(String::new(), |t| modified_label(t, now, &chrono::Local)),
-                    },
+                    None => self.missing_row(&path, layout),
                 };
                 self.handed.remember(id, path);
-                screen::row(shown, layout)
+                row
+            })
+            .collect();
+        screen::sections(&mut rows, shown_pins, is_blank(query), layout);
+        rows
+    }
+
+    /// The pins the screen shows for `query` and `filters`, in pin order: those the search's
+    /// strict match keeps for the field (any, when it is blank; parents read as `places`
+    /// shows them) and that pass the filters, `scope` for Where, as the disk says now; with
+    /// the field blank and no filter set, the pins whose file is gone too (with no entry).
+    fn screen_pins(
+        &self,
+        query: &str,
+        filters: &Filters,
+        scope: &Scope,
+        clock: &Clock,
+        places: &Places,
+    ) -> Vec<(PathBuf, Option<(OsString, EntryInfo)>)> {
+        let blank = is_blank(query);
+        self.pinned
+            .iter()
+            .filter_map(|(_, path)| {
+                // Not `metadata`: the pin of a link is the link.
+                let Ok(meta) = std::fs::symlink_metadata(path) else {
+                    return (blank && !filters.any_filter()).then(|| (path.clone(), None));
+                };
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+                if !strict_keeps(query, &name, path, places) {
+                    return None;
+                }
+                if !scope.holds(path) {
+                    return None;
+                }
+                let meta = Meta::of(&meta);
+                let view = EntryView {
+                    name: &name,
+                    is_dir: meta.is_dir,
+                    mtime: meta.mtime,
+                    size: meta.size,
+                    created: meta.created,
+                    kind: if meta.is_dir {
+                        FileKind::Folder
+                    } else {
+                        kind_of_name(&name)
+                    },
+                    depth: 0,
+                    cloud: meta.cloud,
+                };
+                let admitted = match filter::admits(filters, &view, clock) {
+                    Admit::No => false,
+                    Admit::Yes => true,
+                    Admit::IfPackage(want) => shown_as_file(path, true, meta.cloud) == want,
+                };
+                let info = EntryInfo {
+                    is_dir: meta.is_dir,
+                    mtime: meta.mtime,
+                    cloud: meta.cloud,
+                    size: meta.size,
+                    created: meta.created,
+                };
+                admitted.then(|| (path.clone(), Some((name, info))))
             })
             .collect()
+    }
+
+    /// What the screen's row of the file or folder at `path`, named `name`, shows: its
+    /// accessory as `shows` says, its dates read at `now`.
+    fn shown(
+        &mut self,
+        path: &Path,
+        name: &OsStr,
+        info: EntryInfo,
+        shows: RowEnd,
+        now: i64,
+        places: &Places,
+    ) -> Shown {
+        let EntryInfo {
+            is_dir,
+            mtime,
+            cloud,
+            size,
+            created,
+        } = info;
+        let layout = self.state.layout;
+        let dataless = self.is_dataless(path, cloud);
+        // A package shows as a file, with its thumbnail; not one that is not downloaded,
+        // which asking might download.
+        let thumbed = layout != Layout::List
+            && shown_as_file(path, is_dir, dataless)
+            && !(is_dir && dataless);
+        let thumb = thumbed.then(|| self.thumbnail(path, mtime)).flatten();
+        let (icon, aspect) = match thumb {
+            Some(thumb) => {
+                let aspect = thumbs::png_aspect(&thumb);
+                (Icon::File(thumb), aspect)
+            }
+            None => (self.icon_of(path, name, is_dir, dataless), None),
+        };
+        Shown {
+            id: local_part(&item_id(path)).to_string(),
+            actions: self.on_screen(path, self.actions_of(path)),
+            title: display_name(name),
+            subtitle: places.shown_parent(path),
+            icon: in_cloud(icon, dataless),
+            aspect,
+            accessory: match shows {
+                // A folder's or a package's size is unknown: a pinned one is listed under a
+                // size sort all the same.
+                RowEnd::Size if is_dir => String::new(),
+                RowEnd::Size => screen::size_label(size),
+                RowEnd::Date(DateField::Modified) => modified_label(mtime, now, &chrono::Local),
+                RowEnd::Date(DateField::Created) => {
+                    created.map_or(String::new(), |t| modified_label(t, now, &chrono::Local))
+                }
+            },
+        }
+    }
+
+    /// The screen's row of a pin whose file at `path` is gone: dimmed, "Not found", its type's
+    /// icon by its name (the disk is not asked), and of the path's actions only Unpin and the
+    /// moves.
+    fn missing_row(&mut self, path: &Path, layout: Layout) -> ListRow {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let mut actions = path_actions(true);
+        actions.retain(|a| is_pin_action(&a.id));
+        let shown = Shown {
+            id: local_part(&item_id(path)).to_string(),
+            actions: self.on_screen(path, actions),
+            title: display_name(name),
+            subtitle: screen::NOT_FOUND.to_string(),
+            icon: self.icon_of(path, name, false, true),
+            aspect: None,
+            accessory: String::new(),
+        };
+        ListRow {
+            missing: true,
+            ..screen::row(shown, layout, true)
+        }
     }
 
     /// The cached thumbnail of the file at `path`. Without one, or with one smaller than
@@ -1131,9 +1411,9 @@ impl FilesModule {
         action_id: &str,
         screen_query: Option<&str>,
     ) -> anyhow::Result<Vec<Effect>> {
-        let _ = screen_query;
         match action_id {
             "open" | "reveal" | "copy-path" => {}
+            id if is_pin_action(id) => {}
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             PREVIEW_ACTION => {}
             #[cfg(target_os = "linux")]
@@ -1143,6 +1423,10 @@ impl FilesModule {
         let path = self
             .path_of(id)
             .ok_or_else(|| anyhow::anyhow!("files: unknown item {}", id.as_str()))?;
+        // A pin of a file gone since is unpinned and moved all the same.
+        if matches!(action_id, UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION) {
+            return self.pin_reply(&path, action_id, screen_query.is_some());
+        }
         // Not `exists`: that follows symbolic links, and the index holds the links themselves.
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             if let Some(live) = &self.live {
@@ -1161,6 +1445,7 @@ impl FilesModule {
                 self.opener.reveal(&path)?;
                 Ok(vec![Effect::CloseWindow])
             }
+            PIN_ACTION => self.pin_reply(&path, action_id, screen_query.is_some()),
             // The window stays: the preview is shown over the results.
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             PREVIEW_ACTION => Ok(vec![Effect::Preview(Box::new(self.preview(path, &meta)))]),
@@ -1265,8 +1550,9 @@ fn local_part(id: &ItemId) -> &str {
     id.as_str().split_once('/').map_or("", |(_, local)| local)
 }
 
-/// The actions of every file and folder row, in this order.
-pub(crate) fn path_actions() -> Vec<Action> {
+/// The actions of every file and folder row, in this order; last Pin, or when `pinned` Unpin,
+/// Move Up and Move Down.
+pub(crate) fn path_actions(pinned: bool) -> Vec<Action> {
     let action = |id: &str, title: &str, shortcut: Option<&str>| Action {
         id: id.to_string(),
         title: title.to_string(),
@@ -1286,11 +1572,28 @@ pub(crate) fn path_actions() -> Vec<Action> {
     if cfg!(target_os = "linux") {
         actions.push(action("open-with", "Open With…", Some("ctrl+o")));
     }
+    if pinned {
+        actions.extend([
+            action(UNPIN_ACTION, "Unpin", Some(PIN_KEY)),
+            action(PIN_UP_ACTION, "Move Up", None),
+            action(PIN_DOWN_ACTION, "Move Down", None),
+        ]);
+    } else {
+        actions.push(action(PIN_ACTION, "Pin", Some(PIN_KEY)));
+    }
     actions
 }
 
+/// Pin, Unpin, Move Up or Move Down.
+fn is_pin_action(id: &str) -> bool {
+    matches!(
+        id,
+        PIN_ACTION | UNPIN_ACTION | PIN_UP_ACTION | PIN_DOWN_ACTION
+    )
+}
+
 /// The root list's fallback for `query`: the core keeps it only when every other hit is a
-/// file or folder, and then it leads.
+/// file or folder, and then it leads, unless a pinned file is lifted above it.
 fn more_item(query: &str) -> Item {
     Item {
         id: ItemId::new(PROVIDER, MORE),
@@ -1473,6 +1776,9 @@ impl Module for FilesModule {
     /// for its current field and layout (the core applies it to the screen's stack entry
     /// and drops it once the screen is gone, or the field has moved on to a newer revision).
     fn on_wake(&mut self, token: u64) -> anyhow::Result<Vec<Effect>> {
+        if token == PINS {
+            return Ok(self.publish_pins());
+        }
         if token != REFRESH {
             return Ok(Vec::new());
         }
@@ -1626,6 +1932,10 @@ mod tests {
         recorder: Recorder,
         /// Wake-ups the module asked for.
         wakes: Arc<AtomicUsize>,
+        /// Republishes of the pins the module asked for.
+        pin_wakes: Arc<AtomicUsize>,
+        /// The items the module published last.
+        published: Arc<Mutex<Vec<Item>>>,
     }
 
     impl Env {
@@ -1639,7 +1949,13 @@ mod tests {
                 home,
                 recorder: Recorder::default(),
                 wakes: Arc::new(AtomicUsize::new(0)),
+                pin_wakes: Arc::new(AtomicUsize::new(0)),
+                published: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        fn published(&self) -> Vec<Item> {
+            self.published.lock().unwrap().clone()
         }
 
         fn config_file(&self) -> PathBuf {
@@ -1705,6 +2021,12 @@ mod tests {
             module.refresh = Arc::new(Refresh::new(Box::new(move || {
                 wakes.fetch_add(1, Ordering::SeqCst);
             })));
+            let pin_wakes = self.pin_wakes.clone();
+            module.pins_changed = Arc::new(Refresh::new(Box::new(move || {
+                pin_wakes.fetch_add(1, Ordering::SeqCst);
+            })));
+            let published = self.published.clone();
+            module.publish = Box::new(move |items| *published.lock().unwrap() = items);
             module
         }
 
@@ -1831,6 +2153,7 @@ mod tests {
         if cfg!(target_os = "linux") {
             expected.push("open-with");
         }
+        expected.push(PIN_ACTION);
         assert_eq!(action_ids(item), expected);
         let shortcuts: Vec<Option<&str>> =
             item.actions.iter().map(|a| a.shortcut.as_deref()).collect();
@@ -1838,7 +2161,13 @@ mod tests {
         if cfg!(target_os = "linux") {
             keys.push(Some("ctrl+o"));
         }
+        keys.push(Some("mod+shift+p"));
         assert_eq!(shortcuts, keys);
+        assert!(
+            item.actions
+                .iter()
+                .all(|a| a.hotkey().is_none_or(|k| k.is_ok()))
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -2122,6 +2451,199 @@ mod tests {
         let opened = env.recorder.opened.lock().unwrap();
         assert_eq!(opened.len(), 1);
         assert_eq!(opened[0].as_os_str().as_bytes(), odd.as_os_str().as_bytes());
+    }
+
+    /// The module with `pins` written in the config file, started on `ready`, and the pins
+    /// it read published.
+    fn start_pinned(env: &Env, pins: &[&str], ready: &Path) -> FilesModule {
+        let list: Vec<String> = pins.iter().map(|p| format!("{p:?}")).collect();
+        fs::write(env.config_file(), format!("pins = [{}]\n", list.join(", "))).unwrap();
+        let mut module = env.start(ready);
+        module.on_wake(PINS).unwrap();
+        module
+    }
+
+    #[test]
+    fn publishes_existing_file_pins() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt", "file:~/gone.txt"], &a);
+        let published = env.published();
+        assert_eq!(ids(&published), ["files/search", item_id(&a).as_str()]);
+        // The pin is the item a search finds, pinned.
+        assert_eq!(published[1], module.root("a.txt")[0]);
+        assert!(action_ids(&published[1]).contains(&UNPIN_ACTION));
+    }
+
+    #[test]
+    fn deleted_pin_unpublished() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        assert_eq!(
+            ids(&env.published()),
+            ["files/search", item_id(&a).as_str()]
+        );
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::remove_file(&a).unwrap();
+        // No folder is watched: the batch the watcher would report.
+        module.live.as_ref().unwrap().recheck(&a);
+        wait_for("a republish", || {
+            env.pin_wakes.load(Ordering::SeqCst) > asked
+        });
+        module.on_wake(PINS).unwrap();
+        assert_eq!(ids(&env.published()), ["files/search"]);
+    }
+
+    #[test]
+    fn pin_action_replies_effect() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = env.start(&a);
+        let item = module.root("a.txt").remove(0);
+        assert_eq!(
+            module.run_action(&item, PIN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Pin("file:~/a.txt".to_string()))]
+        );
+    }
+
+    #[test]
+    fn a_move_steps_over_every_pin_in_the_root_list_and_files_on_the_screen() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        let entry = "file:~/a.txt".to_string();
+        let item = module.root("a.txt").remove(0);
+        assert_eq!(
+            module.run_action(&item, PIN_UP_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Move {
+                entry: entry.clone(),
+                up: true,
+                scope: PinScope::All
+            })]
+        );
+        module.run_action(&command_item(), "open").unwrap();
+        let effects = module
+            .on_view_event(
+                &ViewId(screen::VIEW_ID.to_string()),
+                ViewEvent::ActionChosen {
+                    row_id: local_part(&item.id).to_string(),
+                    action_id: PIN_DOWN_ACTION.to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            effects,
+            [Effect::Pin(PinEdit::Move {
+                entry,
+                up: false,
+                scope: PinScope::Files
+            })]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pinned_link_is_the_link() {
+        let env = Env::new();
+        let real = env.touch("real.txt");
+        let link = env.home.join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut module = start_pinned(&env, &["file:~/link.txt"], &link);
+        let published = env.published();
+        assert_eq!(ids(&published), ["files/search", item_id(&link).as_str()]);
+        assert_eq!(published[1].title, "link.txt");
+        let row = module.root("link").remove(0);
+        assert_eq!(row.id, item_id(&link));
+        assert!(action_ids(&row).contains(&UNPIN_ACTION));
+    }
+
+    /// Waits for the module to ask for a republish after `asked` asks, then republishes until
+    /// it publishes `want` (a walk may ask first).
+    fn republished(module: &mut FilesModule, env: &Env, asked: usize, want: &[&str]) {
+        wait_for("a republish", || {
+            env.pin_wakes.load(Ordering::SeqCst) > asked
+        });
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            module.on_wake(PINS).unwrap();
+            if ids(&env.published()) == want {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "published {:?}",
+                ids(&env.published())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_config_reload_republishes_the_pins() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        fs::write(env.config_file(), "").unwrap();
+        // The config file followed; no folder watched.
+        let mut module = env.start_watching(
+            &a,
+            Options {
+                watch_cap: 0,
+                ..Options::default()
+            },
+        );
+        module.on_wake(PINS).unwrap();
+        assert_eq!(ids(&env.published()), ["files/search"]);
+
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::write(env.config_file(), "pins = [\"file:~/a.txt\"]\n").unwrap();
+        republished(
+            &mut module,
+            &env,
+            asked,
+            &["files/search", item_id(&a).as_str()],
+        );
+
+        let asked = env.pin_wakes.load(Ordering::SeqCst);
+        fs::write(env.config_file(), "pins = []\n").unwrap();
+        republished(&mut module, &env, asked, &["files/search"]);
+    }
+
+    #[test]
+    fn a_pin_whose_file_is_gone_is_unpinned_and_moved() {
+        let env = Env::new();
+        let a = env.touch("a.txt");
+        let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+        let item = module.root("a.txt").remove(0);
+        fs::remove_file(&a).unwrap();
+        let entry = "file:~/a.txt".to_string();
+        assert_eq!(
+            module.run_action(&item, UNPIN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Unpin(entry.clone()))]
+        );
+        assert_eq!(
+            module.run_action(&item, PIN_DOWN_ACTION).unwrap(),
+            [Effect::Pin(PinEdit::Move {
+                entry,
+                up: false,
+                scope: PinScope::All
+            })]
+        );
+    }
+
+    /// `config.toml` cannot hold such a path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf8_offers_no_pin() {
+        use std::os::unix::ffi::OsStrExt;
+        let env = Env::new();
+        let odd = env.home.join(OsStr::from_bytes(b"fire\xff.txt"));
+        fs::write(&odd, b"x").unwrap();
+        let mut module = env.start(&odd);
+        let item = module.root("fire").remove(0);
+        assert_eq!(item.id, item_id(&odd));
+        assert!(!action_ids(&item).iter().any(|id| id.starts_with('\u{1}')));
+        assert!(module.run_action(&item, PIN_ACTION).is_err());
     }
 
     #[test]
@@ -2919,6 +3441,234 @@ mod tests {
             // Another key starts unreversed.
             let name = module.pick(screen::SORT, "sort:name");
             assert_eq!(row_ids(&name), [local(&new), local(&old)]);
+        }
+
+        // Pins on the screen.
+
+        #[test]
+        fn pins_lead_screen() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let c = env.touch("c.txt");
+            let d = env.touch("d.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/a.txt"], &a);
+            wait_for("every file", || {
+                [&b, &c, &d].iter().all(|p| module.indexed(p))
+            });
+            module.push_screen();
+            let shown = module.pick(screen::SORT, "sort:name");
+            let ids = row_ids(&shown);
+            assert_eq!(ids[..2], [local(&b), local(&a)], "{ids:?}");
+            let pinned: Vec<bool> = shown.rows.iter().map(|r| r.pinned).collect();
+            assert!(pinned[..2].iter().all(|p| *p) && !pinned[2..].iter().any(|p| *p));
+            // The sort orders the rows below the pins, which are not among them.
+            let rest = &shown.rows[2..];
+            assert!(rest.iter().any(|r| r.id == local(&c)), "{ids:?}");
+            let titles: Vec<&str> = rest.iter().map(|r| r.title.as_str()).collect();
+            assert!(titles.is_sorted(), "{titles:?}");
+            assert!(!rest.iter().any(|r| r.id == local(&a) || r.id == local(&b)));
+        }
+
+        #[test]
+        fn query_filters_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let first = env.touch("0a.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/a.txt"], &a);
+            wait_for("every file", || {
+                module.indexed(&b) && module.indexed(&first)
+            });
+            module.push_screen();
+            module.pick(screen::SORT, "sort:name");
+            // `0a.txt` sorts first, but the pin that matches leads; the one that does not goes.
+            assert_eq!(row_ids(&module.type_in(1, "a")), [local(&a), local(&first)]);
+        }
+
+        #[test]
+        fn kind_filter_applies_to_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let pinned = env.home.join("zdir");
+            let other = env.home.join("adir");
+            fs::create_dir_all(&pinned).unwrap();
+            fs::create_dir_all(&other).unwrap();
+            let mut module = start_pinned(&env, &["file:~/a.txt", "file:~/zdir"], &a);
+            wait_for("both folders", || {
+                module.indexed(&pinned) && module.indexed(&other)
+            });
+            module.push_screen();
+            module.pick(screen::SORT, "sort:name");
+            let folders = module.pick(screen::KIND, "kind:folder");
+            let ids = row_ids(&folders);
+            assert_eq!(ids[0], local(&pinned), "{ids:?}");
+            assert!(ids.contains(&local(&other).as_str()), "{ids:?}");
+            assert!(!ids.contains(&local(&a).as_str()), "{ids:?}");
+        }
+
+        #[test]
+        fn sections_only_with_pins() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let mut module = env.start(&a);
+            let pushed = module.push_screen();
+            assert!(!pushed.rows.is_empty());
+            assert!(pushed.rows.iter().all(|r| r.section.is_none()));
+            assert!(
+                module
+                    .type_in(1, "a")
+                    .rows
+                    .iter()
+                    .all(|r| r.section.is_none())
+            );
+
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+            wait_for("both files", || module.indexed(&b));
+            let pushed = module.push_screen();
+            assert!(pushed.rows.len() > 1);
+            assert!(pushed.rows.iter().all(|r| r.section.is_some()));
+            // The pin under one, the rest under another.
+            assert_ne!(pushed.rows[0].section, pushed.rows[1].section);
+            // The other layouts have none.
+            let effects = module.choose(&local(&a), TOGGLE).unwrap();
+            assert!(list(&effects[0]).rows.iter().all(|r| r.section.is_none()));
+        }
+
+        /// A row's moves step over the file pins only: the first file pin has no Move Up, the
+        /// last no Move Down, whatever other pins lie around them.
+        #[test]
+        fn screen_moves_only_where_they_move() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let b = env.touch("b.txt");
+            let mut module = start_pinned(
+                &env,
+                &["apps/x", "file:~/a.txt", "file:~/b.txt", "apps/y"],
+                &a,
+            );
+            wait_for("both files", || module.indexed(&b));
+            let shown = module.push_screen();
+            let moves = |path: &Path| {
+                let row = shown.rows.iter().find(|r| r.id == local(path)).unwrap();
+                let has = |id: &str| row.actions.iter().any(|a| a.id == id);
+                (has(PIN_UP_ACTION), has(PIN_DOWN_ACTION))
+            };
+            assert_eq!(moves(&a), (false, true));
+            assert_eq!(moves(&b), (true, false));
+        }
+
+        /// One file pinned under two spellings is one row.
+        #[test]
+        fn a_pin_under_two_spellings_is_one_row() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let full = format!("file:{}", a.display());
+            let mut module = start_pinned(&env, &["file:~/a.txt", &full], &a);
+            let shown = module.push_screen();
+            let rows = row_ids(&shown);
+            assert_eq!(
+                rows.iter().filter(|id| **id == local(&a)).count(),
+                1,
+                "{rows:?}"
+            );
+        }
+
+        /// A pin is kept by the screen's own match: a query typed on another keyboard layout,
+        /// a parent part, and `/` alone as a blank field.
+        #[test]
+        fn pins_kept_by_the_screens_own_match() {
+            let env = Env::new();
+            let notes = env.touch("docs/notes.txt");
+            let first = env.touch("docs/no0.txt");
+            let other = env.touch("a.txt");
+            let mut module =
+                start_pinned(&env, &["file:~/docs/notes.txt", "file:~/gone.txt"], &notes);
+            wait_for("every file", || {
+                module.indexed(&first) && module.indexed(&other)
+            });
+            module.push_screen();
+            // `no0.txt` sorts first, unless the pin leads.
+            module.pick(screen::SORT, "sort:name");
+            let lifted = [local(&notes), local(&first)];
+            // "no" on the Russian layout.
+            assert_eq!(row_ids(&module.type_in(1, "тщ")), lifted);
+            assert_eq!(row_ids(&module.type_in(2, "docs/no")), lifted);
+            // Blank: every pin, the missing one too.
+            let blank = module.type_in(3, "/");
+            let gone = local(&env.home.join("gone.txt"));
+            assert_eq!(row_ids(&blank)[..2], [local(&notes), gone]);
+            assert!(blank.rows[1].missing);
+        }
+
+        #[test]
+        fn where_filter_applies_to_pins() {
+            let env = Env::new();
+            let inside = env.touch("docs/a.txt");
+            let outside = env.touch("b.txt");
+            let mut module = start_pinned(&env, &["file:~/b.txt", "file:~/docs/a.txt"], &inside);
+            wait_for("both files", || module.indexed(&outside));
+            module.push_screen();
+            let docs = env.home.join("docs");
+            let shown = module.pick(screen::WHERE, docs.to_str().unwrap());
+            assert_eq!(row_ids(&shown), [local(&inside)]);
+        }
+
+        /// A folder's size is unknown: a pinned one under a size sort shows none.
+        #[test]
+        fn a_pinned_folder_shows_no_size() {
+            let env = Env::new();
+            let a = env.touch("dir/a.txt");
+            let mut module = start_pinned(&env, &["file:~/dir"], &a);
+            module.push_screen();
+            let largest = module.pick(screen::SORT, "sort:largest");
+            let dir = local(&env.home.join("dir"));
+            assert_eq!(largest.rows[0].id, dir);
+            assert!(largest.rows[0].accessories.is_empty());
+            // A file shows its size.
+            assert!(largest.rows.iter().any(|r| !r.accessories.is_empty()));
+        }
+
+        #[test]
+        fn missing_pin_only_on_the_empty_field() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let gone = env.home.join("gone.txt");
+            let mut module = start_pinned(&env, &["file:~/gone.txt"], &a);
+            let pushed = module.push_screen();
+            let row = &pushed.rows[0];
+            assert_eq!(row.id, local(&gone));
+            assert!(row.missing);
+            // Nothing to open: Enter does nothing, and it can still be unpinned.
+            let actions: Vec<&str> = row.actions.iter().map(|a| a.id.as_str()).collect();
+            assert!(!actions.contains(&"open"), "{actions:?}");
+            assert_eq!(
+                module.choose(&row.id, UNPIN_ACTION).unwrap(),
+                [Effect::Pin(PinEdit::Unpin("file:~/gone.txt".to_string()))]
+            );
+            // A query or a filter hides it.
+            let typed = module.type_in(1, "g");
+            assert!(!row_ids(&typed).contains(&local(&gone).as_str()));
+            module.type_in(2, "");
+            let filtered = module.pick(screen::KIND, "kind:text");
+            assert!(!row_ids(&filtered).contains(&local(&gone).as_str()));
+        }
+
+        #[test]
+        fn a_pin_deleted_under_the_open_screen_shows_missing() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let mut module = start_pinned(&env, &["file:~/a.txt"], &a);
+            assert!(!module.push_screen().rows[0].missing);
+            fs::remove_file(&a).unwrap();
+            // The republish a watcher batch with the file asks for.
+            let effects = module.on_wake(PINS).unwrap();
+            let row = &list(&effects[0]).rows[0];
+            assert_eq!(row.id, local(&a));
+            assert!(row.missing);
         }
 
         #[test]
@@ -3796,6 +4546,33 @@ mod tests {
                 [fire.clone(), fire.clone(), fire.clone()]
             );
             assert_eq!(titles(&settle(&mut core, "fire")), ["fire.txt", "Firefox"]);
+        }
+
+        #[test]
+        fn pinned_file_answers_once() {
+            let env = Env::new();
+            let a = env.touch("a.txt");
+            let other = env.touch("b/a.txt");
+            // `~` of the core is the user's own: it reads the pin by its full path.
+            fs::write(env.config_file(), "pins = [\"file:~/a.txt\"]\n").unwrap();
+            let mut core = core(&env, Vec::new(), true);
+            core.set_pins(vec![format!("file:{}", a.display())]);
+            let id = item_id(&a);
+            let deadline = Instant::now() + PATIENCE;
+            while !core.is_indexed(&id) {
+                assert!(Instant::now() < deadline, "the pin was never published");
+                core.apply(next_event(&core), now());
+            }
+            // The module's own answer holds the file too once the walk is in, with the other.
+            let hits = loop {
+                let hits = settle(&mut core, "a.txt");
+                if hits.iter().any(|h| h.item.id == item_id(&other)) {
+                    break hits;
+                }
+                assert!(Instant::now() < deadline, "a.txt was never answered");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!(hits.iter().filter(|h| h.item.id == id).count(), 1);
         }
 
         /// The UI thread's time per keystroke, measured with the thread clock (Linux).

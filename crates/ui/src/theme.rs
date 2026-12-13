@@ -198,6 +198,12 @@ pub(crate) const EDIT_WOBBLE_PERIOD: Duration = Duration::from_millis(300);
 /// Opacity of the search field while the Home edit mode lasts: dimmed, as it
 /// takes no typing then.
 pub(crate) const EDIT_DIM_OPACITY: f32 = 0.4;
+/// A pinned item that is not found, on Home.
+pub(crate) const MISSING_PIN_OPACITY: f32 = 0.5;
+/// Tiles to a line of the Pinned grid on Home: as many square grid tiles, [`TILE_HEIGHT`]
+/// wide, [`STRIP_GAP`] apart, as fit across the root list's rows.
+pub(crate) const PIN_TILES_PER_LINE: usize =
+    ((PANEL_SIZE.0 - 2. * ROW_GUTTER + STRIP_GAP) / (TILE_HEIGHT + STRIP_GAP)) as usize;
 /// Size of the remove badge on a tile in the Home edit mode.
 pub(crate) const EDIT_BADGE_SIZE: f32 = 18.;
 /// Distance of the remove badge from the tile's top and left edges.

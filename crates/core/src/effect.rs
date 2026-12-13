@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::index::{Icon, Item, ItemId};
+use crate::pins::PinEdit;
 use crate::view::View;
 use crate::widget::WidgetImage;
 
@@ -68,6 +69,11 @@ pub enum Effect {
     /// and is ready now). The core applies it (in any reply or unsolicited) and the UI
     /// never sees it; it is ignored while the window is closed.
     SearchAgain,
+    /// Internal, for built-in modules: there is no WIT case, so plugins cannot send it.
+    /// It changes the `pins` list of `config.toml`. The core applies it (in any reply or
+    /// unsolicited) and the UI never sees it; a failed write comes back to the UI as an error
+    /// `Toast`.
+    Pin(PinEdit),
     /// Asks for a new render of every tile of one widget (by widget id), whatever its
     /// parameters.
     RedrawWidget(String),

@@ -317,6 +317,51 @@ impl Scope {
         self.prefixes.is_empty() && self.exclude.is_empty() && !self.nothing
     }
 
+    /// Whether `path` lies in the scope, tested by its path: for a path outside a search, a
+    /// pinned file.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        let under = |ps: &[PathBuf]| ps.iter().any(|p| path.starts_with(p));
+        !self.nothing
+            && (self.prefixes.is_empty() || under(&self.prefixes))
+            && !under(&self.exclude)
+            && self.top.as_deref() != Some(path)
+    }
+}
+
+/// Whether `query` is blank as a search reads it: no parent part (`/` alone is none) and
+/// nothing but spaces in the name part.
+pub(crate) fn is_blank(query: &str) -> bool {
+    let (parent, name) = split(query);
+    parent.is_none() && name.trim().is_empty()
+}
+
+/// Whether the file or folder at `path`, named `name`, is kept by the strict text match of
+/// a search for `query` (as under a sort other than Relevance): some reading of the name
+/// part (typed, keyboard layout, transliteration) in its name, and of a parent part in its
+/// parent as shown (`places`). For a path tested outside a search, a pinned file. A blank
+/// query keeps every path.
+pub(crate) fn strict_keeps(query: &str, name: &OsStr, path: &Path, places: &Places) -> bool {
+    let query = composed(query);
+    if is_blank(&query) {
+        return true;
+    }
+    let (parent_part, name_part) = split(&query);
+    let text = match_text(name);
+    let parent = composed(&slashed(&places.shown_parent(path))).into_owned();
+    let (name_scripts, parent_scripts) = (Scripts::of(&text), Scripts::of(&parent));
+    // The layout readings the texts' scripts may need.
+    let scripts = name_scripts.union(parent_scripts);
+    MATCHER.with_borrow_mut(|m| {
+        let q = Query::new(name_part, scripts, m);
+        Strict::new(name_part, &q, false).matches(&text, name_scripts, || None)
+            && parent_part.is_none_or(|p| {
+                let q = Query::new(p, scripts, m);
+                Strict::new(p, &q, true).matches(&parent, parent_scripts, || None)
+            })
+    })
+}
+
+impl Scope {
     /// Where each folder of `index` lies, worked out once per search: an entry is then tested
     /// by its folder's id, with no path built.
     fn resolve(&self, index: &FileIndex) -> InScope {
@@ -2139,6 +2184,28 @@ mod tests {
             got.sort();
             assert_eq!(got, want, "{case}");
         }
+    }
+
+    /// The path test of a pin agrees with the search's: inside, not the folder itself, not
+    /// under iCloud for Home, nothing for iCloud without iCloud roots.
+    #[test]
+    fn scope_holds_by_path() {
+        let home = Path::new("/h");
+        let cloud = [CloudRoot {
+            path: "/h/Cloud".into(),
+            shown: "iCloud Drive".into(),
+        }];
+        let folder = Scope::of(&Where::Folder("/h/a".into()), &cloud, home);
+        assert!(folder.holds(Path::new("/h/a/x.txt")));
+        assert!(!folder.holds(Path::new("/h/a")));
+        assert!(!folder.holds(Path::new("/h/ab/x.txt")));
+        let home_scope = Scope::of(&Where::Home, &cloud, home);
+        assert!(home_scope.holds(Path::new("/h/x.txt")));
+        assert!(!home_scope.holds(Path::new("/h/Cloud/x.txt")));
+        assert!(!home_scope.holds(Path::new("/elsewhere/x.txt")));
+        assert!(Scope::of(&Where::ICloud, &cloud, home).holds(Path::new("/h/Cloud/x.txt")));
+        assert!(!Scope::of(&Where::ICloud, &[], home).holds(Path::new("/h/Cloud/x.txt")));
+        assert!(Scope::of(&Where::Everywhere, &cloud, home).holds(Path::new("/elsewhere")));
     }
 
     #[test]

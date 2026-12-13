@@ -11,7 +11,7 @@
 //!   on Wayland a transparent client inset around the panel holds its shadow
 //!   and is left out of the blur.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -21,7 +21,9 @@ use gpui_kit::{
     WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use tomakast_core::hotkeys::HotkeyTable;
-use tomakast_core::{Core, CoreUpdate, Effect, Hotkey, LocalNow, PopToRoot, ScreenChoice, Toast};
+use tomakast_core::{
+    Core, CoreUpdate, Effect, Hotkey, LocalNow, PinsLayout, PopToRoot, ScreenChoice, Toast,
+};
 
 use crate::hotkeys::{HotkeyRequests, SharedHotkeys};
 use crate::launcher_view::{LauncherView, error_toast};
@@ -196,6 +198,10 @@ pub struct LauncherController {
     kept: Option<Kept>,
     /// Which screen a show opens on (`[launcher] screen`).
     screen: ScreenChoice,
+    /// `[launcher] pins_on_home`; the windows read it when they list.
+    pins_on_home: Rc<Cell<bool>>,
+    /// `[launcher] pins_layout`; the windows read it when they list.
+    pins_layout: Rc<Cell<PinsLayout>>,
 }
 
 /// The most replies a kept screen holds while hidden; past it the screen goes (the next show
@@ -240,7 +246,19 @@ impl LauncherController {
             pop_to_root: PopToRoot::Immediately,
             kept: None,
             screen: ScreenChoice::default(),
+            pins_on_home: Rc::new(Cell::new(true)),
+            pins_layout: Rc::new(Cell::new(PinsLayout::default())),
         }
+    }
+
+    /// Whether Home shows the pinned items; read at the next search.
+    pub fn set_pins_on_home(&mut self, on: bool) {
+        self.pins_on_home.set(on);
+    }
+
+    /// How Home lays out the pinned items; read at the next search.
+    pub fn set_pins_layout(&mut self, layout: PinsLayout) {
+        self.pins_layout.set(layout);
     }
 
     /// Which screen the next show opens on.
@@ -409,12 +427,16 @@ impl LauncherController {
         let ledger = self.ledger.clone();
         let links = self.links.clone();
         let hotkeys = self.hotkeys.clone();
+        let pins_on_home = self.pins_on_home.clone();
+        let pins_layout = self.pins_layout.clone();
         let number = self.ledger.borrow_mut().open_window();
         let display = display_for(self.screen, cx);
         let opened = open(display, cx, |window, cx| {
             cx.new(|cx| {
                 LauncherView::new(
                     core,
+                    pins_on_home,
+                    pins_layout,
                     ledger,
                     number,
                     links,

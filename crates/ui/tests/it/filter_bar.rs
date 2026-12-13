@@ -74,6 +74,8 @@ fn rows(count: usize) -> Vec<ListRow> {
                 title: "Open".into(),
                 shortcut: None,
             }],
+            pinned: false,
+            missing: false,
         })
         .collect()
 }

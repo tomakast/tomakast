@@ -169,6 +169,8 @@ impl From<wit::ListRow> for core_view::ListRow {
             detail_fields: Vec::new(),
             aspect: None,
             actions: actions(row.actions),
+            pinned: false,
+            missing: false,
         }
     }
 }

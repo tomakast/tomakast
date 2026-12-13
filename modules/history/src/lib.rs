@@ -51,6 +51,8 @@ impl HistoryModule {
                 detail_fields: Vec::new(),
                 aspect: None,
                 actions: row_actions(),
+                pinned: false,
+                missing: false,
             })
             .collect();
         View::List(ListView {

@@ -224,6 +224,9 @@ pub struct Settings {
     pub leader: Option<Hotkey>,
     pub leader_mode: LeaderMode,
     pub hotkeys: Vec<(Hotkey, ItemId)>,
+    /// The raw `pins` entries, in order; malformed ones are dropped. Parsed with the home
+    /// folder where they are used ([`crate::PinEntry::parse`]).
+    pub pins: Vec<String>,
     /// The user's plugin preferences, from the `[plugins.<id>]` tables, by plugin id and
     /// key. Values are strings; a boolean is `"true"` or `"false"`.
     pub plugin_preferences: BTreeMap<String, BTreeMap<String, String>>,
@@ -389,6 +392,28 @@ pub struct LauncherSettings {
     pub screen: ScreenChoice,
     /// Record the queries searched; off, nothing new is recorded.
     pub history: bool,
+    /// Show the pins at the top of Home.
+    pub pins_on_home: bool,
+    /// How Home shows them.
+    pub pins_layout: PinsLayout,
+}
+
+/// How the pins on Home are laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinsLayout {
+    #[default]
+    List,
+    Grid,
+}
+
+impl PinsLayout {
+    pub fn parse(s: &str) -> Option<PinsLayout> {
+        match s {
+            "list" => Some(PinsLayout::List),
+            "grid" => Some(PinsLayout::Grid),
+            _ => None,
+        }
+    }
 }
 
 impl Default for LauncherSettings {
@@ -397,6 +422,8 @@ impl Default for LauncherSettings {
             pop_to_root: PopToRoot::default(),
             screen: ScreenChoice::default(),
             history: true,
+            pins_on_home: true,
+            pins_layout: PinsLayout::default(),
         }
     }
 }
@@ -563,6 +590,7 @@ impl Default for Settings {
             leader: None,
             leader_mode: LeaderMode::default(),
             hotkeys: Vec::new(),
+            pins: Vec::new(),
             plugin_preferences: BTreeMap::new(),
             disabled_plugins: BTreeSet::new(),
             home: Vec::new(),
@@ -658,6 +686,13 @@ impl Settings {
                 (["launcher", "history"], toml::Value::Boolean(on)) => {
                     settings.launcher.history = on;
                 }
+                (["launcher", "pins_on_home"], toml::Value::Boolean(on)) => {
+                    settings.launcher.pins_on_home = on;
+                }
+                (["launcher", "pins_layout"], toml::Value::String(s)) => {
+                    settings.launcher.pins_layout =
+                        PinsLayout::parse(&s).expect("a valid value parses");
+                }
                 (["appearance", "font"], toml::Value::String(s)) => {
                     settings.text.font = FontChoice::parse(&s, BUNDLED_FONT);
                 }
@@ -692,6 +727,7 @@ impl Settings {
             Some(toml::Value::Table(table)) => hotkey_entries(table)?,
             Some(other) => anyhow::bail!("[hotkeys] is not a table ({})", other.type_str()),
         };
+        settings.pins = pin_entries(file.remove("pins"));
         settings.plugin_preferences = match file.remove("plugins") {
             None => BTreeMap::new(),
             Some(toml::Value::Table(table)) => plugin_preferences(table),
@@ -1011,6 +1047,29 @@ fn calendar_lists(settings: &mut CalendarSettings, raw: Option<toml::Value>) {
             }
         }
     }
+}
+
+/// The `pins` strings that are pins; anything else is dropped with a warning.
+fn pin_entries(value: Option<toml::Value>) -> Vec<String> {
+    let list = match value {
+        None => return Vec::new(),
+        Some(toml::Value::Array(list)) => list,
+        Some(other) => {
+            tracing::warn!("ignoring pins: not a list ({})", other.type_str());
+            return Vec::new();
+        }
+    };
+    let mut pins = Vec::new();
+    for entry in list {
+        match entry {
+            // The home folder is not known here: only the form is checked.
+            toml::Value::String(s) if crate::PinEntry::parse(&s, Path::new("/")).is_some() => {
+                pins.push(s);
+            }
+            other => tracing::warn!("ignoring a pin that is malformed: {other}"),
+        }
+    }
+    pins
 }
 
 fn strings(list: Vec<toml::Value>) -> Option<Vec<String>> {

@@ -67,6 +67,8 @@ fn row(id: &str, title: &str, section: Option<&str>) -> ListRow {
             title: "Pick".into(),
             shortcut: None,
         }],
+        pinned: false,
+        missing: false,
     }
 }
 

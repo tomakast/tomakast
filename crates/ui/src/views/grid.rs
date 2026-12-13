@@ -103,16 +103,25 @@ impl GridState {
 /// as a grid, whose thumbnails have an `aspect`. The selected tile's image is drawn
 /// [`theme::SELECTED_TILE_SCALE`] times larger about its centre, over the tile's padding, so
 /// nothing else moves (`progress`: 0 at rest .. 1 grown); a thumbnail's has a shadow too.
+/// A `pinned` tile has the pin mark on its picture's top-left corner.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tile(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
     aspect: Option<f32>,
+    pinned: bool,
     selected: bool,
     progress: f32,
     palette: &Palette,
 ) -> AnyElement {
-    let picture = picture(ix, image, caption, aspect, selected, progress, palette);
+    let shown = Shown {
+        aspect,
+        pinned,
+        selected,
+        progress,
+    };
+    let picture = picture(ix, image, caption, shown, palette);
     let image = div()
         .relative()
         .flex_none()
@@ -122,6 +131,7 @@ pub(crate) fn tile(
         .id(("tile", ix))
         .role(Role::ListItem)
         .aria_label(caption.to_string())
+        .aria_selected(selected)
         .test_support()
         .flex_1()
         .min_w_0()
@@ -146,19 +156,35 @@ pub(crate) fn tile(
         .into_any_element()
 }
 
+/// How a tile's image is shown, besides the image itself.
+struct Shown {
+    /// Width over height of a thumbnail; `None` for an icon.
+    aspect: Option<f32>,
+    pinned: bool,
+    selected: bool,
+    /// 0 at rest .. 1 grown.
+    progress: f32,
+}
+
 /// Tile `ix`'s image, `progress` (0 .. 1) of the way grown, centred on its place and over
 /// the tile's padding. A thumbnail's (with an `aspect`) has the shadow, as strong as it is
 /// grown, and when `selected` the ring, both around the picture as it is drawn (fitted into
-/// its square), not around the square, which an icon does not fill; an icon has neither.
+/// its square), not around the square, which an icon does not fill; an icon has neither. A
+/// `pinned` one has the pin mark on the top-left corner of the picture as drawn (of the
+/// square, for an icon).
 fn picture(
     ix: usize,
     image: Option<&Icon>,
     caption: &str,
-    aspect: Option<f32>,
-    selected: bool,
-    progress: f32,
+    shown: Shown,
     palette: &Palette,
 ) -> AnyElement {
+    let Shown {
+        aspect,
+        pinned,
+        selected,
+        progress,
+    } = shown;
     let side = grown_by(theme::IMAGE_SIZE, progress);
     let inset = (side - theme::IMAGE_SIZE) / 2.;
     // The picture as drawn, in the square.
@@ -199,6 +225,24 @@ fn picture(
         }
         _ => (image, None),
     };
+    // The pin mark on the top-left corner of the picture (of the square, for an icon), as large
+    // as the cloud mark and no larger than the picture.
+    let pin = pinned.then(|| {
+        let at = drawn.unwrap_or(Tile {
+            x: 0.,
+            y: 0.,
+            w: side,
+            h: side,
+        });
+        let size = (side * theme::CLOUD_MARK_FRACTION).min(at.w).min(at.h);
+        div()
+            .absolute()
+            .left(px(at.x))
+            .top(px(at.y))
+            .w(px(at.w))
+            .h(px(at.h))
+            .child(views::pin_mark(size))
+    });
     let spec = IconSpec {
         icon: image,
         monogram: caption,
@@ -222,6 +266,7 @@ fn picture(
         .children(ring)
         .child(views::icon_element(spec, side, palette))
         .children(mark)
+        .children(pin)
         .into_any_element()
 }
 
@@ -259,6 +304,7 @@ pub(crate) fn render(
                     t.image.as_ref(),
                     &t.caption,
                     None,
+                    false,
                     ix == selected,
                     growth.progress(ix),
                     &palette,

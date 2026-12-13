@@ -22,7 +22,7 @@ use tomakast_core::store::Store;
 use tomakast_core::testing::{FakeModule, Gate, wait_event};
 use tomakast_core::{
     Core, Effect, FieldKind, FormField, FormView, Icon, Item, ItemId, ItemKind, ListRow, ListView,
-    LocalNow, RankWeights, SearchMode, View, ViewId,
+    LocalNow, PinsLayout, RankWeights, SearchMode, View, ViewId,
 };
 use tomakast_ui::{LauncherController, LauncherView};
 
@@ -641,6 +641,8 @@ fn push_shortcut_list() -> anyhow::Result<Vec<Effect>> {
             action("copy", "Copy", Some("ctrl+shift+c")),
             action("bad", "Bad", Some("ctrl+k")),
         ],
+        pinned: false,
+        missing: false,
     };
     Ok(vec![Effect::PushView(View::List(ListView {
         filters: Vec::new(),
@@ -783,6 +785,100 @@ fn pinned_item_leads_suggestions(cx: &mut TestAppContext) {
 
     assert_eq!(section_labels(cx), ["Suggestions", "Commands"]);
     assert_eq!(row_titles(cx), ["Review plugin: Zed", "Beta", "Alpha"]);
+}
+
+/// The Pinned grid on Home: Left and Right step through its tiles, off its last tile down
+/// to the row under it and back up onto its last tile; Left off its first tile goes up as Up
+/// does, to the field (there is no strip), where Left and Right are the caret's again. Enter
+/// runs the selected tile's item.
+#[gpui_kit::test]
+fn the_pinned_grid_takes_the_arrows_and_enter(cx: &mut TestAppContext) {
+    let module = FakeModule::new(items(), hide);
+    let calls = module.calls.clone();
+    let mut core = new_core();
+    core.register(Box::new(module));
+    core.set_pins(vec!["fake/terminal".into(), "fake/files".into()]);
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    install(cx, core.clone());
+    cx.update(|cx| {
+        cx.update_global::<LauncherController, _>(|c, _| c.set_pins_layout(PinsLayout::Grid))
+    });
+    show(cx);
+
+    let mut walk = Vec::new();
+    for key in ["right", "right", "up", "left", "left", "right"] {
+        press(cx, key);
+        walk.push(root_selection(cx).unwrap());
+    }
+    assert_eq!(
+        walk,
+        [
+            "Files", "Firefox", "Files", "Terminal", "Terminal", "Terminal"
+        ]
+    );
+
+    press(cx, "down");
+    press(cx, "right");
+    press(cx, "enter");
+    deliver(cx, &core);
+    let ran: Vec<_> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(ran, [ItemId::new("fake", "files")]);
+}
+
+/// 7 pins in the Pinned grid, more than one line: Down moves a line (from the second tile to
+/// the second of the next line, or the short last line's last tile), Down from the last line
+/// goes to the row under the grid, and Up from that row comes back to the grid's last tile.
+#[gpui_kit::test]
+fn the_pinned_grid_walks_its_lines(cx: &mut TestAppContext) {
+    let mut items: Vec<Item> = (0..7)
+        .map(|ix| item(&format!("p{ix}"), &format!("P{ix}")))
+        .collect();
+    items.push(item("zed", "Zed"));
+    let mut core = new_core();
+    core.register(Box::new(FakeModule::new(items, hide)));
+    core.set_pins((0..7).map(|ix| format!("fake/p{ix}")).collect());
+    core.start_modules();
+    let ev = wait_event(&core.events());
+    core.apply(ev, LocalNow::now());
+    let core = Rc::new(RefCell::new(core));
+    install(cx, core.clone());
+    cx.update(|cx| {
+        cx.update_global::<LauncherController, _>(|c, _| c.set_pins_layout(PinsLayout::Grid))
+    });
+    show(cx);
+    let tile = |title: String| -> usize { title[1..].parse().unwrap() };
+
+    assert_eq!(highlighted_rows(cx), ["P0"]);
+    // Down from the first tile: the first of the next line, as many tiles on as a line holds.
+    press(cx, "down");
+    let per_line = tile(highlighted_rows(cx).remove(0));
+    assert!((2..7).contains(&per_line), "{per_line} tiles to a line");
+    press(cx, "up");
+    press(cx, "right");
+    press(cx, "down");
+    assert_eq!(
+        highlighted_rows(cx),
+        [format!("P{}", (1 + per_line).min(6))]
+    );
+    // Down to the last line, then off the grid to the row under it.
+    for _ in 0..7 {
+        if tile(highlighted_rows(cx).remove(0)) / per_line == 6 / per_line {
+            break;
+        }
+        press(cx, "down");
+    }
+    press(cx, "down");
+    assert_eq!(highlighted_rows(cx), ["Zed"]);
+    press(cx, "up");
+    assert_eq!(highlighted_rows(cx), ["P6"]);
 }
 
 fn query_selection(cx: &mut TestAppContext) -> std::ops::Range<usize> {

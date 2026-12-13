@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::index::{Index, Item, ItemId, ItemKind};
-use crate::matcher::{ItemKeys, Matcher, Pattern};
+use crate::matcher::{ItemKeys, Matcher, Pattern, proper_match};
 use crate::usage::{
     LocalNow, RankWeights, UsageModel, UsageRecord, UsageStats, combined_score, usage_value,
 };
@@ -22,6 +22,11 @@ pub const PATH_TIE_PENALTY: u32 = 8;
 /// usage score, so these items lead the list (and the launcher's
 /// Suggestions). See [`SearchEngine::pin_provider`].
 pub const PINNED_SCORE: f64 = f64::MAX;
+
+/// Half the score of a pinned item whose typed query matches it properly (see
+/// [`proper_match`]): `2 * PIN_LIFT - position` is above every unpinned score, below
+/// [`PINNED_SCORE`], and keeps the pin order.
+pub const PIN_LIFT: f64 = 1e9;
 
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -48,6 +53,8 @@ pub struct SearchEngine {
     weights: RankWeights,
     /// Providers whose items lead the empty query.
     pinned: HashSet<String>,
+    /// Pinned items, in pin order; a proper match lifts them on a typed query.
+    pins: Vec<ItemId>,
 }
 
 impl SearchEngine {
@@ -58,6 +65,7 @@ impl SearchEngine {
             usage,
             weights,
             pinned: HashSet::new(),
+            pins: Vec::new(),
         }
     }
 
@@ -68,6 +76,11 @@ impl SearchEngine {
     /// itself, and its items get no usage records from the pin.
     pub fn pin_provider(&mut self, provider: &str) {
         self.pinned.insert(provider.to_string());
+    }
+
+    /// Sets the pinned items, in order.
+    pub fn set_pins(&mut self, ids: Vec<ItemId>) {
+        self.pins = ids;
     }
 
     pub fn index(&self) -> &Index {
@@ -92,7 +105,8 @@ impl SearchEngine {
     /// [`PATH_TIE_PENALTY`] and are dropped on a miss or the empty query. A dynamic item whose id is
     /// indexed is skipped: the indexed item wins. A fallback
     /// (`ItemKind::Fallback`) is kept only when every other hit is a file or
-    /// folder from a dynamic source, and there is at least one.
+    /// folder, and there is at least one: dynamic, or indexed (a pinned file the
+    /// files module published).
     ///
     /// Ties: dynamic items before static ones, dynamic items in the order of
     /// `dynamic`, static items by case-insensitive title.
@@ -154,7 +168,21 @@ impl SearchEngine {
                 }
             } else {
                 match self.matcher.score(&pattern, item, keys) {
-                    Some(m) => combined_score(m, usage, &self.weights),
+                    Some(m) => {
+                        let lift = self.pins.iter().position(|p| *p == item.id).filter(|_| {
+                            if item.kind.is_path() {
+                                proper_match(&pattern, &[&item.title])
+                            } else {
+                                let mut texts = vec![item.title.as_str()];
+                                texts.extend(item.keywords.iter().map(String::as_str));
+                                proper_match(&pattern, &texts)
+                            }
+                        });
+                        match lift {
+                            Some(position) => PIN_LIFT * 2.0 - position as f64,
+                            None => combined_score(m, usage, &self.weights),
+                        }
+                    }
                     None => continue,
                 }
             };
@@ -175,7 +203,7 @@ impl SearchEngine {
         }
         // The tie-break key is computed once per hit, not once per comparison.
         hits.sort_by(|(ta, a), (tb, b)| b.score.total_cmp(&a.score).then_with(|| ta.cmp(tb)));
-        let is_path = |hit: &Hit| hit.dynamic && hit.item.kind.is_path();
+        let is_path = |hit: &Hit| hit.item.kind.is_path();
         let is_fallback = |hit: &Hit| hit.dynamic && hit.item.kind == ItemKind::Fallback;
         let keep_fallbacks = hits.iter().any(|(_, hit)| is_path(hit))
             && hits.iter().all(|(_, hit)| is_path(hit) || is_fallback(hit));

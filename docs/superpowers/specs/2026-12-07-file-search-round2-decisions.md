@@ -10,8 +10,11 @@ Parts 1 and 2 and the Rows/Columns half of part 4 are built, in PR #11 (branch
 `file-search-round2`), with the filter bar's keyboard focus and the Files settings rework
 (`2026-12-09-*-design.md`). Left, each to be done as its own stage on its own branch:
 
-1. **Part 3, pins** (below). Before its design, confirm the storage format with the user.
-2. **Part 4, Photos** (below): PhotoKit, Where = Photos, "Search Photos".
+1. **Part 3, pins:** built on branch `file-pins` (2026-12-11), per
+   `2026-12-11-pins-design.md`, which settles what the outline below left open. Photo pins
+   come with part 4.
+2. **Part 4, Photos** (below): PhotoKit, Where = Photos, "Search Photos", plus the `photo:`
+   pin entry.
 3. **Part 2 acceptance record:** filters and sorting checked by hand, written up in
    `docs/experiments/` like the iCloud, thumbnails and preview one.
 

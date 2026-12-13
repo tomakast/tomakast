@@ -3,7 +3,7 @@
 //! the focus goes; this applies it.
 
 use gpui_kit::component::input::{MoveLeft, MoveRight};
-use gpui_kit::{Context, KeyDownEvent, ScrollStrategy, Task, Window};
+use gpui_kit::{Context, KeyDownEvent, ListOffset, Task, Window};
 use tomakast_core::{HomeWriteError, KeyEvent, Modifiers, TileKey, Toast, ToastKind, WidgetEvent};
 
 use super::{LauncherView, StripNext, StripPrev};
@@ -126,6 +126,7 @@ impl LauncherView {
     pub(super) fn field_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
         if self.bar_key(BarKey::Left, window, cx)
             || self.strip_key(Key::Left, "left", window, cx) != Outcome::Unhandled
+            || self.pin_grid_side(false, window, cx)
             || self.grid_list_step(false, cx)
         {
             cx.stop_propagation();
@@ -142,6 +143,7 @@ impl LauncherView {
     ) {
         if self.bar_key(BarKey::Right, window, cx)
             || self.strip_key(Key::Right, "right", window, cx) != Outcome::Unhandled
+            || self.pin_grid_side(true, window, cx)
             || self.grid_list_step(true, cx)
         {
             cx.stop_propagation();
@@ -165,7 +167,7 @@ impl LauncherView {
         }
         if focus == Focus::Field {
             self.selected = self.first_row();
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.scroll.scroll_to(ListOffset::default());
         }
         if matches!(focus, Focus::Strip { .. }) {
             self.pending = None;

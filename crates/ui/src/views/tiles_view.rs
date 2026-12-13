@@ -126,7 +126,8 @@ fn grown(tile: Tile, progress: f32) -> Tile {
 
 /// Tile `ix` of the view at `at`: its thumbnail filling it (a row with an aspect: the files
 /// module gives one only with a thumbnail), else its icon (a type icon too) centred on the
-/// panel's tile fill; the cloud mark on its corner for a file not downloaded. `progress`
+/// panel's tile fill; the cloud mark on its corner for a file not downloaded, the pin mark on
+/// the opposite one for a pinned row, and dimmed for a pin whose file is gone. `progress`
 /// (0 .. 1) of the way grown, as the selected one is. The selected one goes in its [`card`];
 /// one shrinking back has a shadow as strong as it is grown.
 fn tile(
@@ -205,6 +206,13 @@ fn tile(
                 theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
             ))
         })
+        .when(row.pinned, |tile| {
+            tile.child(views::pin_mark(
+                theme::IMAGE_SIZE * theme::CLOUD_MARK_FRACTION,
+            ))
+        })
+        // Dimmed as a missing pin on Home is.
+        .when(row.missing, |tile| tile.opacity(theme::MISSING_PIN_OPACITY))
         .into_any_element()
 }
 
