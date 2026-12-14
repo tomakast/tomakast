@@ -3,11 +3,14 @@
 //!
 //! An image is shown as a PNG rendition the `tomakast-raster` helper shrinks, under the
 //! thumbnailer's bounds, into `<data_dir>/previews`; text (by MIME type) as its first
-//! 200 KiB; a folder as its entries; a PDF or video as the freedesktop `x-large` (else
-//! `large`) thumbnail the screen's tiles or another app made; anything else, or a file not
-//! downloaded, as its type icon (the presenter adds the size and dates). Files are opened as
-//! the thumbnailer opens them ([`open_regular`](crate::thumbs::open_regular)): never through a
-//! link, never a FIFO or a device.
+//! 200 KiB; a folder as its entries. A PDF, a video, or an image the helper does not decode
+//! (HEIC, SVG, TIFF…) is drawn at the preview's size by a system tool on Linux
+//! ([`render`](crate::render)), and that picture made a rendition the same way; failing
+//! that, it is the freedesktop `xx-large`, `x-large` or `large` thumbnail the screen's tiles
+//! or another app made. Anything else, or a file not downloaded, is its type icon (the
+//! presenter adds the size and dates). Files are opened as the thumbnailer opens them
+//! ([`open_regular`](crate::thumbs::open_regular)): never through a link, never a FIFO or a
+//! device.
 
 // The module answers previews on Linux and macOS only; the tests run everywhere.
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
@@ -40,6 +43,10 @@ pub(crate) struct Sources<'a> {
     pub renditions: &'a Path,
     /// Shrinks an image to [`MAX_SIDE`] (the raster helper; in unit tests, this process).
     pub decoder: &'a mut dyn Decode,
+    /// Draws a PDF, a video or another picture the decoder does not read (the system's
+    /// tools; in unit tests, a stand-in).
+    #[cfg(target_os = "linux")]
+    pub renderer: &'a mut dyn crate::render::Render,
     /// `[files] hidden`: a folder's dot entries are listed only when it is on, as the index
     /// holds them only then.
     pub hidden: bool,
@@ -82,6 +89,10 @@ pub(crate) fn body(
     }
     let thumbnailed =
         ["image/", "video/"].iter().any(|m| kind.starts_with(m)) || kind == "application/pdf";
+    #[cfg(target_os = "linux")]
+    if thumbnailed && let Some(png) = drawn(path, kind, mtime, sources) {
+        return PreviewBody::Image(png);
+    }
     if thumbnailed
         && let Some(thumb) = sources
             .thumbs
@@ -175,11 +186,7 @@ fn rendition(path: &Path, mtime: i64, sources: &mut Sources<'_>) -> Option<std::
     let out = sources
         .renditions
         .join(crate::thumbs::cache_name(path, mtime));
-    if let Ok(meta) = std::fs::metadata(&out)
-        && meta.is_file()
-    {
-        // Pruned by last use, as the grid's thumbnails.
-        crate::thumbs::mark_used(&out, &meta);
+    if kept(&out) {
         return Some(out);
     }
     match crate::thumbs::render(path, mtime, &out, &mut *sources.decoder, MAX_SIDE) {
@@ -194,6 +201,104 @@ fn rendition(path: &Path, mtime: i64, sources: &mut Sources<'_>) -> Option<std::
     }
 }
 
+/// Whether the rendition `out` was made before; it is marked used.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn kept(out: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(out) else {
+        return false;
+    };
+    // Pruned by last use, as the grid's thumbnails.
+    meta.is_file() && {
+        crate::thumbs::mark_used(out, &meta);
+        true
+    }
+}
+
+/// The rendition of the file at `path`, of type `mime`, modified at `mtime`, drawn by
+/// `sources.renderer` at [`MAX_SIDE`] and made a rendition by the decoder, as an image's is:
+/// kept by path and `mtime` under `sources.renditions`. `None` when no tool draws it.
+#[cfg(target_os = "linux")]
+fn drawn(
+    path: &Path,
+    mime: &str,
+    mtime: i64,
+    sources: &mut Sources<'_>,
+) -> Option<std::path::PathBuf> {
+    if mtime == 0 {
+        return None;
+    }
+    let out = sources
+        .renditions
+        .join(crate::thumbs::cache_name(path, mtime));
+    if kept(&out) {
+        return Some(out);
+    }
+    match draw(path, mime, mtime, &out, sources) {
+        Ok(()) => {
+            crate::thumbs::prune(sources.renditions, RENDITIONS_CAP);
+            Some(out)
+        }
+        Err(err) => {
+            tracing::debug!(%err, path = %path.display(), "files: not drawn for the preview");
+            None
+        }
+    }
+}
+
+/// [`drawn`]'s work: the file opened as the thumbnailer opens it, drawn into a private
+/// folder of its own under the renditions, removed after.
+#[cfg(target_os = "linux")]
+fn draw(
+    path: &Path,
+    mime: &str,
+    mtime: i64,
+    out: &Path,
+    sources: &mut Sources<'_>,
+) -> anyhow::Result<()> {
+    use std::io::Read;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WORK: AtomicU64 = AtomicU64::new(0);
+
+    /// Removes the folder as it goes.
+    struct Work(std::path::PathBuf);
+    impl Drop for Work {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let (file, meta) = crate::thumbs::open_regular(path)?;
+    anyhow::ensure!(
+        crate::index::mtime_secs(&meta) == mtime,
+        "changed since it was indexed"
+    );
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(sources.renditions)?;
+    let work = Work(sources.renditions.join(format!(
+        ".draw.tomakast-{}-{}",
+        std::process::id(),
+        WORK.fetch_add(1, Ordering::Relaxed)
+    )));
+    std::fs::DirBuilder::new().mode(0o700).create(&work.0)?;
+    let picture = work.0.join("out.png");
+    let parents = sources.mime.parents_of(mime);
+    sources
+        .renderer
+        .render(file, path, mtime, mime, &parents, MAX_SIDE, &picture)?;
+    let (file, _) = crate::thumbs::open_regular(&picture)?;
+    let mut bytes = Vec::new();
+    file.take(crate::thumbs::MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= crate::thumbs::MAX_BYTES,
+        "the tool's picture is over 50 MB"
+    );
+    crate::thumbs::render_bytes(bytes, path, mtime, out, &mut *sources.decoder, MAX_SIDE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +311,40 @@ mod tests {
     struct Env {
         tmp: tempfile::TempDir,
         mime: MimeDb,
+        #[cfg(target_os = "linux")]
+        renderer: std::cell::RefCell<Drawer>,
+    }
+
+    /// Stands in for the system's tools: draws a `width` x `height` picture of any PDF or
+    /// video (or fails, with `width` 0), and counts the files it was asked for.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct Drawer {
+        width: u32,
+        height: u32,
+        asked: Vec<String>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl crate::render::Render for Drawer {
+        fn render(
+            &mut self,
+            mut file: fs::File,
+            _path: &Path,
+            _mtime: i64,
+            mime: &str,
+            _parents: &[String],
+            size: u32,
+            out: &Path,
+        ) -> anyhow::Result<()> {
+            use std::io::Read;
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            self.asked.push(format!("{mime} {text} {size}"));
+            anyhow::ensure!(self.width > 0, "no tool");
+            image::RgbaImage::new(self.width, self.height).save(out)?;
+            Ok(())
+        }
     }
 
     impl Env {
@@ -216,7 +355,7 @@ mod tests {
             fs::write(
                 dir.join("globs2"),
                 "50:image/png:*.png\n50:text/plain:*.txt\n50:application/x-shellscript:*.sh\n\
-                 50:application/pdf:*.pdf\n",
+                 50:application/pdf:*.pdf\n50:video/mp4:*.mp4\n50:audio/mpeg:*.mp3\n",
             )
             .unwrap();
             fs::write(
@@ -226,7 +365,12 @@ mod tests {
             .unwrap();
             let mime = MimeDb::from_mime_dirs(&[dir])
                 .with_icon_lookup(|name| Some(PathBuf::from(format!("/icons/{name}.svg"))));
-            Env { tmp, mime }
+            Env {
+                tmp,
+                mime,
+                #[cfg(target_os = "linux")]
+                renderer: Default::default(),
+            }
         }
 
         fn path(&self, rel: &str) -> PathBuf {
@@ -257,6 +401,8 @@ mod tests {
                     thumbs: None,
                     renditions: &renditions,
                     decoder: &mut InProcess,
+                    #[cfg(target_os = "linux")]
+                    renderer: &mut *self.renderer.borrow_mut(),
                     hidden,
                 },
             )
@@ -383,5 +529,61 @@ mod tests {
         let modified = fs::metadata(&png).unwrap().modified().unwrap();
         assert_eq!(env.body(&pic, false), PreviewBody::Image(png.clone()));
         assert_eq!(fs::metadata(&png).unwrap().modified().unwrap(), modified);
+    }
+
+    /// A PDF or video is drawn at the preview's size by a system tool, from its bytes, and
+    /// made a bounded rendition; drawn once, it is kept.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preview_of_a_pdf_is_drawn_large() {
+        let env = Env::new();
+        *env.renderer.borrow_mut() = Drawer {
+            width: 2000,
+            height: 4000,
+            asked: Vec::new(),
+        };
+        let pdf = env.write("paper.pdf", b"%PDF");
+        let PreviewBody::Image(png) = env.body(&pdf, false) else {
+            panic!("not an image");
+        };
+        assert!(png.starts_with(env.tmp.path().join("previews")));
+        assert_eq!(image::image_dimensions(&png).unwrap(), (800, MAX_SIDE));
+        assert_eq!(
+            env.body(&pdf, false),
+            PreviewBody::Image(png.clone()),
+            "kept"
+        );
+        let movie = env.write("movie.mp4", b"frames");
+        assert!(matches!(env.body(&movie, false), PreviewBody::Image(_)));
+        assert_eq!(
+            env.renderer.borrow().asked,
+            [
+                format!("application/pdf %PDF {MAX_SIDE}"),
+                format!("video/mp4 frames {MAX_SIDE}"),
+            ]
+        );
+        // Its work folder is gone.
+        let left: Vec<_> = fs::read_dir(env.tmp.path().join("previews"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_type().unwrap().is_dir())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// No tool, a file not downloaded, or a type that is not a picture: nothing is drawn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_pictures_on_disk_are_drawn() {
+        let env = Env::new();
+        let pdf = env.write("paper.pdf", b"%PDF");
+        assert_eq!(env.body(&pdf, false), info("application-pdf"));
+        assert_eq!(env.renderer.borrow().asked.len(), 1, "asked, and failed");
+        env.renderer.borrow_mut().width = 10;
+        env.renderer.borrow_mut().height = 10;
+        assert!(matches!(env.body(&pdf, true), PreviewBody::Info(_)));
+        let song = env.write("song.mp3", b"id3");
+        assert!(matches!(env.body(&song, false), PreviewBody::Info(_)));
+        assert_eq!(env.renderer.borrow().asked.len(), 1);
     }
 }

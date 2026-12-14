@@ -71,27 +71,32 @@ impl Default for MimeDb {
     }
 }
 
+/// The XDG data folders, the first first: `$XDG_DATA_HOME` (else `~/.local/share`), then
+/// `$XDG_DATA_DIRS` (else `/usr/local/share:/usr/share`); relative ones are left out.
+pub(crate) fn data_dirs() -> Vec<PathBuf> {
+    let env_dir = |key: &str| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let data_home =
+        env_dir("XDG_DATA_HOME").or_else(|| std::env::home_dir().map(|h| h.join(".local/share")));
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    data_home
+        .into_iter()
+        .chain(std::env::split_paths(&data_dirs).filter(|d| d.is_absolute()))
+        .collect()
+}
+
 impl MimeDb {
     /// Linux: `mime/globs2` and `mime/generic-icons` of the XDG data dirs; elsewhere empty.
     pub fn system() -> MimeDb {
         if !cfg!(target_os = "linux") {
             return MimeDb::default();
         }
-        let env_dir = |key: &str| {
-            std::env::var_os(key)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let data_home = env_dir("XDG_DATA_HOME")
-            .or_else(|| std::env::home_dir().map(|h| h.join(".local/share")));
-        let data_dirs = std::env::var_os("XDG_DATA_DIRS")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        let dirs: Vec<PathBuf> = data_home
-            .into_iter()
-            .chain(std::env::split_paths(&data_dirs).filter(|d| d.is_absolute()))
-            .map(|d| d.join("mime"))
-            .collect();
+        let dirs: Vec<PathBuf> = data_dirs().into_iter().map(|d| d.join("mime")).collect();
         MimeDb::from_mime_dirs(&dirs)
     }
 

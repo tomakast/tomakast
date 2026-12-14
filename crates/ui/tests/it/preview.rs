@@ -1132,7 +1132,7 @@ fn answer_overlay(_: &ViewId, event: ViewEvent) -> anyhow::Result<Vec<Effect>> {
             ..file
         },
         "photo.png" => Preview {
-            body: PreviewBody::Image(PathBuf::from("/previews/photo.png")),
+            body: PreviewBody::Image(tall_png()),
             ..file
         },
         // Not downloaded, and not read (the files module's built-in preview on macOS).
@@ -1274,4 +1274,58 @@ fn overlay_leaves_the_keyboard_to_the_field(cx: &mut TestAppContext) {
     type_text(cx, "s");
     assert_eq!(overlay_title(cx), None);
     assert_eq!(list_query(cx), "s");
+}
+
+/// A real PNG far taller than the launcher (40 x 4000), written once per test process.
+fn tall_png() -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("tomakast-preview-tall-{}.png", std::process::id()));
+    if !path.exists() {
+        image::RgbaImage::from_pixel(40, 4000, image::Rgba([200, 80, 40, 255]))
+            .save(&path)
+            .unwrap();
+    }
+    path
+}
+
+/// Bounds of the element `id`, drawn now.
+fn bounds_of(
+    cx: &mut TestAppContext,
+    id: &'static str,
+) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let w = window(cx);
+    cx.update_window(w, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(ElementId::from(id)).map(|e| e.bounds())
+    })
+    .unwrap()
+}
+
+/// An image taller than the launcher is fitted into the overlay, whole: none of it is
+/// below the window's edge.
+#[gpui_kit::test]
+fn overlay_fits_a_tall_image_into_the_window(cx: &mut TestAppContext) {
+    let core = overlay(cx);
+    down(cx, 4);
+    open(cx, &core);
+    assert_eq!(overlay_title(cx).as_deref(), Some("photo.png"));
+    // The picture is decoded off the UI thread.
+    for _ in 0..5 {
+        cx.run_until_parked();
+        bounds_of(cx, "preview-picture");
+    }
+    let area = bounds_of(cx, "preview-overlay").expect("the overlay");
+    let picture = bounds_of(cx, "preview-picture").expect("the picture");
+    assert!(
+        picture.top() >= area.top()
+            && picture.bottom() <= area.bottom()
+            && picture.left() >= area.left()
+            && picture.right() <= area.right(),
+        "{picture:?} in {area:?}"
+    );
+    // And it takes the room it has, not a sliver of it.
+    assert!(
+        picture.size.height > area.size.height / 2.,
+        "{picture:?} in {area:?}"
+    );
 }

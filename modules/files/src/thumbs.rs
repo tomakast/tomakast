@@ -253,7 +253,7 @@ pub(crate) fn prune(dir: &Path, cap: u64) -> bool {
 /// types), and a package (an app, an `.rtfd`) that is downloaded: what the system makes of
 /// one not downloaded is untested, and might download it. The check reads only metadata,
 /// which downloads nothing from iCloud. On Linux a [`decodable`] image; others (videos,
-/// PDFs) only get one another app made.
+/// PDFs) only get one another app made (the preview draws its own, see `render`).
 fn supported(path: &Path) -> bool {
     if cfg!(target_os = "macos") {
         return std::fs::symlink_metadata(path).is_ok_and(|m| {
@@ -347,8 +347,9 @@ impl Thumbs {
         cached_in(&self.root, path, mtime)
     }
 
-    /// The valid freedesktop `x-large` (else `large`) thumbnail of `path` another app or the
-    /// grid made, for the preview (Linux). `mtime` 0 (unknown) never matches.
+    /// The valid freedesktop `xx-large`, else `x-large`, else `large` thumbnail of `path`
+    /// another app or the grid made, for the preview (Linux). `mtime` 0 (unknown) never
+    /// matches.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn cached_for_preview(&self, path: &Path, mtime: i64) -> Option<PathBuf> {
         // macOS: the module's own cache, by path and time, of the system's thumbnails.
@@ -356,7 +357,7 @@ impl Thumbs {
             return cached_in(&self.root, path, mtime).map(|cached| cached.path);
         }
         let name = thumbnail_name(path);
-        ["x-large", "large"]
+        ["xx-large", "x-large", "large"]
             .iter()
             .map(|size| self.root.join(size).join(&name))
             .find(|thumb| mtime != 0 && stored_mtime(thumb) == Some(mtime))
@@ -695,6 +696,20 @@ pub(crate) fn render(
     max_side: u32,
 ) -> anyhow::Result<()> {
     let bytes = read_image_file(path, mtime)?;
+    render_bytes(bytes, path, mtime, out, decoder, max_side)
+}
+
+/// [`render`] of an image already read: `bytes`, the image of the file at `path` modified at
+/// `mtime` (the PNG's text chunks name it), shrunk by the decoder to at most `max_side`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn render_bytes(
+    bytes: Vec<u8>,
+    path: &Path,
+    mtime: i64,
+    out: &Path,
+    decoder: &mut dyn Decode,
+    max_side: u32,
+) -> anyhow::Result<()> {
     let pixels = decoder
         .thumbnail(bytes.into(), max_side)
         .map_err(anyhow::Error::msg)?;
@@ -941,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_reads_x_large_first_then_large() {
+    fn preview_reads_the_largest_valid_thumbnail() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("thumbnails");
         let file = tmp.path().join("a.png");
@@ -960,6 +975,12 @@ mod tests {
         assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("large")));
         thumbnail(&at("x-large"), &chunks);
         assert_eq!(thumbs.cached_for_preview(&file, mtime), Some(at("x-large")));
+        thumbnail(&at("xx-large"), &chunks);
+        assert_eq!(
+            thumbs.cached_for_preview(&file, mtime),
+            Some(at("xx-large"))
+        );
+        fs::remove_file(at("xx-large")).unwrap();
         // A stale x-large one falls back to the valid large one; an unknown time never matches.
         thumbnail(
             &at("x-large"),
