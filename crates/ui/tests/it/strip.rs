@@ -421,7 +421,12 @@ fn the_wheel_over_the_strip_scrolls_it_sideways_and_the_list_down(cx: &mut TestA
     let tile = || tile_id("a");
     let at = bounds(cx, &tile()).unwrap().origin;
 
-    wheel(cx, -50., 0., false);
+    // A swipe is never quite level.
+    wheel(cx, -50., -8., false);
+    assert_eq!(
+        bounds(cx, &tile()).unwrap().origin,
+        point(at.x - px(50.), at.y)
+    );
     wheel(cx, 0., -50., true);
     assert_eq!(
         bounds(cx, &tile()).unwrap().origin,

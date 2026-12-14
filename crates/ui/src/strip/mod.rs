@@ -549,8 +549,11 @@ pub(crate) fn render(
                     let at = scroll.offset();
                     scroll.set_offset(point(at.x + delta.y, at.y));
                     window.refresh();
-                    cx.stop_propagation();
+                } else if delta.x.abs() <= delta.y.abs() {
+                    return;
                 }
+                // Sideways: the list keeps still.
+                cx.stop_propagation();
             }
         })
         .track_scroll(&state.scroll)
