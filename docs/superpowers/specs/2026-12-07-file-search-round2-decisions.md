@@ -4,19 +4,19 @@ Date: 2026-12-07. Status: agreed with the user in chat. This file records what w
 across the whole round so it survives between sessions. Each part gets its own full design
 before it is planned; part 1 is `2026-12-07-icloud-thumbnails-preview-design.md`.
 
-## Status (2026-12-10)
+## Status (2026-12-14)
 
-Parts 1 and 2 and the Rows/Columns half of part 4 are built, in PR #11 (branch
-`file-search-round2`), with the filter bar's keyboard focus and the Files settings rework
-(`2026-12-09-*-design.md`). Left, each to be done as its own stage on its own branch:
+The round is closed. Parts 1 and 2 and the Rows/Columns half of part 4 shipped in PR #11
+(branch `file-search-round2`), with the filter bar's keyboard focus and the Files settings
+rework (`2026-12-09-*-design.md`). Part 3, pins, shipped in PR #34, per
+`2026-12-11-pins-design.md`.
 
-1. **Part 3, pins:** built on branch `file-pins` (2026-12-11), per
-   `2026-12-11-pins-design.md`, which settles what the outline below left open. Photo pins
-   come with part 4.
-2. **Part 4, Photos** (below): PhotoKit, Where = Photos, "Search Photos", plus the `photo:`
-   pin entry.
-3. **Part 2 acceptance record:** filters and sorting checked by hand, written up in
-   `docs/experiments/` like the iCloud, thumbnails and preview one.
+Decided by the user on 2026-12-14:
+
+- **Part 4, Photos** (PhotoKit, Where = Photos, "Search Photos", the `photo:` pin entry) is
+  postponed, with no date. The outline below stays as the starting point if it comes back.
+- **Part 2 acceptance** counts as done: the user checked filters and sorting by hand. No
+  write-up in `docs/experiments/`.
 
 Small leftovers from PR #11, both raised with the user:
 
