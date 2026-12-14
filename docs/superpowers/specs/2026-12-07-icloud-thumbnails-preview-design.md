@@ -228,13 +228,26 @@ list, gets a "Quick Look" action (named "Preview" on Linux):
   and avoids a second layer-shell surface. Spec author's call; a separate window is acceptable
   if the overlay does not fit.
 - What it shows:
-  - **Images:** the whole image, fitted. Decoded in the raster helper, never on the UI thread;
-    the same size bounds as the thumbnailer.
+  - **Images:** the whole image, fitted into the overlay whatever its shape (a tall one is
+    never cut at the window's edge). Decoded in the raster helper, never on the UI thread;
+    the same size bounds as the thumbnailer. One the helper refuses (over 50 MB or 100 MP)
+    goes to the system tools below.
   - **Text and code** (by MIME type): the first ~200 KB in the monospace font, no highlighting.
     Not valid UTF-8 → treated as other.
   - **Folders:** their entries as a list, folders first, names only, the first 500.
-  - **PDF and video:** the cached freedesktop thumbnail large, when there is one; otherwise
-    as other.
+  - **PDF, video, and images the raster helper does not decode (HEIC, SVG, TIFF…):** drawn
+    at the preview's size (1600 px on the longer side), not taken from a small thumbnail:
+    a PDF's first page by poppler's `pdftoppm`, a video's frame by `ffmpegthumbnailer`
+    (without the film strip its thumbnailer entry adds), anything else by the freedesktop
+    thumbnailer installed for its type (`thumbnailers/*.thumbnailer`: glycin, evince…),
+    asked for the large size. The tool reads the file from its standard input (opened by
+    the thumbnailer's open rules) and runs in `bwrap` when that works (disk read-only, only
+    its output folder writable, no network). The tools for one file get 5 s in all (the
+    files module's searches wait meanwhile), and a file none drew is not tried again until
+    it changes. The picture is decoded again by the raster helper into a kept rendition.
+    Without a tool, or when it fails: the cached freedesktop thumbnail (`xx-large`,
+    `x-large`, then `large`); otherwise as other. (Revised 2026-12-14: a 256 or 512 px
+    thumbnail read as blurry in the preview.)
   - **Other:** the large type icon, name, size, modified and created dates.
 - File reads are bounded and off the UI thread, and never follow a symbolic link into a FIFO
   or device (the thumbnailer's open rules).

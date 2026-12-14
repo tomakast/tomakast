@@ -230,22 +230,37 @@ fn image(p: &Preview, path: &Path, palette: &Palette) -> AnyElement {
         .flex_1()
         .min_h_0()
         .p(px(theme::VIEW_PADDING))
+        .flex()
+        .flex_col()
         .child(
-            image_cache(retain_all(file_id(p))).size_full().child(
-                img(path.to_path_buf())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .with_fallback(move || {
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .child("Cannot show this image")
-                            .into_any_element()
-                    }),
-            ),
+            // A flex item, so its height is the room left under the name; the picture is
+            // laid over it absolutely. A picture in the flow would take the height its
+            // width and aspect ratio give (a percentage height is not resolved through
+            // it) and a tall one would run past the window's edge.
+            image_cache(retain_all(file_id(p)))
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    img(path.to_path_buf())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .with_fallback(move || {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(muted)
+                                .child("Cannot show this image")
+                                .into_any_element()
+                        })
+                        .id("preview-picture")
+                        .test_support(),
+                ),
         )
         .into_any_element()
 }

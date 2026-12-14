@@ -19,6 +19,8 @@ pub mod open_with;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod preview;
 pub mod recent;
+#[cfg(target_os = "linux")]
+mod render;
 pub mod rules;
 pub mod screen;
 pub mod search;
@@ -374,6 +376,9 @@ pub struct FilesModule {
     /// the thumbnails' is busy on their thread).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     preview_decoder: Option<Box<dyn thumbs::Decode>>,
+    /// Draws PDFs, videos and pictures the decoder does not read, for the preview.
+    #[cfg(target_os = "linux")]
+    preview_renderer: render::System,
 }
 
 /// What the open "Search Files" screen holds: the typed text, its revision, the filter
@@ -475,6 +480,8 @@ impl FilesModule {
             open_with: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             preview_decoder: None,
+            #[cfg(target_os = "linux")]
+            preview_renderer: render::System::new(),
         }
     }
 
@@ -1398,6 +1405,8 @@ impl FilesModule {
                 thumbs: self.thumbs.as_ref(),
                 renditions: &self.config.data_dir.join(PREVIEWS_DIR),
                 decoder: decoder.as_mut(),
+                #[cfg(target_os = "linux")]
+                renderer: &mut self.preview_renderer,
                 hidden: self.hidden.load(Ordering::Relaxed),
             },
         )
