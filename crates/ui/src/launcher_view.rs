@@ -80,6 +80,9 @@ pub(crate) const ROOT_KEY_CONTEXT: &str = "LauncherRoot";
 /// Shift+Tab move onto and along the bar.
 pub(crate) const BAR_KEY_CONTEXT: &str = "LauncherBar";
 const PLACEHOLDER: &str = "Search apps and commands…";
+/// The root list's item that is the widget strip; the rows follow it.
+const STRIP_ITEM: usize = 0;
+
 /// How far past the root list's edges its rows are drawn, so a scroll does not pop them in.
 const ROOT_OVERDRAW: f32 = 200.;
 /// Dev-only: pre-fills the root query on show (see the crate docs).
@@ -153,12 +156,15 @@ pub struct LauncherView {
     selected: usize,
     /// The recalled query shown in the root field and not edited since.
     recall: Option<Recall>,
-    /// The drawn root list's items, `items`.
+    /// The drawn root list: the widget strip, then `items`, so the strip scrolls away
+    /// with the rows (see [`STRIP_ITEM`]).
     scroll: ListState,
     /// The sizes of the Pinned grid's selected tile and of the one it left, by hit.
     pin_growth: Growth,
-    /// The widget strip above the root list.
+    /// The widget strip, the root list's first item.
     strip: StripState,
+    /// This frame's look of the Home edit mode, for the strip drawn in the list.
+    strip_edit: Option<strip::EditLook>,
     /// The strip's own focus: a focused canvas has it, and takes the keys.
     strip_focus: FocusHandle,
     /// The Enter or Ctrl+K that waits for the tiles of the search in flight.
@@ -261,9 +267,10 @@ impl LauncherView {
             items: Vec::new(),
             selected: 0,
             recall: None,
-            scroll: ListState::new(0, ListAlignment::Top, px(ROOT_OVERDRAW)),
+            scroll: ListState::new(1, ListAlignment::Top, px(ROOT_OVERDRAW)),
             pin_growth: Growth::default(),
             strip: strip_state,
+            strip_edit: None,
             strip_focus: cx.focus_handle(),
             pending: None,
             stack: ViewStack::default(),
@@ -727,8 +734,10 @@ impl LauncherView {
         // New items, where the list was scrolled: a splice of them all would scroll it to
         // the top.
         let top = self.scroll.logical_scroll_top();
-        self.scroll
-            .splice(0..self.scroll.item_count(), self.items.len());
+        self.scroll.splice(
+            0..self.scroll.item_count(),
+            STRIP_ITEM + 1 + self.items.len(),
+        );
         self.scroll.scroll_to(top);
     }
 
@@ -1489,6 +1498,17 @@ impl LauncherView {
         self.reveal(target, tile_line, !forward);
     }
 
+    /// Scrolls the root list to show the selected hit.
+    fn reveal_selected(&mut self) {
+        let Some((row, at)) = self.rows.iter().enumerate().find_map(|(row, r)| {
+            let at = r.hits().iter().position(|&hit| hit == self.selected)?;
+            Some((row, at))
+        }) else {
+            return;
+        };
+        self.reveal(row, at / theme::PIN_TILES_PER_LINE, false);
+    }
+
     /// Moves the root selection to hit `ix`, moved by the keyboard. A tile of the Pinned
     /// grid it leaves or reaches shrinks or grows; rows do not.
     fn select_root(&mut self, ix: usize) {
@@ -1506,7 +1526,8 @@ impl LauncherView {
 
     /// Scrolls the root list to show line `line` of row `row` (a row's only line, or a
     /// line of a Pinned grid's tiles). Going `up` onto the first line of a section brings
-    /// its label into view too. A line in full view already stays where it is.
+    /// its label into view too. A line in full view already stays where it is, but the
+    /// first one, which brings the strip above it back too.
     fn reveal(&mut self, row: usize, line: usize, up: bool) {
         let shown = match row.checked_sub(1) {
             Some(above) if up && line == 0 && matches!(self.rows[above], RootRow::Label(_)) => {
@@ -1517,6 +1538,12 @@ impl LauncherView {
         let Some(item) = self.items.iter().position(|&item| item == shown) else {
             return;
         };
+        // Back on the first line, the strip above it shows again.
+        if item == 0 {
+            self.scroll.scroll_to(ListOffset::default());
+            return;
+        }
+        let item = item + STRIP_ITEM + 1;
         let viewport = self.scroll.viewport_bounds();
         let in_view = self.scroll.bounds_for_item(item).is_some_and(|bounds| {
             bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
@@ -2312,7 +2339,10 @@ impl LauncherView {
             self.scroll.clone(),
             cx.processor(move |this, item: usize, _, cx| {
                 let palette = theme::palette(cx);
-                let Some((row, line)) = this.items.get(item).copied() else {
+                if item == STRIP_ITEM {
+                    return this.render_strip(&palette, cx);
+                }
+                let Some((row, line)) = this.items.get(item - STRIP_ITEM - 1).copied() else {
                     return div().into_any_element();
                 };
                 match this.rows.get(row) {
@@ -2364,6 +2394,17 @@ impl LauncherView {
         .flex_1()
         .min_h_0()
         .into_any_element()
+    }
+
+    /// The widget strip, drawn as the root list's first item; nothing while Home has no
+    /// tile and is not being edited.
+    fn render_strip(&self, palette: &theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let edit = self.strip_edit.as_ref();
+        if self.strip.tiles.is_empty() && edit.is_none() {
+            return div().into_any_element();
+        }
+        let focus = self.home_edit_focus().unwrap_or(&self.strip_focus);
+        strip::render(&self.strip, &self.strip.tiles, palette, focus, edit, cx)
     }
 
     /// Root row `row`, of hit `hit`; highlighted when selected while the list has the
@@ -2638,7 +2679,7 @@ impl Render for LauncherView {
             .try_global::<CanvasPaintBudget>()
             .copied()
             .unwrap_or_default();
-        let tiles = match self.core.try_borrow_mut() {
+        match self.core.try_borrow_mut() {
             Ok(mut core) => {
                 strip::sync_scale(&mut self.strip, &mut core, window, cx);
                 let root = self.stack.top().is_none();
@@ -2667,17 +2708,28 @@ impl Render for LauncherView {
                         }
                     });
                 }
-                ticked.tiles
             }
             Err(_) => {
                 // Not judged: a later paint is not added to these.
                 self.strip.paints.take();
                 window.request_animation_frame();
-                self.strip.tiles.clone()
             }
-        };
+        }
         self.sync_strip_focus(window, cx);
-        let edit = self.home_edit_frame(now, window);
+        // The strip scrolls away with the rows, but not while the keyboard is in it: its
+        // focus must stay drawn.
+        let top = self.scroll.logical_scroll_top();
+        if (self.home_editing() || matches!(self.strip.focus, Focus::Strip { .. }))
+            && top != ListOffset::default()
+        {
+            self.scroll.scroll_to(ListOffset::default());
+        } else if top.item_ix > STRIP_ITEM {
+            // Scrolled out, it gets no hover end: the pointer is off it.
+            // ponytail: its tiles still tick (on screen is only sideways); give `strip::tick`
+            // the list's view if hidden animations ever cost.
+            self.strip.pointer.set_over(None);
+        }
+        self.strip_edit = self.home_edit_frame(now, window);
         let (header, mut context, body) = match self.stack.top() {
             None => {
                 let header = div()
@@ -2691,17 +2743,7 @@ impl Render for LauncherView {
                         cx,
                     ))
                     .into_any_element();
-                let list = self.render_root(window, cx);
-                let focus = self.home_edit_focus().unwrap_or(&self.strip_focus);
-                let body = strip::root_body(
-                    &self.strip,
-                    &tiles,
-                    &palette,
-                    list,
-                    focus,
-                    edit.as_ref(),
-                    cx,
-                );
+                let body = self.render_root(window, cx);
                 (header, "tomakast".to_owned(), body)
             }
             Some(entry) => {

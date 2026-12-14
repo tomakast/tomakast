@@ -172,6 +172,14 @@ impl LauncherView {
         if matches!(focus, Focus::Strip { .. }) {
             self.pending = None;
         }
+        // The strip is the root list's first item. A tile taking the selection (a late
+        // answer while the list is scrolled, too) shows it; back to the list, the list shows
+        // its selection again.
+        match (self.strip.focus.tile(), focus.tile()) {
+            (None, Some(_)) => self.scroll.scroll_to(ListOffset::default()),
+            (Some(_), None) if focus == Focus::List => self.reveal_selected(),
+            _ => {}
+        }
         let tiles = &self.strip.tiles;
         let was_canvas = self.strip.focus.on_canvas(tiles);
         if focus.tile() != self.strip.focus.tile()
