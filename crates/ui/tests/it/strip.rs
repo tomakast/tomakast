@@ -381,25 +381,103 @@ fn reopen_draws_the_cached_frame_before_any_render(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui_kit::test]
-fn wheel_scrolls_the_strip_horizontally(cx: &mut TestAppContext) {
-    setup(cx);
-    render(cx);
-    let before = bounds(cx, &tile_id("a")).unwrap().left();
-
+/// Scrolls the wheel by (`dx`, `dy`) over the strip, Shift held or not, then draws a frame.
+fn wheel(cx: &mut TestAppContext, dx: f32, dy: f32, shift: bool) {
     let w = window(cx);
     cx.update_window(w, |_, window, cx| {
-        window.scroll(
-            "widget-strip",
-            ScrollDelta::Pixels(point(px(0.), px(-100.))),
-            cx,
-        )
+        use gpui_kit::InputEvent as _;
+        let scroll = gpui_kit::ScrollEvent {
+            position: window.find("widget-strip").bounds().center(),
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            modifiers: gpui_kit::Modifiers {
+                shift,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        window.dispatch_event(scroll.to_platform_input(), cx);
+        window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
-    render(cx);
+}
 
-    assert_eq!(bounds(cx, &tile_id("a")).unwrap().left(), before - px(100.));
+/// Over the strip, a sideways wheel (or Shift and the wheel) scrolls it; a vertical one
+/// scrolls the root list, the strip with it.
+/// [`three_tiles`] with more apps than the root list shows at once.
+fn many_rows() -> FakeModule {
+    let many = (0..30)
+        .map(|i| item(&format!("app{i}"), &format!("App {i}")))
+        .collect();
+    FakeModule::new(many, nothing)
+        .with_widgets(WIDGETS.iter().map(|id| decl(id)).collect())
+        .with_render(still)
+}
+
+#[gpui_kit::test]
+fn the_wheel_over_the_strip_scrolls_it_sideways_and_the_list_down(cx: &mut TestAppContext) {
+    setup_with(cx, many_rows(), &WIDGETS);
+    render(cx);
+    let tile = || tile_id("a");
+    let at = bounds(cx, &tile()).unwrap().origin;
+
+    wheel(cx, -50., 0., false);
+    wheel(cx, 0., -50., true);
+    assert_eq!(
+        bounds(cx, &tile()).unwrap().origin,
+        point(at.x - px(100.), at.y)
+    );
+
+    wheel(cx, 0., -40., false);
+    let scrolled = bounds(cx, &tile()).unwrap().origin;
+    assert_eq!(scrolled, point(at.x - px(100.), at.y - px(40.)));
+
+    // Back on the first row, the strip shows again.
+    press(cx, "down");
+    press(cx, "up");
+    render(cx);
+    assert_eq!(bounds(cx, &tile()).unwrap().top(), at.y);
+
+    // So it does when the selection goes up into it.
+    wheel(cx, 0., -40., false);
+    press(cx, "up");
+    render(cx);
+    assert_eq!(bounds(cx, &tile()).unwrap().top(), at.y);
+}
+
+/// The keyboard in the strip keeps the root list at its top; back on the list, the
+/// selected row shows again.
+#[gpui_kit::test]
+fn back_from_the_strip_the_list_shows_the_selection(cx: &mut TestAppContext) {
+    setup_with(cx, many_rows(), &WIDGETS);
+    render(cx);
+    let at = bounds(cx, &tile_id("a")).unwrap().top();
+    for _ in 0..20 {
+        press(cx, "down");
+    }
+    let selected = |cx: &mut TestAppContext| {
+        let w = window(cx);
+        cx.update_window(w, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size().height;
+            window
+                .find_all_by_role(Role::ListItem)
+                .iter()
+                .find(|row| row.selected() == Some(true))
+                .is_some_and(|row| {
+                    row.bounds().top() >= px(0.) && row.bounds().bottom() <= viewport
+                })
+        })
+        .unwrap()
+    };
+    assert!(selected(cx), "the list followed the selection down");
+
+    press(cx, "tab");
+    render(cx);
+    assert_eq!(bounds(cx, &tile_id("a")).unwrap().top(), at);
+
+    press(cx, "escape");
+    assert!(selected(cx), "the selection in view again");
 }
 
 #[gpui_kit::test]
@@ -1292,7 +1370,7 @@ fn only_tiles_on_screen_draw_their_frames(cx: &mut TestAppContext) {
         cx.update_window(w, |_, window, cx| {
             window.scroll(
                 "widget-strip",
-                ScrollDelta::Pixels(point(px(0.), px(by))),
+                ScrollDelta::Pixels(point(px(by), px(0.))),
                 cx,
             )
         })

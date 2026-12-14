@@ -333,11 +333,10 @@ fn on_screen(state: &StripState, slots: &[layout::TileSlot]) -> Vec<usize> {
     layout::visible(slots, offset, VIEWPORT)
 }
 
-/// What one tick found: the strip's tiles, whether a tile on screen still
-/// wants a frame, the widgets stopped for painting too slowly, to show, and
-/// the requests of the pointer events it sent, by provider, to record.
+/// What one tick found: whether a tile on screen still wants a frame, the
+/// widgets stopped for painting too slowly, to show, and the requests of the
+/// pointer events it sent, by provider, to record.
 pub(crate) struct Ticked {
-    pub tiles: Vec<StripTile>,
     pub wants_frame: bool,
     pub stopped: Vec<CoreUpdate>,
     pub requests: Vec<(String, RequestId)>,
@@ -348,7 +347,7 @@ pub(crate) struct Ticked {
 /// pushed view hides them. First, a tile whose canvases painted too slowly
 /// for `budget` in the last paints is stopped. Reads the images the frames
 /// in the viewport name, and drops the decoded images the core no longer
-/// has. Returns the strip's tiles (empty when not `root`).
+/// has. Keeps the strip's tiles in `state` (none when not `root`).
 pub(crate) fn tick(
     state: &mut StripState,
     core: &mut Core,
@@ -377,9 +376,8 @@ pub(crate) fn tick(
         |provider, id| core.widget_image(provider, id).map(|(version, _)| version),
         cx,
     );
-    state.tiles.clone_from(&tiles);
+    state.tiles = tiles;
     Ticked {
-        tiles,
         wants_frame,
         stopped,
         requests,
@@ -488,32 +486,6 @@ pub(crate) fn sync_scale(state: &mut StripState, core: &mut Core, window: &Windo
     }
 }
 
-/// The root body: the strip, when it has tiles or the Home edit mode lasts
-/// (`edit`), above `list`. `focus` is the strip's own focus handle, which a
-/// focused canvas has, or the edit mode's, which has the keyboard while the
-/// mode lasts: the strip stays while the mode lasts, so its keys reach the
-/// mode even with no tile left.
-pub(crate) fn root_body(
-    state: &StripState,
-    tiles: &[StripTile],
-    palette: &Palette,
-    list: AnyElement,
-    focus: &FocusHandle,
-    edit: Option<&EditLook>,
-    cx: &mut Context<LauncherView>,
-) -> AnyElement {
-    let strip = (!tiles.is_empty() || edit.is_some())
-        .then(|| render(state, tiles, palette, focus, edit, cx));
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .children(strip)
-        .child(list)
-        .into_any_element()
-}
-
 /// The strip of `tiles`: the scrolled row of tiles, with the kit's overlay
 /// scrollbar at its bottom while it scrolls. It holds `focus`, and its keys
 /// go to the focused canvas, or, while the Home edit mode lasts (`edit`), to
@@ -566,6 +538,21 @@ pub(crate) fn render(
         .px(px(theme::EDGE_PADDING))
         .py(px(theme::STRIP_PADDING_Y))
         .overflow_x_scroll()
+        // The strip is the root list's first item: a vertical wheel scrolls the list, a
+        // horizontal one (or Shift and the wheel) the strip.
+        .restrict_scroll_to_axis()
+        .on_scroll({
+            let scroll = state.scroll.clone();
+            move |e, window, cx| {
+                let delta = e.delta.pixel_delta(window.line_height());
+                if e.modifiers.shift && delta.x == px(0.) {
+                    let at = scroll.offset();
+                    scroll.set_offset(point(at.x + delta.y, at.y));
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            }
+        })
         .track_scroll(&state.scroll)
         .children(
             tiles

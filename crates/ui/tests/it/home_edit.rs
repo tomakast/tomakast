@@ -1359,7 +1359,7 @@ fn the_strip_scrollbar_scrolls_in_the_mode(cx: &mut TestAppContext) {
     cx.update_window(w, |_, window, cx| {
         window.scroll(
             "widget-strip",
-            ScrollDelta::Pixels(point(px(0.), px(-1.))),
+            ScrollDelta::Pixels(point(px(-1.), px(0.))),
             cx,
         )
     })

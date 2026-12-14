@@ -172,6 +172,11 @@ impl LauncherView {
         if matches!(focus, Focus::Strip { .. }) {
             self.pending = None;
         }
+        // Out of the strip, which kept the root list at its top, back to the list: the list
+        // shows the selection again.
+        if self.strip.focus.tile().is_some() && focus == Focus::List {
+            self.reveal_selected();
+        }
         let tiles = &self.strip.tiles;
         let was_canvas = self.strip.focus.on_canvas(tiles);
         if focus.tile() != self.strip.focus.tile()
