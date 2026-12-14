@@ -7934,7 +7934,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7963,7 +7963,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7988,7 +7988,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-location"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "async-io",
@@ -8002,7 +8002,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-apps"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "freedesktop-desktop-entry",
@@ -8017,7 +8017,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-calendar"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -8046,7 +8046,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-demo"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "tomakast-core",
@@ -8054,7 +8054,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-files"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8080,7 +8080,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-history"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "tomakast-core",
@@ -8089,7 +8089,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-home"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "tomakast-core",
@@ -8097,7 +8097,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-module-settings"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "tomakast-core",
@@ -8109,7 +8109,7 @@ version = "0.1.0"
 
 [[package]]
 name = "tomakast-platform"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -8133,7 +8133,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-plugin-api"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sha2 0.10.9",
  "tomakast-plugin-host",
@@ -8141,7 +8141,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-plugin-host"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8174,7 +8174,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-raster"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "image",
  "libc",
@@ -8189,7 +8189,7 @@ dependencies = [
 
 [[package]]
 name = "tomakast-ui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
